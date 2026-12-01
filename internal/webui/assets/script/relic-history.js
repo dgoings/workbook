@@ -520,7 +520,7 @@
         const address = window.location.pathname + window.location.search;
         if (main.firstElementChild === relicView && address === relicDrawnAddress) return;
         stopRelicBodies();
-        relicPinnedPart = null;
+        relicPinned = null;
         relicDraws += 1;
         relicDrawnAddress = address;
         relicShown = null;

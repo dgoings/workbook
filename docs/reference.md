@@ -9193,8 +9193,11 @@ only its own part.
 **Freshness.** A relic view reads when it is opened, and again when its browser
 tab becomes visible. The list, a history and a diff are redrawn when the answer
 changed. A relic page is redrawn when the relic, its links in or out, the state
-of a link's target or a warning changed, and then brings the part named in its
-address back into view. Relic views take no
+of a link's target or a warning changed, and the reader stays where they were:
+the page is not scrolled to the part named in its address or to the top. The
+first part that was in sight keeps its place while the bodies are read again. If
+no part was in sight, or none of those is still on the page, or the page was at
+its top, it is left scrolled as far as it was. Relic views take no
 part in the board's once-a-second task poll. The pages show the relics this
 checkout holds. No page load or relic route fetches them. They arrive when this
 checkout synchronizes relics, which includes the board's own background

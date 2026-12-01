@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1044,6 +1045,116 @@ func TestBrowserRelicPageRedrawsForNewLinksInto(t *testing.T) {
 })()`}, &result)
 	if result.Before != 0 || result.After != 3 {
 		t.Errorf("links in drawn %d then %d, want 0 then 3", result.Before, result.After)
+	}
+}
+
+// A page drawn again because the tab came back into sight, and the relic or its
+// links changed meanwhile, leaves the reader where they were: neither back at
+// the part the address names nor at the top.
+func TestBrowserRelicPageQuietRedrawKeepsTheReadersPlace(t *testing.T) {
+	t.Parallel()
+	addressed := fmt.Sprintf("01M8EVZ9BQ20NDMR0F09K3CH%02d", 3)
+	read := fmt.Sprintf("01M8EVZ9BQ20NDMR0F09K3CH%02d", 12)
+	for _, test := range []struct {
+		name          string
+		width, height int
+		phone, part   bool
+		atTop         bool
+	}{
+		{name: "partway down a part", width: 1440, height: 900},
+		{name: "away from the addressed part", width: 1440, height: 900, part: true},
+		{name: "back at the top of an addressed page", width: 1440, height: 900, part: true, atTop: true},
+		{name: "on a phone", width: 390, height: 844, phone: true, part: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			fake := specRelicFake(t)
+			fake.partDelay = 30 * time.Millisecond
+			document := &fake.documents[0]
+			long := strings.Repeat("A line of the plan that takes room.\n\n", 30)
+			var parts []core.RelicDocumentPart
+			for index := range 24 {
+				id := fmt.Sprintf("01M8EVZ9BQ20NDMR0F09K3CH%02d", index)
+				parts = append(parts, core.RelicDocumentPart{ID: id, Type: "section", Fields: map[string]json.RawMessage{},
+					Body: &core.RelicDocumentBody{Format: "md", Version: "v", Bytes: int64(len(long))}})
+				fake.bodies[id] = textBody("md", long)
+			}
+			document.Parts = parts
+			options := newPhoneBoard().options(t)
+			fake.apply(&options)
+			show := options.ShowRelic
+			var reads atomic.Int64
+			options.ShowRelic = func(ctx context.Context, id string, removed bool) (core.RelicDocument, error) {
+				document, err := show(ctx, id, removed)
+				// A link made meanwhile, drawn above every part.
+				if reads.Add(1) > 1 {
+					document.LinkedFrom = []core.RelicIncomingLink{{Relic: pageRelicPlan, Title: "Plan", Type: "plan", Link: "n1", Rel: "changes"}}
+				}
+				return document, err
+			}
+			path := "/relics/" + pageRelicID
+			if test.part {
+				path += "/parts/" + addressed
+			}
+			var result struct {
+				Before, After        float64
+				ScrollBefore, Scroll float64
+				Current              []string
+			}
+			openInBrowser(t, NewHandler(options), browserPage{Width: test.width, Height: test.height, Phone: test.phone, Path: path,
+				Script: relicPageHelpers + `
+(async () => {
+  await waitForRelicState("ready");
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const settled = async () => {
+    await sleep(300);
+    await waitFor(() => relicView().dataset.bodiesPending === "0", "the bodies near the screen");
+    await sleep(300);
+  };
+  const scroller = () => getComputedStyle(document.querySelector("main")).overflowY === "visible" ? document.scrollingElement : document.querySelector("main");
+  const offset = () => partSection("` + read + `").getBoundingClientRect().top;
+  await settled();
+  // The reader moves, by themselves.
+  window.dispatchEvent(new Event("wheel"));
+  if (` + strconv.FormatBool(test.atTop) + `) {
+    scroller().scrollTop = 0;
+  } else {
+    partSection("` + read + `").scrollIntoView();
+    await settled();
+    scroller().scrollTop += 220;
+  }
+  await settled();
+  const before = offset();
+  const scrollBefore = scroller().scrollTop;
+  const old = partSection("` + read + `");
+  document.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() => document.querySelector("[data-relic-linked-from]") && !old.isConnected, "the page drawn again");
+  await settled();
+  return {
+    before, after: offset(), scrollBefore, scroll: scroller().scrollTop,
+    current: [...document.querySelectorAll("[data-relic-part][aria-current=\"true\"]")].map((element) => element.dataset.relicPart),
+  };
+})()`}, &result)
+			if test.atTop {
+				if result.Scroll != 0 {
+					t.Errorf("a reader at the top is at %.0f after the redraw", result.Scroll)
+				}
+			} else {
+				if result.ScrollBefore == 0 {
+					t.Fatal("the reader never left the top, so this tests nothing")
+				}
+				if moved := result.After - result.Before; moved < -2 || moved > 2 {
+					t.Errorf("the part being read moved %.0f pixels, from %.0f to %.0f", moved, result.Before, result.After)
+				}
+			}
+			var current []string
+			if test.part {
+				current = []string{addressed}
+			}
+			if !slices.Equal(result.Current, current) {
+				t.Errorf("aria-current parts = %v, want %v", result.Current, current)
+			}
+		})
 	}
 }
 

@@ -160,13 +160,11 @@
         const queue = [];
         let running = 0;
         let stopped = false;
-        // The board scrolls inside main on a wide screen and the document on a
-        // phone, and the near zone is measured against whichever scrolls. That
-        // changes when a window narrows or a phone turns, so the watcher is
-        // made again then: one still measuring against a main that no longer
-        // scrolls would find every part near, or none.
-        const scrollerNow = () => (getComputedStyle(main).overflowY === "visible" ? null : main);
-        let scroller = scrollerNow();
+        // The near zone is measured against whichever scrolls. That changes
+        // when a window narrows or a phone turns, so the watcher is made again
+        // then: one still measuring against a main that no longer scrolls would
+        // find every part near, or none.
+        let scroller = relicScroller();
         let observer = null;
         const report = () => { relicView.dataset.bodiesPending = String(queue.length + running); };
         const start = async (entry) => {
@@ -179,6 +177,8 @@
           running -= 1;
           if (stopped || draw !== relicDraws) return;
           drawRelicBody(entry.body, read);
+          // The room a quiet redraw held for the part is given back.
+          entry.section.style.removeProperty("min-height");
           drawn();
           pump();
         };
@@ -207,7 +207,7 @@
           report();
         };
         const resized = () => {
-          const now = scrollerNow();
+          const now = relicScroller();
           if (stopped || now === scroller) return;
           scroller = now;
           watchParts();
@@ -241,27 +241,79 @@
         const matches = relicPartMatches(parts, wanted);
         return matches.length === 1 ? matches[0] : null;
       }
-      // The part an address brought into view, kept there while the bodies
-      // above it draw and push it down, until the reader scrolls for
-      // themselves. Scroll anchoring would be the browser's way to do this, and
-      // it does not hold across parts that skip drawing their contents.
-      let relicPinnedPart = null;
+      // What scrolls a relic page: main on a wide screen, and the document,
+      // answered as null, on a phone.
+      function relicScroller() { return getComputedStyle(main).overflowY === "visible" ? null : main; }
+      // The part kept in its place while the bodies above it draw and push it
+      // down, until the reader scrolls for themselves: the one an address
+      // brought into view, or the one a quiet redraw found them reading, with
+      // offset, its distance below the top of what scrolls. Scroll anchoring
+      // would be the browser's way to do this, and it does not hold across parts
+      // that skip drawing their contents.
+      let relicPinned = null;
       for (const gesture of ["wheel", "touchmove", "keydown", "pointerdown"]) {
-        window.addEventListener(gesture, () => { relicPinnedPart = null; }, { passive: true, capture: true });
+        window.addEventListener(gesture, () => { relicPinned = null; }, { passive: true, capture: true });
       }
       function relicKeepPinnedPart() {
-        if (relicPinnedPart && relicPinnedPart.isConnected) relicPinnedPart.scrollIntoView({ block: "start" });
+        if (!relicPinned || !relicPinned.section.isConnected) return;
+        if (relicPinned.offset === null) {
+          relicPinned.section.scrollIntoView({ block: "start" });
+          return;
+        }
+        const scroller = relicScroller();
+        const top = scroller ? scroller.getBoundingClientRect().top : 0;
+        (scroller || document.scrollingElement).scrollTop += relicPinned.section.getBoundingClientRect().top - top - relicPinned.offset;
+      }
+      // Marks the part an address names and answers its section.
+      function relicMarkPart(partID) {
+        relicView.querySelectorAll("[data-relic-part][aria-current]").forEach((section) => section.removeAttribute("aria-current"));
+        if (!partID) return null;
+        const section = [...relicView.querySelectorAll("[data-relic-part]")].find((candidate) => candidate.dataset.relicPart === partID);
+        if (!section) return null;
+        section.setAttribute("aria-current", "true");
+        return section;
       }
       // Marks the addressed part and brings it into view.
       function relicFocusPart(partID) {
-        relicPinnedPart = null;
-        relicView.querySelectorAll("[data-relic-part][aria-current]").forEach((section) => section.removeAttribute("aria-current"));
-        if (!partID) return;
-        const section = [...relicView.querySelectorAll("[data-relic-part]")].find((candidate) => candidate.dataset.relicPart === partID);
-        if (!section) return;
-        section.setAttribute("aria-current", "true");
-        relicPinnedPart = section;
-        section.scrollIntoView({ block: "start" });
+        const section = relicMarkPart(partID);
+        relicPinned = section ? { section, offset: null } : null;
+        relicKeepPinnedPart();
+      }
+      // Where the reader is on the page about to be drawn again: how far it is
+      // scrolled, the parts in sight with where each stands, and the height of
+      // every part.
+      function relicReadingPlace() {
+        const scroller = relicScroller();
+        const top = scroller ? scroller.getBoundingClientRect().top : 0;
+        const scrolled = (scroller || document.scrollingElement).scrollTop;
+        const place = { scrolled, inSight: [], heights: new Map() };
+        relicView.querySelectorAll("[data-relic-part]").forEach((section) => {
+          const box = section.getBoundingClientRect();
+          place.heights.set(section.dataset.relicPart, box.height);
+          // A reader at the very top stays there, whatever is drawn above the parts.
+          if (scrolled > 0 && box.bottom > top && box.top < window.innerHeight) {
+            place.inSight.push({ id: section.dataset.relicPart, offset: box.top - top });
+          }
+        });
+        return place;
+      }
+      // Puts the reader back after a redraw. A part waiting for its body is held
+      // at the height it had, so nothing moves while the bodies are read again.
+      // The first part that was in sight and is still on the page goes back to
+      // where it stood; with none, the page goes back as far as it was scrolled.
+      function relicReturnTo(place) {
+        const sections = new Map();
+        relicView.querySelectorAll("[data-relic-part]").forEach((section) => {
+          const id = section.dataset.relicPart;
+          sections.set(id, section);
+          if (place.heights.has(id) && section.querySelector("[data-body-state]")) {
+            section.style.minHeight = place.heights.get(id) + "px";
+          }
+        });
+        const kept = place.inSight.find((part) => sections.has(part.id));
+        relicPinned = kept ? { section: sections.get(kept.id), offset: kept.offset } : null;
+        if (kept) relicKeepPinnedPart();
+        else (relicScroller() || document.scrollingElement).scrollTop = place.scrolled;
       }
       // ─── A task's relics ───
       //
@@ -340,7 +392,8 @@
         const relic = viewDocument.relic || {};
         return JSON.stringify([relic.head, relic.links, relic.linkedFrom, viewDocument.warnings]);
       }
-      function drawRelicPage(current, viewDocument, draw) {
+      // place, when given, is where a reader of the page being replaced was.
+      function drawRelicPage(current, viewDocument, draw, place) {
         const relic = viewDocument.relic || {};
         const parts = Array.isArray(relic.parts) ? relic.parts : [];
         const links = Array.isArray(relic.links) ? relic.links : [];
@@ -427,7 +480,12 @@
         });
         nodes.push(...sections);
         relicView.replaceChildren(...nodes);
-        relicFocusPart(addressed ? addressed.id : "");
+        if (place) {
+          relicMarkPart(addressed ? addressed.id : "");
+          relicReturnTo(place);
+        } else {
+          relicFocusPart(addressed ? addressed.id : "");
+        }
         relicView.dataset.relicState = relicReady;
       }
       async function readRelicPage(current, draw, quiet) {
@@ -451,7 +509,10 @@
           if (full !== window.location.pathname + window.location.search) history.replaceState({}, "", full);
           relicDrawnAddress = full;
         }
+        // A quiet read replaces the page a reader is on, so their place is
+        // taken first.
+        const place = quiet ? relicReadingPlace() : null;
         if (quiet) stopRelicBodies();
         relicShown = { address: relicDrawnAddress, signature, current, relicID: relic.id };
-        drawRelicPage(current, read.document, draw);
+        drawRelicPage(current, read.document, draw, place);
       }
