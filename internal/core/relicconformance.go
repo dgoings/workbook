@@ -293,7 +293,10 @@ func (s RelicService) presentSchema(ctx context.Context, document *RelicDocument
 // or names an unknown version reads no part and no schema.
 func (s RelicService) judgeSnapshot(ctx context.Context, snapshot RelicSnapshot, listing RelicSchemaListing, content map[string]RelicPartContent) (RelicConformance, error) {
 	relic := snapshot.Record.State.Relic
-	if _, known := listing.ByID(relic.Schema); !known || s.Schemas == nil {
+	if _, known := listing.ByID(relic.Schema); !known || s.Schemas == nil ||
+		relicIsDeletedStub(relic.Deleted, relic.Compacted) {
+		// None of these reads a part: a version the listing lacks judges
+		// unknown, and a deleted relic's stub is not judged.
 		return JudgeRelic(relic, nil, nil, listing, nil)
 	}
 	fields := make(map[string]map[string]json.RawMessage, len(relic.Parts))
@@ -330,16 +333,16 @@ func (s RelicService) listedConformance(ctx context.Context, snapshot RelicSnaps
 	return s.judgeSnapshot(ctx, snapshot, listing, nil)
 }
 
-// conformanceAgrees reports whether a stored judgment can stand under the
-// listing: an open relic is open, and a relic naming a version is judged
-// unknown exactly when the listing lacks the version. A version, once
-// listed, never changes, so a judgment against it stands.
 // staleStubJudgment reports a judgment an index stored for a deleted relic's
 // compaction stub before stubs went unjudged.
 func staleStubJudgment(stored RelicConformance, deleted bool, compacted *RelicCompaction) bool {
 	return stored.State == RelicConformanceNotConforming && relicIsDeletedStub(deleted, compacted)
 }
 
+// conformanceAgrees reports whether a stored judgment can stand under the
+// listing: an open relic is open, and a relic naming a version is judged
+// unknown exactly when the listing lacks the version. A version, once
+// listed, never changes, so a judgment against it stands.
 func conformanceAgrees(stored RelicConformance, schema string, listing RelicSchemaListing) bool {
 	if schema == "" {
 		return stored.State == RelicConformanceOpen

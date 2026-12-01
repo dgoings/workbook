@@ -3,11 +3,13 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/dgoings/workbook/internal/core"
+	"github.com/dgoings/workbook/internal/testenv"
 	"github.com/dgoings/workbook/internal/testrepo"
 )
 
@@ -422,6 +424,25 @@ func TestFailedCommandReportsAMergedDescription(t *testing.T) {
 			}
 		})
 	}
+	t.Run("refused publication", func(t *testing.T) {
+		t.Parallel()
+		first, second, task := pendingDescriptionMerge(t)
+		other := cliCreateTask(t, first, "Other task")
+		compactRun(t, first, "push")
+		bare := strings.TrimSpace(gitOutput(t, second, "remote", "get-url", "origin"))
+		testenv.WriteExecutable(t, filepath.Join(bare, "hooks", "pre-receive"),
+			[]byte("#!/bin/sh\necho 'this remote takes no pushes' >&2\nexit 1\n"))
+		code, stdout, stderr := run(t, second, "update", other.ID, "--title", "Renamed")
+		// A refused push is not a failed command: the change stays here, and
+		// the merge the fetch made is still reported, once.
+		if code != 0 || !strings.Contains(stderr, "push failed") {
+			t.Fatalf("update = (%d, %q, %q), want the change kept and the push reported as failed", code, stdout, stderr)
+		}
+		requireMergedDescriptionLine(t, stderr, "workbook: warning: ", task.ID, "origin")
+		if count := strings.Count(stderr, "description-merged"); count > 1 {
+			t.Fatalf("stderr = %q, want the merge reported once", stderr)
+		}
+	})
 	t.Run("json", func(t *testing.T) {
 		t.Parallel()
 		_, second, _ := pendingDescriptionMerge(t)

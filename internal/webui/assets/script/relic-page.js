@@ -284,14 +284,17 @@
       // every part.
       function relicReadingPlace() {
         const scroller = relicScroller();
-        const top = scroller ? scroller.getBoundingClientRect().top : 0;
+        const frame = scroller ? scroller.getBoundingClientRect() : null;
+        const top = frame ? frame.top : 0;
+        // What is in sight ends where the scrolling pane ends, not the window.
+        const bottom = frame ? frame.bottom : window.innerHeight;
         const scrolled = (scroller || document.scrollingElement).scrollTop;
         const place = { scrolled, inSight: [], heights: new Map() };
         relicView.querySelectorAll("[data-relic-part]").forEach((section) => {
           const box = section.getBoundingClientRect();
           place.heights.set(section.dataset.relicPart, box.height);
           // A reader at the very top stays there, whatever is drawn above the parts.
-          if (scrolled > 0 && box.bottom > top && box.top < window.innerHeight) {
+          if (scrolled > 0 && box.bottom > top && box.top < bottom) {
             place.inSight.push({ id: section.dataset.relicPart, offset: box.top - top });
           }
         });
