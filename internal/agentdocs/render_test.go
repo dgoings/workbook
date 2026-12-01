@@ -875,6 +875,7 @@ func TestSkillTeachesRelics(t *testing.T) {
 		// A project's schemas, and moving a relic to a newer one.
 		"`workbook schema show <type> --json`",
 		"`workbook relic migrate <relic> --to <target>`",
+		"`workbook relic list --behind`",
 		// The built-in types, and how to start and adopt one.
 		"`spec` and `plan` have built-in schemas",
 		"`--set status=draft`",
