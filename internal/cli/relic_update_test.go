@@ -923,6 +923,44 @@ func TestRelicUpdateRefusesANewerWritersRelic(t *testing.T) {
 	}
 }
 
+// A relic a newer Workbook wrote reads with the newer-writer warning task reads
+// give, and still exits 0.
+func TestRelicReadsWarnOfANewerWritersRelic(t *testing.T) {
+	t.Parallel()
+	repository := initializedRepository(t)
+	fixture := openRelicFixture(t, repository)
+	tip := fixture.createRelic(t, 1, []byte("the first text\n"))
+	id := tip.Record.State.RelicID
+	other := mustCreateRelic(t, repository, "Mine", "--type", "paper").Relic.ID
+	fixture.forgeNewerRelicCommit(t, tip, 700001)
+
+	want := "relic " + id + " was written by a newer workbook; it is shown from its stored state, and changing it is refused until workbook is upgraded"
+	for _, args := range [][]string{{"show", id}, {"list", "--all"}} {
+		code, stdout, stderr := run(t, repository, append([]string{"relic"}, append(args, "--json")...)...)
+		if code != 0 {
+			t.Fatalf("relic %q --json = (%d, %q, %q), want exit 0", args, code, stdout, stderr)
+		}
+		envelope := assertJSONResult(t, stdout, "relic "+args[0])
+		var messages []string
+		for _, warning := range envelope.Warnings {
+			if warning.Code == core.WarningNewerWriter {
+				messages = append(messages, warning.Message)
+			}
+		}
+		if len(messages) != 1 || messages[0] != want {
+			t.Errorf("relic %q --json newer-writer warnings = %q, want %q", args, messages, want)
+		}
+		code, _, stderr = run(t, repository, append([]string{"relic"}, args...)...)
+		if code != 0 || strings.Count(stderr, "workbook: warning: "+want+"\n") != 1 {
+			t.Errorf("relic %q = (%d, stderr %q), want exit 0 and the warning", args, code, stderr)
+		}
+	}
+	// A relic this build wrote reads with no such warning.
+	if code, _, stderr := run(t, repository, "relic", "show", other); code != 0 || strings.Contains(stderr, "newer workbook") {
+		t.Errorf("relic show of this build's relic = (%d, %q), want no newer-writer warning", code, stderr)
+	}
+}
+
 func TestRelicUpdateRefusesANameGivenTwice(t *testing.T) {
 	t.Parallel()
 	repository := initializedRepository(t)

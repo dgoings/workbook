@@ -347,6 +347,12 @@ func (pack RelicOperationPack) RequiresNewerReader() bool {
 	return pack.MinReader > SupportedFormatGeneration
 }
 
+// NewerWriter reports a relic whose tip a newer Workbook wrote: this build
+// reads it from its stored state and refuses to change it.
+func (s RelicSnapshot) NewerWriter() bool {
+	return s.Operation.RequiresNewerReader() || s.Record.State.RequiresNewerReader()
+}
+
 // RequiresNewerReader reports a relic state this build must not fold past.
 func (state RelicStateDocument) RequiresNewerReader() bool {
 	return state.MinReader > SupportedFormatGeneration

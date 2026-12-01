@@ -58,17 +58,54 @@ func newerWriterTaskWarnings(task core.Task) []core.Warning {
 	return newerWriterWarnings([]core.Task{task})
 }
 
+// newerWriterRelicWarnings reports relics in this answer whose tip a newer
+// Workbook wrote, as newerWriterWarnings does for tasks: the read succeeded,
+// and changing them is refused until this build is upgraded.
+func newerWriterRelicWarnings(relicIDs []string) []core.Warning {
+	if len(relicIDs) == 0 {
+		return nil
+	}
+	affected := append([]string(nil), relicIDs...)
+	sort.Strings(affected)
+	subject, pronoun := "they", "them"
+	if len(affected) == 1 {
+		subject, pronoun = "it", "it"
+	}
+	return []core.Warning{{
+		Code: core.WarningNewerWriter,
+		Message: fmt.Sprintf(
+			"%s written by a newer workbook; %s %s shown from %s stored state, and changing %s "+
+				"is refused until workbook is upgraded",
+			describeNewerWriterRecords("relic", affected),
+			subject, pluralIs(len(affected)), possessive(len(affected)), pronoun,
+		),
+	}}
+}
+
+func possessive(count int) string {
+	if count == 1 {
+		return "its"
+	}
+	return "their"
+}
+
 // describeNewerWriterTasks names the tasks and agrees with itself, because this
 // message is read by people rather than parsed.
 func describeNewerWriterTasks(ids []string) string {
+	return describeNewerWriterRecords("task", ids)
+}
+
+// describeNewerWriterRecords names the records, tasks or relics, as
+// describeNewerWriterTasks does.
+func describeNewerWriterRecords(noun string, ids []string) string {
 	switch {
 	case len(ids) == 1:
-		return "task " + ids[0] + " was"
+		return noun + " " + ids[0] + " was"
 	case len(ids) <= newerWriterNamedLimit:
-		return "tasks " + strings.Join(ids, ", ") + " were"
+		return noun + "s " + strings.Join(ids, ", ") + " were"
 	default:
-		return fmt.Sprintf("%d tasks, including %s, were",
-			len(ids), strings.Join(ids[:newerWriterNamedLimit], ", "))
+		return fmt.Sprintf("%d %ss, including %s, were",
+			len(ids), noun, strings.Join(ids[:newerWriterNamedLimit], ", "))
 	}
 }
 

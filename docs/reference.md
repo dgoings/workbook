@@ -2902,7 +2902,11 @@ watcher recorded, with the same `relicConflict` member a relic command uses.
 **A newer Workbook.** The relic formats carry the same `minReader` marker task
 histories do; see [Mixed Workbook versions](architecture.md#mixed-workbook-versions).
 A relic whose newest commit was written by a newer Workbook than this one can
-still be shown, as far as this build can read it. `relic update`,
+still be shown, as far as this build can read it. `relic show` and `relic list`
+exit `0` with the `newer-writer` warning task reads give, on stderr or in the
+envelope's `warnings`, naming the relic, saying it is shown from its stored
+state, and that changing it is refused until this build is upgraded.
+`relic update`,
 `relic migrate`, `relic delete`, `relic restore`, `relic retire` and
 `relic unretire` refuse it as `newer-writer` (exit `9`), naming the relic and
 saying to upgrade, and write nothing. `workbook validate`
@@ -2910,7 +2914,8 @@ counts it under `newerWriter` rather than as invalid.
 
 A [merged body](#merged-bodies) makes a relic such a one for a build from before
 merging. That build shows the relic from its stored state, the merged body
-included, and exits `0`. Its `relic update` and `relic diff` exit `9` with a
+included, and exits `0`. That build predates the `newer-writer` warning on
+relic reads, so it gives none. Its `relic update` and `relic diff` exit `9` with a
 message that says to upgrade, and its history stops at the merge, truncated as
 `newer-writer`. When its clone holds an unpublished
 change to that relic, its sync reports the relic `needs-upgrade`, exits `9`, and

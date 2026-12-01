@@ -74,6 +74,9 @@ type RelicSummary struct {
 	// LinkedBy is set only by LinkedTo: the relic's links to the task asked
 	// about.
 	LinkedBy []RelicLinkMatch `json:"linkedBy,omitempty"`
+	// NewerWriter says that a newer Workbook wrote the relic's tip. It is
+	// reported as a warning, not as a member.
+	NewerWriter bool `json:"-"`
 }
 
 // RelicMutationResult is what a command that changes a relic reports. Parts
@@ -638,5 +641,7 @@ func relicSummaryOf(snapshot RelicSnapshot) RelicSummary {
 		CreatedAt: relic.CreatedAt,
 		UpdatedAt: relic.UpdatedAt,
 		Parts:     len(relic.LiveParts()),
+
+		NewerWriter: snapshot.NewerWriter(),
 	}
 }

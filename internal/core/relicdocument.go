@@ -60,6 +60,9 @@ type RelicDocument struct {
 	// Warnings is what a read has to say beside the document, such as links
 	// whose targets could not be checked. It is not part of the document.
 	Warnings []Warning `json:"-"`
+	// NewerWriter says that a newer Workbook wrote the relic's tip. It is not
+	// part of the document.
+	NewerWriter bool `json:"-"`
 }
 
 // RelicSchemaRef names the schema version a relic is written under, as a
@@ -204,22 +207,23 @@ func newRelicDocument(snapshot RelicSnapshot, parts []RelicPart, content map[str
 		properties[name] = value
 	}
 	document := RelicDocument{
-		Format:     RelicDocumentFormat,
-		Version:    documentVersion,
-		ID:         snapshot.Record.State.RelicID,
-		Head:       snapshot.Head,
-		Title:      relic.Title,
-		Type:       relic.Type,
-		Schema:     ResolveRelicSchemaRef(relic, RelicSchemaListing{}),
-		Author:     relic.Author,
-		Retired:    relic.Retired,
-		Deleted:    relic.Deleted,
-		Compacted:  relic.Compacted,
-		CreatedAt:  &createdAt,
-		UpdatedAt:  &updatedAt,
-		Properties: properties,
-		Parts:      make([]RelicDocumentPart, 0, len(parts)),
-		Links:      []RelicDocumentLink{},
+		Format:      RelicDocumentFormat,
+		Version:     documentVersion,
+		ID:          snapshot.Record.State.RelicID,
+		Head:        snapshot.Head,
+		Title:       relic.Title,
+		Type:        relic.Type,
+		Schema:      ResolveRelicSchemaRef(relic, RelicSchemaListing{}),
+		Author:      relic.Author,
+		Retired:     relic.Retired,
+		Deleted:     relic.Deleted,
+		Compacted:   relic.Compacted,
+		CreatedAt:   &createdAt,
+		UpdatedAt:   &updatedAt,
+		Properties:  properties,
+		Parts:       make([]RelicDocumentPart, 0, len(parts)),
+		Links:       []RelicDocumentLink{},
+		NewerWriter: snapshot.NewerWriter(),
 	}
 	for _, part := range parts {
 		document.Parts = append(document.Parts, newRelicDocumentPart(part, content[part.ID]))

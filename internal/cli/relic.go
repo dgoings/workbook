@@ -284,11 +284,19 @@ func runRelicList(ctx context.Context, args []string, cwd string, stdout, stderr
 	if err != nil {
 		return err
 	}
+	var newer []string
+	for _, summary := range summaries {
+		if summary.NewerWriter {
+			newer = append(newer, summary.ID)
+		}
+	}
+	warnings := newerWriterRelicWarnings(newer)
 	if *jsonMode {
-		writeResult(stdout, "relic list", summaries)
+		writeResultWithWarnings(stdout, "relic list", summaries, warnings)
 		return nil
 	}
 	writeRelicList(stdout, summaries, false)
+	writeWarnings(stderr, warnings)
 	return nil
 }
 
@@ -324,7 +332,10 @@ func runRelicShow(ctx context.Context, args []string, cwd string, stdout, stderr
 	if err != nil {
 		return err
 	}
-	warnings := make([]core.Warning, 0, len(document.Warnings))
+	var warnings []core.Warning
+	if document.NewerWriter {
+		warnings = append(warnings, newerWriterRelicWarnings([]string{document.ID})...)
+	}
 	for _, warning := range document.Warnings {
 		warnings = append(warnings, core.Warning{Code: warning.Code, Message: singleLine(warning.Message)})
 	}
