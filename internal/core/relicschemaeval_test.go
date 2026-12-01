@@ -205,12 +205,13 @@ func TestSchemaRefsAndSiblingsBothApply(t *testing.T) {
 
 func TestRelicSchemaSummary(t *testing.T) {
 	schema := mustCompileSchema(t, "spec", `{"title":"Spec","description":"A design.",
-	  "properties":{"required":["status","owner"],"properties":{"status":{"enum":["draft","approved",3]}}},
+	  "properties":{"required":["status","owner"],"properties":{"status":{"enum":["draft",1,"approved","1",true,null]}}},
 	  "parts":{"section":{"description":"A heading.","fields":{"required":["heading"]},"body":"required","bodyFormats":["md"]},
 	    "note":{}}}`)
 	want := RelicSchemaSummary{
 		Title: "Spec", Description: "A design.",
-		Required: []RelicSchemaPropertySummary{{Name: "owner"}, {Name: "status", Allowed: []string{"draft", "approved", "3"}}},
+		Required: []RelicSchemaPropertySummary{{Name: "owner"}, {Name: "status",
+			Allowed: []string{"draft", "approved", "1"}, AllowedJSON: []string{"1", "true", "null"}}},
 		Parts: []RelicSchemaPartSummary{
 			{Type: "note", Body: "optional"},
 			{Type: "section", Description: "A heading.", RequiredFields: []string{"heading"}, Body: "required", BodyFormats: []string{"md"}},

@@ -940,7 +940,7 @@ const defaultRelicTypesBlock = "### This project's relic types\n\n" +
 	"- `spec`, version 3\n" +
 	"  - Title: Spec\n" +
 	"  - Description: A design for one feature.\n" +
-	"  - Required properties: `owner`, `status` (one of `draft`, `approved`, `3`)\n"
+	"  - Required properties: `owner`, `status` (one of `draft`, `approved`, JSON `3`; set a JSON value with `--set-json`)\n"
 
 func TestGuidelinesListRelicTypes(t *testing.T) {
 	guidelines := renderWithRelicTypes([]RelicTypeRules{
@@ -1042,6 +1042,22 @@ func TestGuidelinesWithoutABuiltInHaveNoRecipe(t *testing.T) {
 
 	if strings.Contains(guidelines, "### Writing a spec or a plan") {
 		t.Errorf("guidelines carry a recipe for the project's own schemas:\n%s", section(t, guidelines, "## Relics"))
+	}
+}
+
+// The number 1 and the text "1" are different values, set by different
+// options.
+func TestGuidelinesTellAllowedTextFromOtherJSON(t *testing.T) {
+	guidelines := renderWithRelicTypes([]RelicTypeRules{compiledRules(t, "spec", 1,
+		`{"properties":{"required":["flag","level","word"],"properties":{
+			"flag":{"enum":[true,null]},"level":{"enum":[1,"1"]},"word":{"enum":["1"]}}}}`)})
+
+	want := "  - Required properties: " +
+		"`flag` (one of JSON `true`, JSON `null`; set a JSON value with `--set-json`), " +
+		"`level` (one of `1`, JSON `1`; set a JSON value with `--set-json`), " +
+		"`word` (one of `1`)\n"
+	if !strings.Contains(guidelines, want) {
+		t.Errorf("guidelines missing %q:\n%s", want, section(t, guidelines, "## Relics"))
 	}
 }
 

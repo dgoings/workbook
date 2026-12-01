@@ -867,9 +867,13 @@ type RelicSchemaSummary struct {
 	Parts       []RelicSchemaPartSummary
 }
 
+// RelicSchemaPropertySummary is one required property. Allowed holds the
+// text values an enum lists, and AllowedJSON the JSON of its other values, so
+// that the number 1 and the text "1" stay apart.
 type RelicSchemaPropertySummary struct {
-	Name    string
-	Allowed []string
+	Name        string
+	Allowed     []string
+	AllowedJSON []string
 }
 
 type RelicSchemaPartSummary struct {
@@ -888,8 +892,8 @@ func (s *RelicSchema) Summary() RelicSchemaSummary {
 		for _, name := range requiredNames(chain) {
 			property := RelicSchemaPropertySummary{Name: name}
 			for _, node := range chain {
-				if rule, ok := node.properties[name]; ok && property.Allowed == nil {
-					property.Allowed = allowedValues(rule)
+				if rule, ok := node.properties[name]; ok && property.Allowed == nil && property.AllowedJSON == nil {
+					property.Allowed, property.AllowedJSON = allowedValues(rule)
 				}
 			}
 			summary.Required = append(summary.Required, property)
@@ -929,21 +933,19 @@ func requiredNames(chain []*schemaNode) []string {
 	return names
 }
 
-func allowedValues(rule *schemaNode) []string {
+func allowedValues(rule *schemaNode) (texts, others []string) {
 	for _, node := range rule.chain() {
 		if node.enum == nil {
 			continue
 		}
-		allowed := make([]string, len(node.enum))
 		for index, value := range node.enum {
-			var text string
-			if json.Unmarshal([]byte(value), &text) == nil {
-				allowed[index] = text
+			if text, isText := node.enumValues[index].(string); isText {
+				texts = append(texts, text)
 			} else {
-				allowed[index] = value
+				others = append(others, value)
 			}
 		}
-		return allowed
+		return texts, others
 	}
-	return nil
+	return nil, nil
 }

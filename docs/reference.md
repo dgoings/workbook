@@ -4565,7 +4565,10 @@ The generated guidelines, `.workbook/guidelines.md`, have a `Relics` section. It
 holds a table of the [relationship names](#relationship-names); the commands that
 write a `spec` and a `plan`, for each of the two types whose newest version is the
 built-in; and each type with a schema, the built-ins included, with its newest
-version, required properties and part types. The Workbook skill has the same
+version, required properties and part types. An allowed value of a required
+property that is not text is listed after the text values as its JSON, marked
+`JSON`, with a note that `--set-json` sets it, so the number `1` and the text
+`1` differ. The Workbook skill has the same
 steps. `workbook setup` installs both and `workbook docs update` refreshes them.
 They teach an agent to find the relics
 linked to a task, read one part, and save an edit naming the version it read,

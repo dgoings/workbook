@@ -480,9 +480,7 @@ func relicTypeGuidelines(relicTypes []RelicTypeRules) string {
 			properties := make([]string, 0, len(rules.Summary.Required))
 			for _, property := range rules.Summary.Required {
 				rendered := schemaName(property.Name)
-				if len(property.Allowed) > 0 {
-					rendered += " (one of " + schemaNames(property.Allowed) + ")"
-				}
+				rendered += allowedRule(property)
 				properties = append(properties, rendered)
 			}
 			builder.WriteString("  - Required properties: " + strings.Join(properties, ", ") + "\n")
@@ -497,6 +495,27 @@ func relicTypeGuidelines(relicTypes []RelicTypeRules) string {
 	}
 	builder.WriteString("\n")
 	return builder.String()
+}
+
+// allowedRule says which values an enum allows a property, and is empty with
+// no enum. A value that is not text is marked JSON and needs --set-json,
+// since --set would store it as text.
+func allowedRule(property core.RelicSchemaPropertySummary) string {
+	var values []string
+	for _, text := range property.Allowed {
+		values = append(values, schemaName(text))
+	}
+	for _, value := range property.AllowedJSON {
+		values = append(values, "JSON "+schemaName(value))
+	}
+	if len(values) == 0 {
+		return ""
+	}
+	note := ""
+	if len(property.AllowedJSON) > 0 {
+		note = "; set a JSON value with `--set-json`"
+	}
+	return " (one of " + strings.Join(values, ", ") + note + ")"
 }
 
 // partBodyRule says whether a part of a type takes a body, and in which
