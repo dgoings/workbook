@@ -2003,7 +2003,7 @@ func runServeWithEnvironment(
 	// until webui.Serve returns. The store outlives everything it is handed to
 	// and is closed once the server is down.
 	defer releaseProjection()
-	publisher := &boardPublisher{repository: repository, config: service.Config}
+	publisher := &boardPublisher{repository: repository, config: service.Config, log: stderr}
 	// The relic schema listing of each configuration tip a request has read,
 	// by that tip, for the relic reads below: the state a request carries names
 	// the tip and not the listing. A commit's listing never changes, so one
@@ -2743,6 +2743,9 @@ func boardExposureWarning(address string) string {
 type boardPublisher struct {
 	repository *gitstore.Repository
 	config     core.ProjectConfig
+	// log is the server's log, for what no response carries. A nil log, which
+	// only a test leaves, says nothing.
+	log io.Writer
 	// inline shifts the board to attempting the push itself and answering
 	// afterwards, rather than handing the change to a watcher. It does not make
 	// publication a condition of success: publish below still turns a failed

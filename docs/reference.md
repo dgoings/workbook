@@ -2209,7 +2209,9 @@ settings history. Two people who save a version of one type at once both keep
 theirs: the one that synchronizes second is numbered after the other, and its
 relics still name exactly the version they were written under. The
 synchronization that renumbers a version reports a `relic-schema-renumbered`
-warning, which a running `sync --watch` prints too:
+warning, which a running `sync --watch` prints too, and which `workbook serve`
+writes to standard error when the fetch it makes before a settings change, with
+no watcher answering, renumbers one:
 
 ```text
 the schema for spec saved here as version 3 is now version 4; a teammate saved version 3 first
@@ -6825,13 +6827,13 @@ The warning is in `warnings` under `--json`, and in text it is a
   move;
 - a watcher, `workbook sync --watch` or the loop of `workbook serve`, on its own
   terminal as `workbook: description-merged: <message>`. A command handed to a
-  watcher does not repeat it.
+  watcher does not repeat it;
+- the fetch `workbook serve` makes before a change to the project's settings
+  when no watcher answers, as the same line on the server's standard error.
 
-Two cases report nothing. A command that fails for another reason after its
+One case reports nothing. A command that fails for another reason after its
 fetch, such as naming a task that does not exist, does not carry the warning.
-Neither does the fetch `workbook serve` makes before a change to the project's
-settings when no watcher answers. In both the merge is still recorded, and
-`show --history` shows it.
+The merge is still recorded, and `show --history` shows it.
 
 #### Merged descriptions and older versions
 

@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/dgoings/workbook/internal/agentdocs"
 	"github.com/dgoings/workbook/internal/core"
@@ -233,7 +234,27 @@ func fetchConfigBefore(
 		return
 	}
 	// Tasks and the ledger only: the board's own loop shares relics.
-	_, _ = repository.FetchTasks(ctx, config)
+	fetched, _ := repository.FetchTasks(ctx, config)
+	publisher.logFetchWarnings(fetched)
+}
+
+// logFetchWarnings writes to the server's log what the board's own fetch has to
+// say: a description its replay merged, and what replaying the configuration
+// ledger changed. Each comes from the one replay that made it, so it is written
+// once, in the words the board's sync loop writes it in. A response is about
+// the change somebody asked for, and a refused one carries no warnings, so none
+// of these travel with it.
+func (p *boardPublisher) logFetchWarnings(fetched gitstore.SyncResult) {
+	if p.log == nil {
+		return
+	}
+	warnings := fetched.TaskWarnings
+	if fetched.Config != nil {
+		warnings = append(slices.Clip(warnings), fetched.Config.Warnings...)
+	}
+	for _, warning := range warnings {
+		fmt.Fprintf(p.log, "workbook: %s: %s\n", core.DisplayLine(warning.Code), core.DisplayLine(warning.Message))
+	}
 }
 
 // staleVocabularyWrite refuses a change composed against statuses that have
