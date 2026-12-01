@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"sort"
 	"strconv"
@@ -330,4 +331,35 @@ func CheckOpenRelicRelation(relicType, rel string) error {
 	return Errorf(CategoryValidation,
 		"link relationship %s is not one Workbook knows; use one of %s, or save a schema for %s whose links.relationships adds it",
 		strconv.Quote(rel), strings.Join(DefaultRelicRelationNames(), ", "), relicType)
+}
+
+// openRelicMigrateRefusal refuses a new link's relationship on a relic that
+// names no schema when the newest schema for its type already adds the name:
+// the next step is to move the relic to that schema, not to save one.
+func openRelicMigrateRefusal(relicID, relicType, rel string) error {
+	return Errorf(CategoryValidation,
+		"link relationship %s is not one Workbook knows; use one of %s, or move the relic to the schema for %s, which adds it, with \"workbook relic migrate %s --to %s\"",
+		strconv.Quote(rel), strings.Join(DefaultRelicRelationNames(), ", "), relicType, relicID, relicType)
+}
+
+// typeSchemaAdds reports whether the newest schema for a type, the project's
+// or else the built-in, adds rel to the relationship names. A schema that
+// cannot be read adds nothing here; the refusal falls back to the usual one.
+func (s RelicService) typeSchemaAdds(ctx context.Context, relicType, rel string) (bool, error) {
+	listing, err := s.schemaListing(ctx)
+	if err != nil {
+		return false, err
+	}
+	newest, ok := listing.Newest(relicType)
+	if !ok {
+		return false, nil
+	}
+	_, schema, err := ReadRelicSchemaVersion(ctx, s.Schemas, s.Config, newest)
+	if err != nil {
+		if CategoryOf(err) == CategoryCorruptData || CategoryOf(err) == CategoryNewerWriter {
+			return false, nil
+		}
+		return false, err
+	}
+	return containsString(schema.Relations(), rel), nil
 }

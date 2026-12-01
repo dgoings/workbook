@@ -142,6 +142,13 @@ func (u *relicUpdate) addLink(ctx context.Context, edit RelicEdit) error {
 	// names the schema adds as well.
 	if u.relic.Schema == "" {
 		if err := CheckOpenRelicRelation(u.relic.Type, change.Rel); err != nil {
+			adds, lookupErr := u.service.typeSchemaAdds(ctx, u.relic.Type, change.Rel)
+			if lookupErr != nil {
+				return lookupErr
+			}
+			if adds {
+				return openRelicMigrateRefusal(u.relicID, u.relic.Type, change.Rel)
+			}
 			return err
 		}
 	}

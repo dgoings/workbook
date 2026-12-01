@@ -3850,7 +3850,11 @@ message is:
 workbook: link relationship "blocks" is not one Workbook knows; use one of implemented-by, derived-from, summarizes, decided-at, modifies, supersedes, relates-to, or save a schema for note whose links.relationships adds it
 ```
 
-Here `note` is the relic's type. On a relic under a schema it is:
+Here `note` is the relic's type. When the newest schema for the type, the
+project's or the built-in, already adds the name, the relic only has to move to
+it, and the message ends `or move the relic to the schema for <type>, which adds
+it, with "workbook relic migrate <relic-id> --to <type>"` instead. On a relic
+under a schema it is:
 
 ```text
 workbook: relic does not fit schema workbook:spec:1: link relationship "blocks": the relationship must be one of implemented-by, derived-from, summarizes, decided-at, modifies, supersedes, relates-to (relationships)

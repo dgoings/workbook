@@ -85,6 +85,35 @@ func newLinkRelationService(t *testing.T) (*memoryRelicStore, RelicService) {
 	return store, service
 }
 
+// On a relic that names no schema, a relationship the type's schema adds is
+// refused with the migration that brings it, not a call to save a schema.
+func TestOpenRelicRefusalNamesTheMigrationWhenTheTypesSchemaAddsTheName(t *testing.T) {
+	store, schemas, service := newBuiltInTestService(t)
+	service.Tasks = linkTestTasks()
+	ctx := context.Background()
+	created, err := service.Create(ctx, RelicCreateInput{Title: "Meeting", Type: "transcript"})
+	if err != nil || created.Relic.Schema != nil {
+		t.Fatalf("Create = %+v, %v; want an open relic", created, err)
+	}
+	relicID := created.Relic.ID
+	schemas.put(t, "transcript", `{"links":{"relationships":["blocks"]}}`)
+	writes := len(store.writes)
+
+	_, err = service.Update(ctx, relicID, []RelicEdit{{Kind: RelicEditAddLink, Target: linkTestTaskID(1), Rel: "blocks"}})
+	requireRelicCategory(t, "blocks on an open transcript", err, CategoryValidation)
+	if want := `link relationship "blocks" is not one Workbook knows; use one of ` + defaultRelationsText +
+		`, or move the relic to the schema for transcript, which adds it, with "workbook relic migrate ` + relicID + ` --to transcript"`; err.Error() != want {
+		t.Errorf("open refusal = %q\nwant %q", err, want)
+	}
+	requireRelicWrites(t, "blocks on an open transcript", store, writes)
+
+	// A name the schema does not add keeps the usual refusal.
+	_, err = service.Update(ctx, relicID, []RelicEdit{{Kind: RelicEditAddLink, Target: linkTestTaskID(1), Rel: "follows"}})
+	if want := CheckOpenRelicRelation("transcript", "follows").Error(); err == nil || err.Error() != want {
+		t.Errorf("open refusal of a name no schema adds = %v, want %q", err, want)
+	}
+}
+
 func TestLinkAddChecksTheRelationship(t *testing.T) {
 	store, service := newLinkRelationService(t)
 	ctx := context.Background()
