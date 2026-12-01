@@ -367,7 +367,8 @@ func (s RelicService) linkedConformance(ctx context.Context, summary *RelicSumma
 		summary.RelicConformance = nil
 		return nil
 	}
-	if stored := summary.RelicConformance; stored != nil && conformanceAgrees(*stored, schemaID, listing) {
+	if stored := summary.RelicConformance; stored != nil && conformanceAgrees(*stored, schemaID, listing) &&
+		!staleStubJudgment(*stored, summary.Deleted, summary.Compacted) {
 		return nil
 	}
 	var conformance RelicConformance

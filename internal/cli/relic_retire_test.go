@@ -512,3 +512,27 @@ func TestCreateFromFileSkipsDroppedParts(t *testing.T) {
 		t.Fatalf("copy of a compacted relic = %s", mustJSON(t, shown))
 	}
 }
+
+// A relic compacted while deleted is not judged against its schema: its stub
+// keeps the schema and loses the property the built-in spec requires. Once
+// restored, it is judged again.
+func TestDeletedCompactedSpecIsNotJudged(t *testing.T) {
+	t.Parallel()
+	repository := initializedRepository(t)
+	relicID := mustCreateRelic(t, repository, "Archive plan", "--type", "spec", "--set", "status=draft", "--no-sync").Relic.ID
+	mustRelic(t, repository, nil, "delete", relicID)
+	compactRelicsForTest(t, repository)
+
+	shown := shownRelic(t, repository, relicID)
+	if shown.Compacted == nil || shown.Schema == nil || shown.State != core.RelicConformanceConforms || shown.Problem != "" {
+		t.Fatalf("relic show of the deleted stub = %+v under %+v, compacted %+v; want conforms", shown.RelicConformance, shown.Schema, shown.Compacted)
+	}
+	listed := relicListOf(t, repository, "--all")
+	if len(listed) != 1 || listed[0].RelicConformance == nil || listed[0].State != core.RelicConformanceConforms {
+		t.Fatalf("relic list --all = %s, want the stub conforming", mustJSON(t, listed))
+	}
+	mustRelic(t, repository, nil, "restore", relicID)
+	if restored := shownRelic(t, repository, relicID); restored.State != core.RelicConformanceNotConforming {
+		t.Fatalf("relic show after restore = %+v, want not conforming", restored.RelicConformance)
+	}
+}

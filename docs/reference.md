@@ -2501,10 +2501,12 @@ that version is reported as `conformance`:
 | `unknown-schema` | This checkout cannot judge the relic: it does not have the version the relic names, a built-in this build does not ship included, or cannot read that version's stored document. |
 
 `schemaProblem` appears only with `not-conforming`. Removed parts are not
-judged. A relic [compacted](#compacting-relics) while deleted keeps the schema it
-names and loses its properties, so under a schema that requires one, as both
-built-ins do, it reads `not-conforming`; after `relic restore`, set the property
-again. Which results carry these members:
+judged, and neither is a relic [compacted](#compacting-relics) while deleted:
+its stub keeps the schema it names and loses its properties, and it reads
+`conforms` while it stays deleted. After `relic restore` it is judged again, so
+under a schema that requires a property, as both built-ins do, it reads
+`not-conforming` until the property is set again. Which results carry these
+members:
 
 | Result | `conformance` |
 | --- | --- |
@@ -7399,8 +7401,9 @@ backup bundle written then holds it.
   A relic given a property or a part after a restore gets no such warning on a
   later restore.
 - `relic export` includes stubs, and `relic create --from-file` leaves them out.
-- A compacted relic is judged against its schema like any other, so a deleted
-  one whose schema requires a property reads as `not-conforming`.
+- A relic compacted while deleted is not judged against its schema, and reads
+  `conforms`. Once restored it is judged like any other, so one whose schema
+  requires a property reads as `not-conforming` until the property is set.
 
 The 4,000-part limit under [What a relic may hold](#what-a-relic-may-hold)
 counts stubs, so compacting frees no part.

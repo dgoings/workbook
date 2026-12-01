@@ -57,6 +57,9 @@ func JudgeRelic(
 	if !known {
 		return RelicConformance{State: RelicConformanceUnknownSchema}, nil
 	}
+	if relicIsDeletedStub(relic.Deleted, relic.Compacted) {
+		return RelicConformance{State: RelicConformanceConforms}, nil
+	}
 	schema, err := load(version)
 	if err != nil {
 		if CategoryOf(err) == CategoryCorruptData {
@@ -68,6 +71,14 @@ func JudgeRelic(
 		return RelicConformance{State: RelicConformanceNotConforming, Problem: problem.String()}, nil
 	}
 	return RelicConformance{State: RelicConformanceConforms}, nil
+}
+
+// relicIsDeletedStub reports a relic compacted while deleted that is still
+// deleted: only the stub of its title, type, author, dates and links remains,
+// and it is not judged against its schema, as a removed part is not. Once
+// restored it is judged again.
+func relicIsDeletedStub(deleted bool, compacted *RelicCompaction) bool {
+	return deleted && compacted != nil && compacted.Boundary == RelicBoundaryDeleted
 }
 
 // ReadRelicSchemaVersion reads one version a listing names: a built-in from
@@ -311,7 +322,9 @@ func (s RelicService) judgeSnapshot(ctx context.Context, snapshot RelicSnapshot,
 // version is known, and otherwise judged from Git, so a list from the index
 // and one from Git answer the same.
 func (s RelicService) listedConformance(ctx context.Context, snapshot RelicSnapshot, listing RelicSchemaListing) (RelicConformance, error) {
-	if stored := snapshot.Conformance; stored != nil && conformanceAgrees(*stored, snapshot.Record.State.Relic.Schema, listing) {
+	relic := snapshot.Record.State.Relic
+	if stored := snapshot.Conformance; stored != nil && conformanceAgrees(*stored, relic.Schema, listing) &&
+		!staleStubJudgment(*stored, relic.Deleted, relic.Compacted) {
 		return *stored, nil
 	}
 	return s.judgeSnapshot(ctx, snapshot, listing, nil)
@@ -321,6 +334,12 @@ func (s RelicService) listedConformance(ctx context.Context, snapshot RelicSnaps
 // listing: an open relic is open, and a relic naming a version is judged
 // unknown exactly when the listing lacks the version. A version, once
 // listed, never changes, so a judgment against it stands.
+// staleStubJudgment reports a judgment an index stored for a deleted relic's
+// compaction stub before stubs went unjudged.
+func staleStubJudgment(stored RelicConformance, deleted bool, compacted *RelicCompaction) bool {
+	return stored.State == RelicConformanceNotConforming && relicIsDeletedStub(deleted, compacted)
+}
+
 func conformanceAgrees(stored RelicConformance, schema string, listing RelicSchemaListing) bool {
 	if schema == "" {
 		return stored.State == RelicConformanceOpen

@@ -337,6 +337,12 @@ func TestJudgeRelicStates(t *testing.T) {
 	draft := map[string]json.RawMessage{"status": relicRawString("draft")}
 	removed := part
 	removed.Removed = true
+	stub := func(deleted bool) RelicData {
+		data := relic(spec.ID, nil)
+		data.Deleted = deleted
+		data.Compacted = &RelicCompaction{RunID: "run", Boundary: RelicBoundaryDeleted}
+		return data
+	}
 
 	for label, test := range map[string]struct {
 		relic  RelicData
@@ -348,8 +354,11 @@ func TestJudgeRelicStates(t *testing.T) {
 		"a removed part is not judged": {relic(spec.ID, draft, removed), nil, RelicConformance{State: RelicConformanceConforms}},
 		"properties are judged first": {relic(spec.ID, nil, part), nil, RelicConformance{State: RelicConformanceNotConforming,
 			Problem: `property "status": ` + missingRequiredMessage(t) + ` (required)`}},
-		"then parts":     {relic(spec.ID, draft, part), nil, RelicConformance{State: RelicConformanceNotConforming}},
-		"unknown":        {relic(relicTestID(999), nil, part), nil, RelicConformance{State: RelicConformanceUnknownSchema}},
+		"then parts": {relic(spec.ID, draft, part), nil, RelicConformance{State: RelicConformanceNotConforming}},
+		"unknown":    {relic(relicTestID(999), nil, part), nil, RelicConformance{State: RelicConformanceUnknownSchema}},
+		"a deleted relic's compaction stub is not judged": {stub(true), nil, RelicConformance{State: RelicConformanceConforms}},
+		"a restored stub is judged": {stub(false), nil, RelicConformance{State: RelicConformanceNotConforming,
+			Problem: `property "status": ` + missingRequiredMessage(t) + ` (required)`}},
 		"a corrupt blob": {relic(broken.ID, nil, part), nil, RelicConformance{State: RelicConformanceUnknownSchema}},
 	} {
 		got, err := JudgeRelic(test.relic, test.fields, nil, listing, load)
@@ -601,5 +610,25 @@ func TestListUsesTheIndexJudgmentThatAgreesWithTheListing(t *testing.T) {
 	if summaryJSON(t, listed[2]) == "" || !strings.Contains(summaryJSON(t, listed[1]), `"schemaProblem"`) ||
 		strings.Contains(summaryJSON(t, listed[1]), `"behind"`) {
 		t.Errorf("listed = %s", summaryJSON(t, listed[1]))
+	}
+}
+
+// A deleted relic's compaction stub is not judged, even when the index stored
+// a not-conforming judgment for it before this rule.
+func TestListDoesNotJudgeADeletedRelicsCompactionStub(t *testing.T) {
+	store, _, service, versions := newSchemaTestService(t)
+	ctx := context.Background()
+	snapshot := putRelicNaming(t, store, 1, "spec", versions.spec2.ID)
+	snapshot.Record.State.Relic.Deleted = true
+	snapshot.Record.State.Relic.Compacted = &RelicCompaction{RunID: "run", Boundary: RelicBoundaryDeleted}
+	snapshot.Conformance = &RelicConformance{State: RelicConformanceNotConforming, Problem: "as the index stored it"}
+	store.put(snapshot)
+
+	listed, err := service.List(ctx, RelicListFilter{IncludeDeleted: true})
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("List = %+v, %v", listed, err)
+	}
+	if got := *listed[0].RelicConformance; got.State != RelicConformanceConforms || got.Problem != "" {
+		t.Errorf("deleted stub listed as %+v, want conforms", got)
 	}
 }
