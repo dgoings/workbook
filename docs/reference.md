@@ -4495,8 +4495,7 @@ workbook relic export WB-R-01M87F0S | workbook relic create --from-file -
 
 The second command's message says that this version cannot create a relic
 with links, and to empty the document's `"links"` list, create the relic, then
-add each link with `relic update <relic> --link <task> --rel <rel>`. (The
-message names a task, and `--link` takes a relic or part the same way.) A
+add each link with `relic update <relic> --link <task|relic[#part]> --rel <rel>`. A
 document with a `linkedFrom` list is refused first, as
 [above](#what-links-to-a-relic). Links come only from `relic update --link`.
 

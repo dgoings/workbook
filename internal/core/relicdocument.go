@@ -145,7 +145,7 @@ func RelicCreateInputFromDocument(document RelicDocument) (RelicCreateInput, err
 	}
 	if len(document.Links) != 0 {
 		return RelicCreateInput{}, Errorf(CategoryValidation,
-			"this version of workbook cannot create a relic with links; empty the document's \"links\" list, create the relic, then add each link with \"workbook relic update <relic> --link <task> --rel <rel>\"")
+			"this version of workbook cannot create a relic with links; empty the document's \"links\" list, create the relic, then add each link with \"workbook relic update <relic> --link <task|relic[#part]> --rel <rel>\"")
 	}
 	input := RelicCreateInput{
 		Title:      document.Title,

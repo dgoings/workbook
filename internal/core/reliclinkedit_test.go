@@ -414,7 +414,7 @@ func TestRelicCreateFromADocumentWithLinksIsRefused(t *testing.T) {
 	}
 	_, err = RelicCreateInputFromDocument(document)
 	requireRelicCategory(t, "create from a linked document", err, CategoryValidation,
-		"cannot create a relic with links", "relic update", "--link")
+		"cannot create a relic with links", "relic update", "--link <task|relic[#part]> --rel <rel>")
 }
 
 type fixedRelicLinkIndex struct {
