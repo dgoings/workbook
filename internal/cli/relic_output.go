@@ -44,15 +44,32 @@ func writeRelicMutation(stdout io.Writer, command string, result core.RelicMutat
 // list --retired and --all list, and a deleted one, which only --all lists,
 // get a last column each saying so, retired first, as a removed part does in
 // writeRelicDocument; a live relic's line is the same with or without them.
-// toRelic says that the links listed under each line point at a relic.
+// When a listed relic is behind its schema or does not fit it, every line
+// gains a column before the title: "behind", "not-conforming", both joined by a
+// comma, or "-". toRelic says that the links listed under each line point at a
+// relic.
 func writeRelicList(stdout io.Writer, summaries []core.RelicSummary, toRelic bool) {
+	marked := false
+	for _, summary := range summaries {
+		if relicListMarker(summary) != "" {
+			marked = true
+			break
+		}
+	}
 	for _, summary := range summaries {
 		parts := "parts"
 		if summary.Parts == 1 {
 			parts = "part"
 		}
-		fmt.Fprintf(stdout, "%s\t%s\t%d %s\t%s",
-			summary.ID, singleLine(summary.Type), summary.Parts, parts, singleLine(summary.Title))
+		fmt.Fprintf(stdout, "%s\t%s\t%d %s\t", summary.ID, singleLine(summary.Type), summary.Parts, parts)
+		if marked {
+			marker := relicListMarker(summary)
+			if marker == "" {
+				marker = "-"
+			}
+			fmt.Fprintf(stdout, "%s\t", marker)
+		}
+		fmt.Fprint(stdout, singleLine(summary.Title))
 		if summary.Retired {
 			fmt.Fprint(stdout, "\tretired")
 		}
@@ -62,6 +79,19 @@ func writeRelicList(stdout io.Writer, summaries []core.RelicSummary, toRelic boo
 		fmt.Fprintln(stdout)
 		writeRelicLinkMatches(stdout, summary, toRelic)
 	}
+}
+
+// relicListMarker says whether a listed relic is behind its schema, does not
+// fit it, or both; it is empty for a relic that is neither.
+func relicListMarker(summary core.RelicSummary) string {
+	var marks []string
+	if summary.Behind {
+		marks = append(marks, "behind")
+	}
+	if summary.RelicConformance != nil && summary.State == core.RelicConformanceNotConforming {
+		marks = append(marks, core.RelicConformanceNotConforming)
+	}
+	return strings.Join(marks, ",")
 }
 
 // writeRelicDocument prints a relic as relic show presents it: the relic, its

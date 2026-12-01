@@ -983,7 +983,10 @@ exactly that type. [Retired](#retiring-a-relic) relics are left out unless
 [deleted](#deleting-and-restoring-a-relic) relics unless `--all` is given. A
 retired relic's line ends with one more column, `retired`, and a deleted one's
 with `deleted`; a relic that is both has both, in that order, and only `--all`
-lists it, because `--retired` does not include deleted relics. `--behind`
+lists it, because `--retired` does not include deleted relics. When at least
+one listed relic is [behind its schema](#relics-behind-their-schema) or does not
+fit it, every line gains a column before the title: `behind`, `not-conforming`,
+`behind,not-conforming`, or `-` for a relic that is neither. `--behind`
 keeps the relics behind their type's newest schema version, under the same
 filter, so a retired relic is listed as behind only with `--retired` or `--all`;
 see [Relics behind their schema](#relics-behind-their-schema).
@@ -2558,8 +2561,8 @@ the project saves its own `spec` schema. A relic of a type with no schema, or
 naming a version this checkout does not have, is not behind. It combines with `--type`,
 `--all` (without which deleted relics are left out) and `--linked-to`. In JSON a
 relic that is behind carries `"behind": true`, and other relics have no `behind`
-member. `relic list` text output marks neither a relic that is behind nor one
-that does not fit; both are in the JSON only.
+member. `relic list` text output marks a relic that is behind, and one that
+does not fit, in a column it adds only when a listed relic needs it.
 
 #### Schema limits
 

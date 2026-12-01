@@ -75,6 +75,9 @@ func TestMigrateAndClearMeetingFlagTheRelic(t *testing.T) {
 		if len(listed) != 1 || listed[0].RelicConformance == nil || *listed[0].RelicConformance != shown.RelicConformance {
 			t.Fatalf("%s clone lists %s, want %+v", name, mustJSON(t, listed), shown.RelicConformance)
 		}
+		if text, want := mustRun(t, clone, "relic", "list"), relicID+"\tspec\t0 parts\tnot-conforming\tOwned\n"; text != want {
+			t.Fatalf("%s clone's relic list = %q, want %q", name, text, want)
+		}
 	}
 }
 
@@ -188,5 +191,37 @@ func TestConformanceSurvivesDeletingTheIndexFile(t *testing.T) {
 	mustRun(t, repository, "rebuild")
 	if got := mustRun(t, repository, "relic", "list", "--all", "--json"); got != want {
 		t.Fatalf("list after a rebuild = %s, want %s", got, want)
+	}
+}
+
+// relic list text output gains a marker column only when a listed relic is
+// behind its schema or does not fit it; the other lines carry "-" there.
+func TestRelicListTextMarksABehindRelic(t *testing.T) {
+	t.Parallel()
+	repository := initializedRepository(t)
+	mustPutSchema(t, repository, "spec", ownerSchemaOne)
+	spec := mustCreateRelic(t, repository, "--from-file", ownedRelicFile(t, "spec")).Relic.ID
+	paper := mustCreateRelic(t, repository, "Paper", "--type", "paper").Relic.ID
+	lines := map[string]string{
+		spec:  spec + "\tspec\t0 parts\tOwned\n",
+		paper: paper + "\tpaper\t0 parts\tPaper\n",
+	}
+	ordered := func(lines map[string]string) string {
+		if spec < paper {
+			return lines[spec] + lines[paper]
+		}
+		return lines[paper] + lines[spec]
+	}
+	if got := mustRun(t, repository, "relic", "list"); got != ordered(lines) {
+		t.Fatalf("list before a newer version = %q, want %q", got, ordered(lines))
+	}
+
+	mustPutSchema(t, repository, "spec", ownerSchemaTwo)
+	lines = map[string]string{
+		spec:  spec + "\tspec\t0 parts\tbehind\tOwned\n",
+		paper: paper + "\tpaper\t0 parts\t-\tPaper\n",
+	}
+	if got := mustRun(t, repository, "relic", "list"); got != ordered(lines) {
+		t.Fatalf("list with a behind relic = %q, want %q", got, ordered(lines))
 	}
 }
