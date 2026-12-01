@@ -812,6 +812,9 @@ func TestDocsDocumentRelicHistoryAndDiffs(t *testing.T) {
 		"approximate", "noNewline", "fromStart",
 		"the operation's members", "not a Git commit", "1,000,000", "2,000 inserted plus deleted lines",
 		`\ No newline at end of file`,
+		// A stale save's ID as a version shows the merge, not its own text.
+		"its ID resolves to the merge's change",
+		"`git cat-file blob <commit>:merges/<merge-id>`",
 	} {
 		if !strings.Contains(reference, required) {
 			t.Errorf("the reference's relic section is missing %q", required)

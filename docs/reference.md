@@ -1766,9 +1766,15 @@ Part 01M8GNB0EK75GMNM4K6MFS7R7J	section	changed
 	+Publish it on Friday.
 ```
 
-The ID of the merged-in save names the same change as the merge, so a diff that
-gives it as a version shows the merged body. Its own text is not a body any point
-holds; [Git reads it](#what-a-merge-records) from the merge's commit.
+A merged-in save, the stale one a history marks `(not applied)` beside the
+merge, has no point of its own: its ID resolves to the merge's change, whose
+body is the merged text. A diff that gives it as the later version therefore
+shows the merged text and the `Merged:` line, under the ID that was typed. Given
+as the only version or the earlier one, it compares from the merged text. No
+point holds the save's own text, so no diff shows it. Read it with
+`git cat-file blob <commit>:merges/<merge-id>`, where `<merge-id>` is the ID of
+the merge, not of the save, and `<commit>` is the commit of that change, as
+[What a merge records](#what-a-merge-records) says.
 
 A body is text when its bytes are valid UTF-8; its format label does not decide.
 When either side is not text, `text` is `false`, there are no hunks, and the
