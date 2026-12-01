@@ -118,6 +118,12 @@ func runWithEnvironment(
 		}
 		ctx = actorCtx
 	}
+	// A command that fails after its fetch merged something still says so;
+	// see fetchWarnings. The board's own fetches are its to report.
+	var pending *fetchWarnings
+	if command != "serve" {
+		ctx, pending = withFetchWarnings(ctx)
+	}
 	var err error
 	switch command {
 	case "setup":
@@ -184,6 +190,9 @@ func runWithEnvironment(
 		err = unknownCommandError(command)
 	}
 	if err != nil {
+		if pending != nil {
+			pending.writeUnsaid(stderr, jsonMode)
+		}
 		writeError(stderr, err, jsonMode)
 		return core.ExitCode(err)
 	}

@@ -176,3 +176,34 @@ func TestRelicUpdateFromAnOlderVersionReadsTheChainFromTheIndex(t *testing.T) {
 		t.Fatalf("body = %q, want the merged text", text)
 	}
 }
+
+// A relic command that fails for another reason after its fetch merged a body
+// still says so in text: no later fetch makes that merge again.
+func TestFailedRelicCommandReportsAFetchedBodyMerge(t *testing.T) {
+	t.Parallel()
+	writer, other := cliSyncRepositories(t)
+	const base = "one\ntwo\nthree\nfour\nfive\n"
+	relicID := mustCreateRelic(t, writer, "Merged plan", "--type", "paper").Relic.ID
+	added := mustUpdateRelic(t, writer, relicID, "--add-part", "--part-type", "section",
+		"--body-file", writeRelicBodyFile(t, "plan.md", base))
+	partID, version := added.Parts[0].ID, added.Parts[0].Body.Version
+	if code, stdout, stderr := run(t, other, "fetch"); code != 0 {
+		t.Fatalf("fetch = (%d, %q, %q)", code, stdout, stderr)
+	}
+	mustUpdateRelic(t, writer, relicID, "--part", partID, "--base", version, "--no-sync",
+		"--body-file", writeRelicBodyFile(t, "plan.md", strings.Replace(base, "one", "ONE", 1)))
+	mustUpdateRelic(t, other, relicID, "--part", partID, "--base", version, "--no-sync",
+		"--body-file", writeRelicBodyFile(t, "plan.md", strings.Replace(base, "five", "FIVE", 1)))
+	if code, stdout, stderr := run(t, writer, "sync"); code != 0 {
+		t.Fatalf("writer sync = (%d, %q, %q)", code, stdout, stderr)
+	}
+
+	code, stdout, stderr := run(t, other, "relic", "update", relicID, "--title", "")
+	if code != 5 || stdout != "" {
+		t.Fatalf("relic update with an empty title = (%d, %q, %q), want exit 5", code, stdout, stderr)
+	}
+	prefix := "workbook: warning: relic " + relicID + ": part " + partID + ": the body was saved here from version " + version
+	if strings.Count(stderr, prefix) != 1 || strings.Index(stderr, prefix) > strings.LastIndex(stderr, "workbook: ") {
+		t.Fatalf("stderr = %q, want the body merge warning once, before the error", stderr)
+	}
+}

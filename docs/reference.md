@@ -6862,14 +6862,19 @@ The warning is in `warnings` under `--json`, and in text it is a
 - `compact` and `compact --adopt`;
 - `move-tasks`, on standard error too when the run stops without verifying the
   move;
+- a command that fails for another reason after its fetch, such as naming a
+  task that does not exist, giving a value that is refused, or having its
+  publication refused. In text the warning comes before the error on standard
+  error. The JSON error envelope has no `warnings`, so under `--json` such a
+  failure does not carry it. The same holds for `relic-body-merged` and the
+  other warnings a fetch raises;
 - a watcher, `workbook sync --watch` or the loop of `workbook serve`, on its own
   terminal as `workbook: description-merged: <message>`. A command handed to a
   watcher does not repeat it;
 - the fetch `workbook serve` makes before a change to the project's settings
   when no watcher answers, as the same line on the server's standard error.
 
-One case reports nothing. A command that fails for another reason after its
-fetch, such as naming a task that does not exist, does not carry the warning.
+One case reports nothing: a command that fails after its fetch under `--json`.
 The merge is still recorded, and `show --history` shows it.
 
 #### Merged descriptions and older versions

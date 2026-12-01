@@ -393,3 +393,42 @@ func TestShowOfAMergedTaskIsUnchanged(t *testing.T) {
 		t.Fatalf("show = %q, want no warning", stdout)
 	}
 }
+
+// A command that fails for another reason after its fetch merged a
+// description still says so in text: no later fetch makes that merge again.
+// A JSON error envelope has no place for a warning, so it carries none.
+func TestFailedCommandReportsAMergedDescription(t *testing.T) {
+	t.Parallel()
+	for name, args := range map[string][]string{
+		"unknown task":     {"update", "WB-01ZZZZZZZZZZZZZZZZZZZZZZZZ", "--title", "Renamed"},
+		"validation error": {"update", "OTHER", "--status", "no-such-status"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			first, second, task := pendingDescriptionMerge(t)
+			other := cliCreateTask(t, first, "Other task")
+			compactRun(t, first, "push")
+			command := slices.Clone(args)
+			if index := slices.Index(command, "OTHER"); index >= 0 {
+				command[index] = other.ID
+			}
+			code, stdout, stderr := run(t, second, command...)
+			if code == 0 || stdout != "" {
+				t.Fatalf("%v = (%d, %q, %q), want a failure", command, code, stdout, stderr)
+			}
+			requireMergedDescriptionLine(t, stderr, "workbook: warning: ", task.ID, "origin")
+			if warning, failure := strings.Index(stderr, "workbook: warning: "), strings.LastIndex(stderr, "workbook: "); warning >= failure {
+				t.Fatalf("stderr = %q, want the warning before the error", stderr)
+			}
+		})
+	}
+	t.Run("json", func(t *testing.T) {
+		t.Parallel()
+		_, second, _ := pendingDescriptionMerge(t)
+		code, stdout, stderr := run(t, second, "update", "WB-01ZZZZZZZZZZZZZZZZZZZZZZZZ", "--title", "Renamed", "--json")
+		if code == 0 || stdout != "" {
+			t.Fatalf("update --json = (%d, %q, %q), want a failure", code, stdout, stderr)
+		}
+		assertJSONError(t, stderr, core.CategoryNotFound, "")
+	})
+}

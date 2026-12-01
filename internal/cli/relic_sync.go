@@ -205,6 +205,7 @@ func (session *taskSession) noteRelicReport(ctx context.Context, fetched gitstor
 	session.relicConflicts, session.relicWarnings = relicReport(ctx, session.repository, fetched)
 	session.report.relicConflicts = session.relicConflicts
 	session.report.relicWarnings = session.relicWarnings
+	session.fetchWarnings.note(session.relicWarnings)
 }
 
 // relicReport is a fetch's relic conflicts, with the content of each body
@@ -270,6 +271,7 @@ func writeRelicMutationOutcome(
 		if !jsonMode {
 			writeRelicWarnings(stderr, session.relicWarnings)
 		}
+		session.fetchWarnings.said()
 		return err
 	}
 	if jsonMode {

@@ -444,6 +444,7 @@ func writeThreadMutationOutcome(
 		if !jsonMode {
 			writeRelicWarnings(stderr, session.relicWarnings)
 		}
+		session.fetchWarnings.said()
 		return err
 	}
 	writeThreadMutationResult(stdout, stderr, command, result, &session.report, session.conflicts, jsonMode, changes)

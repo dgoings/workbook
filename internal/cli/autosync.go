@@ -116,7 +116,11 @@ type taskSession struct {
 	relics bool
 	// refusal is a publication refusal the command fails on; see noteRefusal.
 	refusal error
-	watcher syncloop.Status
+	// fetchWarnings is where the command's context keeps the warnings its
+	// fetch raised, so that Run says them when the command fails before it
+	// does; nil when the context has no such place.
+	fetchWarnings *fetchWarnings
+	watcher       syncloop.Status
 	// releaseProjection closes the projection the session reads and writes
 	// through; see openProjection for why it has to be given back.
 	releaseProjection func()
@@ -212,6 +216,7 @@ func openTaskSession(ctx context.Context, cwd string, noSync, withWriter bool, s
 		report:            syncReport{Enabled: policy.Enabled, Source: policy.Source, Status: syncStatusSkipped},
 		releaseProjection: releaseProjection,
 		schemas:           state.Schemas,
+		fetchWarnings:     fetchWarningsOf(ctx),
 	}
 	if !policy.Enabled {
 		session.report.Detail = "automatic synchronization is disabled"
