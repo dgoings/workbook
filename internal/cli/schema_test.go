@@ -695,7 +695,7 @@ func TestStatusesWorkWithSchemaBlobsMissing(t *testing.T) {
 	if code, stdout, stderr := run(t, repository, "docs", "update"); code != 0 {
 		t.Fatalf("docs update = (%d, %q, %q)", code, stdout, stderr)
 	}
-	want := "- `spec`, version 1: schema unreadable; run `workbook validate`\n"
+	want := "- `spec`, version 1: schema unreadable; run `workbook schema show <type>` for the reason, then `workbook sync`\n"
 	if got := readProjectFile(t, repository, agentdocs.GuidelinesPath); !strings.Contains(got, want) {
 		t.Fatalf("guidelines missing %q:\n%s", want, got)
 	}

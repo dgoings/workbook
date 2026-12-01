@@ -466,7 +466,7 @@ func relicTypeGuidelines(relicTypes []RelicTypeRules) string {
 			builder.WriteString("version " + strconv.Itoa(rules.Version))
 		}
 		if rules.Unreadable {
-			builder.WriteString(": schema unreadable; run `workbook validate`\n")
+			builder.WriteString(": schema unreadable; run `workbook schema show <type>` for the reason, then `workbook sync`\n")
 			continue
 		}
 		builder.WriteString("\n")

@@ -1048,7 +1048,7 @@ func TestGuidelinesWithoutABuiltInHaveNoRecipe(t *testing.T) {
 func TestGuidelinesListAnUnreadableRelicType(t *testing.T) {
 	guidelines := renderWithRelicTypes([]RelicTypeRules{{Type: "spec", Version: 2, Unreadable: true}})
 
-	if want := "- `spec`, version 2: schema unreadable; run `workbook validate`\n"; !strings.Contains(guidelines, want) {
+	if want := "- `spec`, version 2: schema unreadable; run `workbook schema show <type>` for the reason, then `workbook sync`\n"; !strings.Contains(guidelines, want) {
 		t.Errorf("guidelines missing %q:\n%s", want, section(t, guidelines, "## Relics"))
 	}
 }
