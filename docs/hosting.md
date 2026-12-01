@@ -571,7 +571,8 @@ service restarts:
 - The task's card says **1 edit set aside**, or how many.
 - The task's page shows a notice above the form: who made each set-aside edit
   and when, which field it changed, and the text it would have saved, with a
-  **Copy text** button beside a description or a comment.
+  **Copy text** button beside a description, a merged one included, or a
+  comment.
 
 To deal with one, either:
 

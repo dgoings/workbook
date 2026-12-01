@@ -43,6 +43,10 @@
             // drawing an empty row.
             if (operation.field === "due" && !operation.value) return line("Due date removed", "");
             return line(field, operation.value);
+          // A description the sync merged and then set aside: the merged text,
+          // drawn as a description the person saved.
+          case "description.merge":
+            return prose(setAsideFields.description, operation.value);
           case "set.add":
             return line(field + " added", operation.value);
           case "set.remove":

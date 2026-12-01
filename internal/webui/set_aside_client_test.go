@@ -246,6 +246,8 @@ func TestHandlerClientDrawsEachSetAsideValueAsTheBoardDoes(t *testing.T) {
 		{ID: "01K0M6B8A4FTT8C39MXXYTWD04", Type: core.OperationAttachmentAdd, Attachment: &core.AttachmentData{Kind: core.AttachmentLink, URL: "https://example.com/plan", Label: "The\u0007 plan"}},
 		{ID: "01K0M6B8A4FTT8C39MXXYTWD05", Type: core.OperationFieldSet, Field: "description", Value: "First line\nSecond ‮line"},
 		{ID: "01K0M6B8A4FTT8C39MXXYTWD06", Type: core.OperationCommentAdd, Body: "Plain comment"},
+		{ID: "01K0M6B8A4FTT8C39MXXYTWD07", Type: core.OperationDescriptionMerge, Value: "Merged line\nKept ‮line",
+			Merge: &core.DescriptionMerge{Other: "01K0M6B8A4FTT8C39MXXYTWD05", Ancestor: "base", Current: "theirs", Method: "line-v1"}},
 	}
 	with := mustJSON(t, TasksDocument{Format: "workbook.tasks", Version: 1, Tasks: tasks, Presentation: setAsidePresentation(tasks, []core.SetAsideEdit{edit})})
 	program := clientDOMHarness("/tasks/"+tasks[0].ID, string(with)) + script + threadPanelHelpers + `
@@ -265,21 +267,22 @@ setTimeout(async () => {
     ["Attachment added", "report fdp.exe"],
     ["Attachment added", "The plan"],
     ["Description", "First line\nSecond  line"],
-    ["Comment", "Plain comment"]
+    ["Comment", "Plain comment"],
+    ["Description", "Merged line\nKept  line"]
   ];
   if (JSON.stringify(drawn) !== JSON.stringify(want)) throw new Error("the notice draws " + JSON.stringify(drawn));
   const by = findElement(notice, (element) => element.className === "set-aside__by");
   if (!by.textContent.startsWith("alice [31m@client.example")) throw new Error("the author is drawn " + JSON.stringify(by.textContent));
 
   const copies = rows.map((row) => row.children.find((child) => child.className === "set-aside__copy")).filter(Boolean);
-  if (copies.length !== 2) throw new Error("copy buttons: " + copies.length + ", want one per prose value");
+  if (copies.length !== 3) throw new Error("copy buttons: " + copies.length + ", want one per prose value");
   for (const copy of copies) await copy.eventListeners.click();
-  if (JSON.stringify(clipboardWrites) !== JSON.stringify(["First line\nSecond ‮line", "Plain comment"])) {
+  if (JSON.stringify(clipboardWrites) !== JSON.stringify(["First line\nSecond ‮line", "Plain comment", "Merged line\nKept ‮line"])) {
     throw new Error("Copy put " + JSON.stringify(clipboardWrites) + " on the clipboard, want the text as it was saved");
   }
   const notes = rows.map((row) => row.children.some((child) => child.className === "set-aside__note"));
-  if (JSON.stringify(notes) !== JSON.stringify([false, false, false, false, true, false])) {
-    throw new Error("notes beside Copy: " + JSON.stringify(notes) + ", want one beside the description alone");
+  if (JSON.stringify(notes) !== JSON.stringify([false, false, false, false, true, false, true])) {
+    throw new Error("notes beside Copy: " + JSON.stringify(notes) + ", want one beside each description alone");
   }
 }, 0);
 `
