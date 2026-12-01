@@ -92,13 +92,13 @@ func TestRelicScenariosIncludePartLookups(t *testing.T) {
 		measured[read.name] = true
 		// A verifier that passes any answer would pass the wrong fixture.
 		wrong := fixture
-		wrong.HotRelicPartLinks++
+		wrong.RelicIDs = fixture.RelicIDs[:len(fixture.RelicIDs)-1]
 		for _, other := range relicReverseLookups(wrong) {
 			if other.name != read.name {
 				continue
 			}
 			if _, err := run.untimed(other.name, fixture.Root, other.args, other.verify); err == nil {
-				t.Fatalf("%s accepted %d links to the hot part", other.name, wrong.HotRelicPartLinks)
+				t.Fatalf("%s accepted a link from a relic the fixture lacks", other.name)
 			}
 		}
 	}
@@ -515,6 +515,63 @@ func TestRelicMarkdownLabelsTheOriginOfEachTaskComparison(t *testing.T) {
 	} {
 		if !strings.Contains(markdown, want) {
 			t.Fatalf("Markdown lacks %q:\n%s", want, markdown)
+		}
+	}
+}
+
+// Mutation witness: a part lookup that ignores its part filter lists the same
+// relics here, so a verifier that counts them, or checks only their IDs, would
+// time a wrong answer as a right one.
+func TestRelicPartLookupVerifiersCheckWhatWasReturned(t *testing.T) {
+	t.Parallel()
+	fixture := RelicFixture{RelicIDs: []string{"A", "B", "C"}, HotRelicPart: "A#hot"}
+	envelope := func(command, data string) string {
+		return `{"format":"workbook.result","version":1,"command":"` + command + `","data":` + data + `}`
+	}
+	listed := func(entries ...string) string {
+		return envelope("relic list", "["+strings.Join(entries, ",")+"]")
+	}
+	entry := func(relic string, toParts ...string) string {
+		matches := make([]string, len(toParts))
+		for index, part := range toParts {
+			matches[index] = `{"toPart":"` + part + `"}`
+		}
+		return `{"id":"` + relic + `","linkedBy":[` + strings.Join(matches, ",") + `]}`
+	}
+	shown := func(part string, links ...string) string {
+		return envelope("relic show", `{"parts":[{"id":"`+part+`"}],"linkedFrom":[`+strings.Join(links, ",")+`]}`)
+	}
+	from := func(relic, part string) string {
+		return `{"relic":"` + relic + `","toPart":"` + part + `"}`
+	}
+
+	tests := []struct {
+		scenario, name, stdout string
+		right                  bool
+	}{
+		{"relic-linked-to-part-hot", "the hot part's links", listed(entry("C", "hot"), entry("B", "hot")), true},
+		{"relic-linked-to-part-hot", "a link to another part too", listed(entry("B", "hot"), entry("C", "hot", "other")), false},
+		{"relic-linked-to-part-hot", "a link to another part instead", listed(entry("B", "hot"), entry("C", "other")), false},
+		{"relic-linked-to-part-hot", "a link to the whole relic", listed(entry("B", "hot"), entry("C", "")), false},
+		{"relic-linked-to-part-hot", "no link on a relic", listed(entry("B", "hot"), entry("C")), false},
+		{"relic-linked-to-part-hot", "another relic", listed(entry("B", "hot"), entry("D", "hot")), false},
+		{"relic-linked-to-part-hot", "one relic twice", listed(entry("B", "hot"), entry("B", "hot")), false},
+		{"relic-linked-to-part-hot", "a relic missing", listed(entry("B", "hot")), false},
+		{"relic-show-linked-part-hot", "the hot part's links", shown("hot", from("C", "hot"), from("B", "hot")), true},
+		{"relic-show-linked-part-hot", "another part shown", shown("other", from("B", "hot"), from("C", "hot")), false},
+		{"relic-show-linked-part-hot", "a link to another part", shown("hot", from("B", "hot"), from("C", "other")), false},
+		{"relic-show-linked-part-hot", "another relic", shown("hot", from("B", "hot"), from("D", "hot")), false},
+		{"relic-show-linked-part-hot", "one relic twice", shown("hot", from("B", "hot"), from("B", "hot")), false},
+		{"relic-show-linked-part-hot", "a relic missing", shown("hot", from("B", "hot")), false},
+	}
+	for _, test := range tests {
+		reads := relicReverseLookups(fixture)
+		index := slices.IndexFunc(reads, func(read relicRead) bool { return read.name == test.scenario })
+		if index < 0 {
+			t.Fatalf("no scenario %s", test.scenario)
+		}
+		if err := reads[index].verify([]byte(test.stdout)); (err == nil) != test.right {
+			t.Errorf("%s with %s: error = %v, want accepted = %t", test.scenario, test.name, err, test.right)
 		}
 	}
 }

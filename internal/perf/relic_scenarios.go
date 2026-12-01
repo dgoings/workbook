@@ -446,20 +446,73 @@ func verifyTaskRelicLinks(want int) relicVerifier {
 	}
 }
 
-// verifyRelicIncomingLinks checks a part show: the one part, and want links to
-// it from other relics.
-func verifyRelicIncomingLinks(want int) relicVerifier {
+// verifyRelicPartLinkers checks a list of what links to a part: the sources,
+// each with one link, to that part. Counting relics would not tell it from a
+// list of what links to the part's whole relic, which names the same ones.
+func verifyRelicPartLinkers(address string, sources []string) relicVerifier {
+	return func(stdout []byte) error {
+		var relics []core.RelicSummary
+		if err := resultData(stdout, &relics); err != nil {
+			return err
+		}
+		var links []relicPartLink
+		for _, relic := range relics {
+			if len(relic.LinkedBy) == 0 {
+				return fmt.Errorf("lists relic %s with no link", relic.ID)
+			}
+			for _, match := range relic.LinkedBy {
+				links = append(links, relicPartLink{relic.ID, match.ToPart})
+			}
+		}
+		return checkRelicPartLinks(address, sources, links)
+	}
+}
+
+// verifyRelicIncomingLinks checks a part show: that one part, and one link to
+// it from each of the sources.
+func verifyRelicIncomingLinks(address string, sources []string) relicVerifier {
 	return func(stdout []byte) error {
 		var document core.RelicDocument
 		if err := resultData(stdout, &document); err != nil {
 			return err
 		}
-		if len(document.Parts) != 1 || len(document.LinkedFrom) != want {
-			return fmt.Errorf("shows %d parts and %d incoming links, want 1 and %d",
-				len(document.Parts), len(document.LinkedFrom), want)
+		_, part, _ := strings.Cut(address, "#")
+		if len(document.Parts) != 1 || document.Parts[0].ID != part {
+			return fmt.Errorf("shows %d parts, want part %s alone", len(document.Parts), part)
 		}
-		return nil
+		links := make([]relicPartLink, len(document.LinkedFrom))
+		for index, link := range document.LinkedFrom {
+			links[index] = relicPartLink{link.Relic, link.ToPart}
+		}
+		return checkRelicPartLinks(address, sources, links)
 	}
+}
+
+// relicPartLink is a returned link: the relic it is on and the part it points
+// at.
+type relicPartLink struct{ relic, toPart string }
+
+// checkRelicPartLinks checks that links holds one link from each of the
+// sources, each to the part address names, and no other.
+func checkRelicPartLinks(address string, sources []string, links []relicPartLink) error {
+	_, part, _ := strings.Cut(address, "#")
+	awaited := make(map[string]bool, len(sources))
+	for _, source := range sources {
+		awaited[source] = true
+	}
+	for _, link := range links {
+		if link.toPart != part {
+			return fmt.Errorf("relic %s links to part %q, want %s", link.relic, link.toPart, part)
+		}
+		if !awaited[link.relic] {
+			return fmt.Errorf("returns a link from relic %s that is not expected, or a second one", link.relic)
+		}
+		delete(awaited, link.relic)
+	}
+	if len(awaited) != 0 {
+		return fmt.Errorf("returns %d links, want %d", len(links), len(sources))
+	}
+	return nil
 }
 
 type relicSyncPhase struct {
@@ -1038,12 +1091,14 @@ type relicRead struct {
 // hot and a typical task, and the hot relic part. All are judged against the
 // reverse-lookup budget.
 func relicReverseLookups(fixture RelicFixture) []relicRead {
+	// Every fixture relic but the first, which holds the hot part, links to it.
+	hotPartSources := fixture.RelicIDs[1:]
 	return []relicRead{
 		{"relic-linked-to-hot", []string{"relic", "list", "--linked-to", fixture.HotTask, "--json"}, verifyRelicListCount(fixture.HotTaskLinks)},
 		{"relic-linked-to-typical", []string{"relic", "list", "--linked-to", fixture.TypicalTask, "--json"}, verifyRelicListCount(fixture.TypicalTaskLinks)},
 		{"task-show-linked-hot", []string{"show", fixture.HotTask, "--json"}, verifyTaskRelicLinks(fixture.HotTaskLinks)},
-		{"relic-linked-to-part-hot", []string{"relic", "list", "--linked-to", fixture.HotRelicPart, "--json"}, verifyRelicListCount(fixture.HotRelicPartLinks)},
-		{"relic-show-linked-part-hot", []string{"relic", "show", fixture.HotRelicPart, "--json"}, verifyRelicIncomingLinks(fixture.HotRelicPartLinks)},
+		{"relic-linked-to-part-hot", []string{"relic", "list", "--linked-to", fixture.HotRelicPart, "--json"}, verifyRelicPartLinkers(fixture.HotRelicPart, hotPartSources)},
+		{"relic-show-linked-part-hot", []string{"relic", "show", fixture.HotRelicPart, "--json"}, verifyRelicIncomingLinks(fixture.HotRelicPart, hotPartSources)},
 	}
 }
 
