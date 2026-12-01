@@ -1043,7 +1043,9 @@ Properties:
 ```
 
 A part address with `--body`, and without `--json`, writes only that part's
-body. A part with no body is `not-found` (exit `4`) there.
+body. A part with no body is `not-found` (exit `4`) there; for a
+[stub](#stubs-parts-whose-content-was-dropped) the message is the one the stub
+refusals give.
 
 ```sh
 workbook relic show WB-R-01M87F0S#01M87F0T8ZA --body
@@ -7383,6 +7385,8 @@ backup bundle written then holds it.
   `--after` naming a stub, and a new `--link` to one are refused as `validation`
   (exit `5`):
   `part <part-id> of relic <relic-id> was removed on <date>; its content was dropped when the relic was compacted on <date>, and only the backup bundle written then holds it`
+- `relic show <relic>#<stub> --body` is `not-found` (exit `4`) with the same
+  message.
 - `--remove-part` of a stub is already done: `No change`.
 - `relic restore` of a relic compacted while deleted succeeds, exit `0`, with
   the warning `relic-content-dropped`:

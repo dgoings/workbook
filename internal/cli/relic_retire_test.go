@@ -350,6 +350,10 @@ func TestStubRefusals(t *testing.T) {
 			if got := gitOutput(t, repository, "rev-parse", "refs/workbook/relics/"+relicID); got != head {
 				t.Fatalf("a refused change moved the ref to %s", got)
 			}
+			// Reading a stub's body names the drop, as the refusals do.
+			if code, stdout, stderr := run(t, repository, "relic", "show", relicID+"#"+stub, "--body"); code != 4 || stdout != "" || stderr != "workbook: "+want+"\n" {
+				t.Errorf("relic show <stub> --body = (%d, %q, %q), want exit 4 with %q", code, stdout, stderr, want)
+			}
 			var removedAgain core.RelicMutationResult
 			mustRelic(t, repository, &removedAgain, "update", relicID, "--remove-part", stub, "--no-sync")
 			if removedAgain.Changed {

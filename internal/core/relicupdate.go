@@ -388,9 +388,14 @@ func relicDate(when time.Time) string {
 // relicStubRefusal refuses a change to a stub, a part whose content a
 // compaction dropped, which no command can bring back.
 func relicStubRefusal(relicID string, part RelicPart) error {
-	return Errorf(CategoryValidation,
-		"part %s of relic %s was removed on %s; its content was dropped when the relic was compacted on %s, and only the backup bundle written then holds it",
-		part.ID, relicID, relicDate(part.Dropped.RemovedAt), relicDate(part.Dropped.DroppedAt))
+	return Errorf(CategoryValidation, "%s", RelicStubMessage(relicID, part.ID, *part.Dropped))
+}
+
+// RelicStubMessage says that a part is a stub: removed, and its content
+// dropped by a compaction, so that only the backup bundle holds it.
+func RelicStubMessage(relicID, partID string, drop RelicPartDrop) string {
+	return fmt.Sprintf("part %s of relic %s was removed on %s; its content was dropped when the relic was compacted on %s, and only the backup bundle written then holds it",
+		partID, relicID, relicDate(drop.RemovedAt), relicDate(drop.DroppedAt))
 }
 
 // relicMessageNameLimit is the longest property or field name a refusal

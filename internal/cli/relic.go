@@ -351,6 +351,9 @@ func runRelicShow(ctx context.Context, args []string, cwd string, stdout, stderr
 // a terminal at all.
 func writeRelicPartBody(stdout io.Writer, document core.RelicDocument, terminal bool) error {
 	part := document.Parts[0]
+	if part.Dropped != nil {
+		return core.Errorf(core.CategoryNotFound, "%s", core.RelicStubMessage(document.ID, part.ID, *part.Dropped))
+	}
 	if part.Body == nil {
 		return core.Errorf(core.CategoryNotFound, "part %s has no body", part.ID)
 	}
