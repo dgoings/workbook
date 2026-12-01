@@ -27,8 +27,9 @@ type (
 	// RelicDiffer compares versions of a relic, or of one part addressed as
 	// <relic>#<part>.
 	RelicDiffer func(context.Context, string, []string, core.RelicDiffOptions) (core.RelicDiff, error)
-	// TaskRelicReader reads the links relics have to one task.
-	TaskRelicReader func(ctx context.Context, taskID string) ([]core.TaskRelicLink, []core.Warning, error)
+	// TaskRelicReader reads the links relics have to one task, named by its ID
+	// or a prefix of it, and answers that task's full ID with them.
+	TaskRelicReader func(ctx context.Context, taskID string) (string, []core.TaskRelicLink, []core.Warning, error)
 )
 
 // The window of changes a history answers with when the request names none, and
@@ -338,8 +339,7 @@ func (handler *handler) serveTaskRelics(writer http.ResponseWriter, request *htt
 		handler.writeError(writer, err)
 		return
 	}
-	id := request.PathValue("id")
-	links, warnings, err := handler.TaskRelics(request.Context(), id)
+	task, links, warnings, err := handler.TaskRelics(request.Context(), request.PathValue("id"))
 	if err != nil {
 		handler.writeError(writer, err)
 		return
@@ -348,7 +348,7 @@ func (handler *handler) serveTaskRelics(writer http.ResponseWriter, request *htt
 		links = []core.TaskRelicLink{}
 	}
 	writeJSON(writer, http.StatusOK, TaskRelicsDocument{
-		Format: "workbook.task-relics", Version: 1, Task: id, Relics: links, Warnings: handler.disclosed(warnings),
+		Format: "workbook.task-relics", Version: 1, Task: task, Relics: links, Warnings: handler.disclosed(warnings),
 	})
 }
 

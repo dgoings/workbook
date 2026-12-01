@@ -75,9 +75,9 @@ func relicRouteOptions(calls *relicRouteCalls, err error) Options {
 			calls.context = append(calls.context, options.Context)
 			return core.RelicDiff{Relic: routeRelicID, To: core.RelicDiffPoint{Version: "v2"}}, err
 		},
-		TaskRelics: func(_ context.Context, taskID string) ([]core.TaskRelicLink, []core.Warning, error) {
+		TaskRelics: func(_ context.Context, taskID string) (string, []core.TaskRelicLink, []core.Warning, error) {
 			calls.tasks = append(calls.tasks, taskID)
-			return []core.TaskRelicLink{{Relic: routeRelicID, Title: "Compaction", Type: "spec", Link: "l1", Rel: "specifies"}},
+			return routeTaskID, []core.TaskRelicLink{{Relic: routeRelicID, Title: "Compaction", Type: "spec", Link: "l1", Rel: "specifies"}},
 				[]core.Warning{{Code: core.WarningRelicLinksUnread, Message: "relic WB-R-9 cannot be read"}}, err
 		},
 	}
@@ -340,8 +340,8 @@ func TestTaskRelicsRoute(t *testing.T) {
 		t.Errorf("tasks asked = %v", calls.tasks)
 	}
 
-	none := NewHandler(Options{TaskRelics: func(context.Context, string) ([]core.TaskRelicLink, []core.Warning, error) {
-		return nil, nil, nil
+	none := NewHandler(Options{TaskRelics: func(context.Context, string) (string, []core.TaskRelicLink, []core.Warning, error) {
+		return routeTaskID, nil, nil, nil
 	}})
 	members = relicRouteAnswer(t, none, "/api/tasks/"+routeTaskID+"/relics", "workbook.task-relics")
 	if _, warned := members["warnings"]; string(members["relics"]) != "[]" || warned {
@@ -424,8 +424,8 @@ func TestHostedRelicRoutesKeepServerDetailOutOfWarningsAndTruncation(t *testing.
 		document.Warnings = []core.Warning{{Code: core.WarningRelicLinkTargetsUnread, Message: detail}}
 		return document, nil
 	}
-	options.TaskRelics = func(context.Context, string) ([]core.TaskRelicLink, []core.Warning, error) {
-		return nil, []core.Warning{{Code: core.WarningRelicLinksUnread, Message: detail}}, nil
+	options.TaskRelics = func(context.Context, string) (string, []core.TaskRelicLink, []core.Warning, error) {
+		return routeTaskID, nil, []core.Warning{{Code: core.WarningRelicLinksUnread, Message: detail}}, nil
 	}
 	options.RelicHistory = func(context.Context, string, core.RelicHistoryOptions) (core.RelicHistory, error) {
 		return core.RelicHistory{Truncated: &core.HistoryTruncation{Commit: "c9", Message: detail, Category: category}}, nil
@@ -574,7 +574,7 @@ func TestRelicRoutesReadUnderTheRequestsVocabulary(t *testing.T) {
 			check(ctx)
 			return inner.RelicDiff(ctx, address, versions, o)
 		},
-		TaskRelics: func(ctx context.Context, id string) ([]core.TaskRelicLink, []core.Warning, error) {
+		TaskRelics: func(ctx context.Context, id string) (string, []core.TaskRelicLink, []core.Warning, error) {
 			check(ctx)
 			return inner.TaskRelics(ctx, id)
 		},

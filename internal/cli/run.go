@@ -2482,18 +2482,19 @@ func runServeWithEnvironment(
 		// task is found first, so an ID that names none is not found rather
 		// than answered as a task nothing links to. It is found as a relic
 		// read finds one, from Git when the index cannot answer.
-		TaskRelics: func(requestContext context.Context, taskID string) ([]core.TaskRelicLink, []core.Warning, error) {
+		TaskRelics: func(requestContext context.Context, taskID string) (string, []core.TaskRelicLink, []core.Warning, error) {
 			reader, err := current(requestContext)
 			if err != nil {
-				return nil, nil, err
+				return "", nil, nil, err
 			}
 			finder := reader
 			finder.Reader = indexedTaskReader{index: store, repository: repository}
 			task, err := finder.Show(requestContext, taskID)
 			if err != nil {
-				return nil, nil, err
+				return "", nil, nil, err
 			}
-			return taskRelicLinks(requestContext, reader, task.ID)
+			links, warnings, err := taskRelicLinks(requestContext, reader, task.ID)
+			return task.ID, links, warnings, err
 		},
 		// The edits this folder's sync set aside on a conflict, read from the
 		// parked refs on every request so they outlive the process, and shown

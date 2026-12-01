@@ -23,12 +23,12 @@ func taskRelicsFake(t *testing.T, links []core.TaskRelicLink, warnings []core.Wa
 	options := newPhoneBoard().options(t)
 	specRelicFake(t).apply(&options)
 	reads := &atomic.Int64{}
-	options.TaskRelics = func(_ context.Context, taskID string) ([]core.TaskRelicLink, []core.Warning, error) {
+	options.TaskRelics = func(_ context.Context, taskID string) (string, []core.TaskRelicLink, []core.Warning, error) {
 		reads.Add(1)
 		if taskID != phoneTaskID {
-			return nil, nil, nil
+			return taskID, nil, nil, nil
 		}
-		return slices.Clone(links), slices.Clone(warnings), nil
+		return taskID, slices.Clone(links), slices.Clone(warnings), nil
 	}
 	return options, reads
 }
@@ -299,8 +299,8 @@ func TestTaskRelicsSectionIsServedWithItsReads(t *testing.T) {
 func TestBrowserTaskPageReportsAFailedRelicRead(t *testing.T) {
 	t.Parallel()
 	options, _ := taskRelicsFake(t, nil, nil)
-	options.TaskRelics = func(context.Context, string) ([]core.TaskRelicLink, []core.Warning, error) {
-		return nil, nil, core.Errorf(core.CategoryCorruptData, "relic %s cannot be read; run workbook validate", pageRelicID)
+	options.TaskRelics = func(context.Context, string) (string, []core.TaskRelicLink, []core.Warning, error) {
+		return "", nil, nil, core.Errorf(core.CategoryCorruptData, "relic %s cannot be read; run workbook validate", pageRelicID)
 	}
 	var result struct {
 		Shown bool
@@ -321,12 +321,12 @@ func TestBrowserTaskPageReportsAFailedRelicRead(t *testing.T) {
 func TestBrowserTaskPageDropsAnotherTasksRelics(t *testing.T) {
 	t.Parallel()
 	options, _ := taskRelicsFake(t, nil, nil)
-	options.TaskRelics = func(_ context.Context, taskID string) ([]core.TaskRelicLink, []core.Warning, error) {
+	options.TaskRelics = func(_ context.Context, taskID string) (string, []core.TaskRelicLink, []core.Warning, error) {
 		if taskID != phoneTaskID {
-			return nil, nil, nil
+			return taskID, nil, nil, nil
 		}
 		time.Sleep(700 * time.Millisecond)
-		return taskRelicLinks(), nil, nil
+		return taskID, taskRelicLinks(), nil, nil
 	}
 	var result struct {
 		Rows   int

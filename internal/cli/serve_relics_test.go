@@ -195,8 +195,11 @@ func TestServeRelicRoutesAnswerAsTheCommandsDo(t *testing.T) {
 			}
 			assertSameJSON(t, "task relics",
 				boardJSON(t, address, "/api/tasks/"+taskID+"/relics")["relics"], shownTask["relics"])
-			assertSameJSON(t, "task relics by prefix",
-				boardJSON(t, address, "/api/tasks/"+taskID[:len(taskID)-1]+"/relics")["relics"], shownTask["relics"])
+			byPrefix := boardJSON(t, address, "/api/tasks/"+taskID[:len(taskID)-1]+"/relics")
+			assertSameJSON(t, "task relics by prefix", byPrefix["relics"], shownTask["relics"])
+			if byPrefix["task"] != taskID {
+				t.Fatalf("a prefix's relics name the task %v, want %s", byPrefix["task"], taskID)
+			}
 			unlinked := cliCreateTask(t, repository, "Nothing links here")
 			assertSameJSON(t, "relics of an unlinked task",
 				boardJSON(t, address, "/api/tasks/"+unlinked.ID+"/relics")["relics"], any([]any{}))
@@ -529,7 +532,7 @@ func countRelicReads(t *testing.T, calls *atomic.Int64) func(*webui.Options) {
 			calls.Add(1)
 			return diff(ctx, address, versions, diffOptions)
 		}
-		options.TaskRelics = func(ctx context.Context, taskID string) ([]core.TaskRelicLink, []core.Warning, error) {
+		options.TaskRelics = func(ctx context.Context, taskID string) (string, []core.TaskRelicLink, []core.Warning, error) {
 			calls.Add(1)
 			return task(ctx, taskID)
 		}

@@ -9270,8 +9270,8 @@ described there. With `part` it is that part's history.
 --json`](#comparing-two-points), with the members described there. `from` and `to`
 are versions: neither, `from` alone, or both.
 
-**`workbook.task-relics`.** `task` is the task ID exactly as the path gave it, so
-a prefix stays a prefix. `relics` is the `relics` of [`workbook show <task>
+**`workbook.task-relics`.** `task` is the full ID of the task the path named,
+even when the path gave a prefix. `relics` is the `relics` of [`workbook show <task>
 --json`](#links), with `relic`, `title`, `type`, `link` and `rel`,
 `part` and `partType` for a link from a part, and `retired` on a retired relic.
 It is `[]` when nothing links to the task. A relic that cannot be read is a
