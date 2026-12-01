@@ -266,6 +266,10 @@ func writeRelicPartDiff(stdout io.Writer, part core.RelicPartDiff) {
 	fmt.Fprintf(stdout, "Part %s\t%s\t%s", singleLine(part.ID), singleLine(part.Type), singleLine(string(part.Kind)))
 	if moved := part.Moved; moved != nil && moved.FromIndex != moved.ToIndex {
 		fmt.Fprintf(stdout, "\tmoved %d → %d", moved.FromIndex, moved.ToIndex)
+	} else if moved != nil && part.Fields == nil && part.Body == nil {
+		// Only the position string changed: say so rather than print a bare
+		// "changed" with nothing under it.
+		fmt.Fprintf(stdout, "\tmoved, still at %d", moved.ToIndex)
 	}
 	fmt.Fprintln(stdout)
 	for _, field := range part.Fields {

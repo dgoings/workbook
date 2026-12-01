@@ -214,8 +214,9 @@ func TestRelicDiffLeavesOutAPartAddedAndRemovedInside(t *testing.T) {
 }
 
 // A part whose position string changed without changing its place among the
-// live parts gets no moved note.
-func TestRelicDiffTextNotesOnlyAChangedPlace(t *testing.T) {
+// live parts gets a note that it is still at the same place, not a bare
+// "changed".
+func TestRelicDiffTextNotesAMoveInPlace(t *testing.T) {
 	t.Parallel()
 	repository := initializedRepository(t)
 	relicID := mustCreateRelic(t, repository, "Places", "--type", "paper").Relic.ID
@@ -241,8 +242,8 @@ func TestRelicDiffTextNotesOnlyAChangedPlace(t *testing.T) {
 	}
 	code, stdout, stderr := run(t, repository, "relic", "diff", relicID, start)
 	want := "Comparing:\t" + start + "\t→\t" + diff.To.Version + "\n" +
-		"Part " + parts[0] + "\tsection\tchanged\n" +
-		"Part " + parts[1] + "\tsection\tchanged\n"
+		"Part " + parts[0] + "\tsection\tchanged\tmoved, still at 0\n" +
+		"Part " + parts[1] + "\tsection\tchanged\tmoved, still at 1\n"
 	if code != 0 || stderr != "" || stdout != want {
 		t.Fatalf("diff = (%d, %q, %q), want %q", code, stdout, stderr, want)
 	}
