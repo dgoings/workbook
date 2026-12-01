@@ -249,14 +249,21 @@ func TestBrowserRelicHistoryOfACompactedRelicSaysWhereItStarts(t *testing.T) {
 (async () => {
   await waitForRelicState("ready");
   const checkpoint = document.querySelector("[data-relic-checkpoint]");
-  return { rows: historyRows(), note: checkpoint ? checkpoint.textContent : "", year: new Date("2026-10-03T12:00:00Z").toLocaleString() };
+  return { rows: historyRows(), note: checkpoint ? checkpoint.textContent : "", year: new Date("2026-10-03T12:00:00Z").toLocaleString(),
+    above: document.querySelectorAll("[data-relic-compaction]").length };
 })()`
 	type answer struct {
 		Rows       []historyRow
 		Note, Year string
 	}
-	var result answer
+	var result struct {
+		answer
+		Above int
+	}
 	openInBrowser(t, fake.handler(t), browserPage{Width: 1440, Height: 900, Path: "/relics/" + pageRelicID + "/history", Script: script}, &result)
+	if result.Above != 0 {
+		t.Errorf("a list that reaches the checkpoint also says it above, %d times", result.Above)
+	}
 	if len(result.Rows) != 3 || result.Rows[2].Version != checkpoint {
 		t.Fatalf("rows = %+v, want two changes and the checkpoint", result.Rows)
 	}
@@ -273,14 +280,39 @@ func TestBrowserRelicHistoryOfACompactedRelicSaysWhereItStarts(t *testing.T) {
 		t.Errorf("the checkpoint compares with %q %q", result.Rows[2].Compare, result.Rows[2].CompareText)
 	}
 
-	// A window that leaves changes out does not reach the checkpoint.
+	// A window that leaves changes out does not reach the checkpoint's row, so
+	// what the compaction dropped is said above the list.
 	windowed := historyOf(101)
 	windowed.Compacted = history.Compacted
-	var cut answer
+	var cut struct {
+		answer
+		Above []string
+	}
 	openInBrowser(t, (&historyFake{history: windowed}).handler(t),
-		browserPage{Width: 1440, Height: 900, Path: "/relics/" + pageRelicID + "/history", Script: script}, &cut)
+		browserPage{Width: 1440, Height: 900, Path: "/relics/" + pageRelicID + "/history", Script: relicPageHelpers + historyRows + `
+(async () => {
+  await waitForRelicState("ready");
+  const checkpoint = document.querySelector("[data-relic-checkpoint]");
+  const list = document.querySelector(".relic-history");
+  return {
+    rows: historyRows(), note: checkpoint ? checkpoint.textContent : "", year: new Date("2026-10-03T12:00:00Z").toLocaleString(),
+    above: [...document.querySelectorAll("[data-relic-compaction]")]
+      .filter((note) => note.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).map((note) => note.textContent),
+  };
+})()`}, &cut)
 	if len(cut.Rows) != 100 || cut.Note != "" {
-		t.Errorf("a window of %d rows draws the checkpoint %q", len(cut.Rows), cut.Note)
+		t.Errorf("a window of %d rows draws the checkpoint row %q", len(cut.Rows), cut.Note)
+	}
+	if len(cut.Above) != 1 {
+		t.Fatalf("above the windowed list: %q, want the compaction's note once", cut.Above)
+	}
+	for _, want := range []string{"Earlier changes were dropped when this relic was compacted", cut.Year, "Changes dropped: 5"} {
+		if !strings.Contains(cut.Above[0], want) {
+			t.Errorf("the note above the list lacks %q: %s", want, cut.Above[0])
+		}
+	}
+	if strings.Contains(cut.Above[0], "History starts here") {
+		t.Errorf("the note above a windowed list says history starts there: %s", cut.Above[0])
 	}
 }
 

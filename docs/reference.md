@@ -9154,8 +9154,9 @@ changes.`, and offers **Show all** (`?all=1`).
 - With two rows or more, **From** and **To** buttons pick any two. The diff
   opens once both are picked.
 - A [compacted](#after-a-compaction) relic's checkpoint is the oldest row, with
-  the date of the compaction and how many changes were dropped and from when. It
-  appears once every later change is listed.
+  the date of the compaction and how many changes were dropped and from when. The
+  row appears once every later change is listed. Until then the same date, number
+  and times are shown above the list.
 - A history that stops at a change it cannot read says where it stopped and why.
 
 **A diff** is drawn from the [diff document](#comparing-two-points); the page

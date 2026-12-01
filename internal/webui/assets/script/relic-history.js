@@ -123,11 +123,14 @@
           return wrapper;
         });
       }
-      function relicCheckpointNotes(compacted) {
+      // What a compaction dropped, said on the checkpoint's row, where history
+      // starts, or above a list that does not reach it.
+      function relicCheckpointNotes(compacted, startsHere) {
         const note = relicElement("p", "relic-change__summary", "Earlier changes were dropped when this relic was compacted on ");
         note.append(relicTime(compacted.at), document.createTextNode("."));
         const replaced = relicElement("p", "relic-change__meta",
-          "History starts here. Changes dropped: " + (Number(compacted.changes) || 0) + ", recorded from ");
+          (startsHere ? "History starts here. " : "") +
+            "Changes dropped: " + (Number(compacted.changes) || 0) + ", recorded from ");
         replaced.append(relicTime(compacted.from), document.createTextNode(" to "), relicTime(compacted.to),
           document.createTextNode("."));
         return [note, replaced];
@@ -159,10 +162,17 @@
           nodes.push(more);
         }
         // Newest first. A history that starts at a checkpoint ends with it,
-        // once every change above it is listed.
+        // once every change above it is listed; until then what the compaction
+        // dropped is said above the list.
         const rows = changes.slice().reverse().map((change) => ({ version: relicChangeVersion(change), change }));
         const compacted = history_.compacted && changes.length >= total ? history_.compacted : null;
         if (compacted) rows.push({ version: compacted.version || "", change: null });
+        else if (history_.compacted) {
+          const above = relicElement("div", "relic-change");
+          above.dataset.relicCompaction = "";
+          above.append(...relicCheckpointNotes(history_.compacted, false));
+          nodes.push(above);
+        }
         if (!rows.length) {
           nodes.push(relicElement("p", "relic-view__empty", "No changes are recorded."));
           relicSettle(relicReady, ...nodes);
@@ -191,7 +201,7 @@
             what += ", " + recordedAt(row.change.wallTime);
           } else {
             item.dataset.relicCheckpoint = "";
-            item.append(...relicCheckpointNotes(compacted));
+            item.append(...relicCheckpointNotes(compacted, true));
           }
           if (relicAddressableID(relicID) && relicAddressableID(row.version)) {
             const actions = relicElement("div", "relic-change__actions");
