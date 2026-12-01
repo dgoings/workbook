@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -274,6 +275,43 @@ func TestConcurrentSchemaPutsBothSurviveReplay(t *testing.T) {
 		listing, err := openSyncCloneAt(t, first.Root).RelicSchemaListing(ctx, config)
 		if newest, _ := listing.Newest("spec"); err != nil || newest.Version != 3 || newest.ID != third.ID {
 			t.Errorf("first's newest spec = %+v, %v", newest, err)
+		}
+	})
+}
+
+func TestRenumberingWarningNamesTheTeammatesVersion(t *testing.T) {
+	forBothSyncFormats(t, func(t *testing.T, first, second *Repository, config core.ProjectConfig) {
+		ctx := context.Background()
+		if _, err := first.Sync(ctx, config); err != nil {
+			t.Fatalf("Sync(first) error = %v", err)
+		}
+		if _, err := second.Fetch(ctx, config); err != nil {
+			t.Fatalf("Fetch(second) error = %v", err)
+		}
+		putSchema(t, first, config, "spec", `{"title":"Theirs"}`)
+		if _, err := first.Sync(ctx, config); err != nil {
+			t.Fatalf("Sync(first) error = %v", err)
+		}
+		putSchema(t, second, config, "spec", `{"title":"Ours one"}`)
+		putSchema(t, openSyncCloneAt(t, second.Root), config, "spec", `{"title":"Ours two"}`)
+
+		result, err := openSyncCloneAt(t, second.Root).Sync(ctx, config)
+		if err != nil {
+			t.Fatalf("Sync(second) error = %v; result = %#v", err, result)
+		}
+		configResult := syncConfigResultOf(result)
+		var messages []string
+		if configResult != nil {
+			for _, warning := range configResult.Warnings {
+				messages = append(messages, warning.Message)
+			}
+		}
+		want := []string{
+			"the schema for spec saved here as version 1 is now version 2; a teammate saved version 1 first",
+			"the schema for spec saved here as version 2 is now version 3; a teammate saved version 1 first",
+		}
+		if !slices.Equal(messages, want) {
+			t.Errorf("warnings = %q, want %q", messages, want)
 		}
 	})
 }

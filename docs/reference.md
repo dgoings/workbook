@@ -2223,6 +2223,10 @@ no watcher answering, renumbers one:
 the schema for spec saved here as version 3 is now version 4; a teammate saved version 3 first
 ```
 
+The message names the number the teammate's version took. When two versions
+saved here shift, say 3 to 4 and 4 to 5, both messages say the teammate saved
+version 3.
+
 A version that has been pushed keeps its number.
 
 #### Built-in schemas

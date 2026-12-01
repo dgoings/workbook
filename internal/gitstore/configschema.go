@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/dgoings/workbook/internal/core"
 )
@@ -350,19 +352,45 @@ func (r *Repository) WriteRelicSchema(
 
 // renumberedRelicSchemas reports each schema version saved here whose number a
 // replay changed, because a teammate saved a version of the same type first.
+// The message names the numbers the teammate's versions took, not the number
+// this version had: when two unpushed versions shift, both name the
+// teammate's version.
 func renumberedRelicSchemas(local, replayed core.ConfigStateDocument) []core.Warning {
+	before := local.RelicSchemas()
 	after := replayed.RelicSchemas()
 	var warnings []core.Warning
-	for _, before := range local.RelicSchemas().Versions {
-		now, ok := after.ByID(before.ID)
-		if !ok || now.Version == before.Version {
+	for _, mine := range before.Versions {
+		now, ok := after.ByID(mine.ID)
+		if !ok || now.Version == mine.Version {
 			continue
+		}
+		var theirs []string
+		for _, other := range after.Versions {
+			if other.Type != mine.Type || other.Version >= now.Version {
+				continue
+			}
+			if _, known := before.ByID(other.ID); known {
+				continue
+			}
+			theirs = append(theirs, strconv.Itoa(other.Version))
 		}
 		warnings = append(warnings, core.Warning{
 			Code: core.WarningRelicSchemaRenumbered,
-			Message: fmt.Sprintf("the schema for %s saved here as version %d is now version %d; a teammate saved version %d first",
-				before.Type, before.Version, now.Version, before.Version),
+			Message: fmt.Sprintf("the schema for %s saved here as version %d is now version %d; a teammate saved %s first",
+				mine.Type, mine.Version, now.Version, teammateVersions(theirs)),
 		})
 	}
 	return warnings
+}
+
+// teammateVersions names the version numbers a teammate's saves took.
+func teammateVersions(numbers []string) string {
+	switch len(numbers) {
+	case 0:
+		return "a version"
+	case 1:
+		return "version " + numbers[0]
+	default:
+		return "versions " + strings.Join(numbers[:len(numbers)-1], ", ") + " and " + numbers[len(numbers)-1]
+	}
 }
