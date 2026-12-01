@@ -1,4 +1,4 @@
-<!-- workbook:begin generator=v0.7.0-236-gaa69ae1d sha256=82d410fba2d60575c1db0e0eb95730336f55d289915f033a508fe4c81f721228 -->
+<!-- workbook:begin generator=v0.7.0-268-gf41cf942 sha256=1dffe38727e2080908452c7a204195915939c759f7eaec2af82906ad4cf85a70 -->
 # Workbook guidelines
 
 Workbook tracks this project's tasks in Git refs under `refs/workbook/tasks/`
