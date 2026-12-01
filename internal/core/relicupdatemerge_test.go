@@ -122,6 +122,28 @@ func TestUpdateFromAnOlderVersionMerges(t *testing.T) {
 	}
 }
 
+// A save retried after someone saved the old text back starts from a version
+// whose text equals the text that stands. It is applied again, and the warning
+// says so rather than that two edits changed different lines.
+func TestUpdateRetriedAfterTheOldTextWasSavedBackWarnsSo(t *testing.T) {
+	store, service, relicID, goals, v1, v2 := relicWithTwoVersions(t)
+	v3 := saveGoalsBody(t, service, relicID, goals, v2, mergeV1Text)
+
+	result, err := saveBodyFrom(service, relicID, goals, v1, mergeV2Text)
+	write := requireRelicWritten(t, "retry from v1", store, 5, result, err)
+	if got := string(write.content[goals].Body); got != mergeV2Text {
+		t.Fatalf("body after the retry = %q, want the retried text", got)
+	}
+	merge := write.pack.Operations[len(write.pack.Operations)-1]
+	wantWarning := Warning{Code: WarningRelicBodyMerged, Message: "relic " + relicID + ": part " + goals +
+		": this save started from version " + v1 + ", and the body has since been saved as version " + v3 +
+		", whose text is the text this save started from; the save was applied again as version " + merge.ID +
+		"; `workbook relic diff " + relicID + "#" + goals + "` shows the change"}
+	if !reflect.DeepEqual(result.Warnings, []Warning{wantWarning}) {
+		t.Errorf("warnings = %+v\nwant %+v", result.Warnings, wantWarning)
+	}
+}
+
 func lowerASCII(text string) string {
 	lowered := []byte(text)
 	for index, b := range lowered {

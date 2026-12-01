@@ -214,6 +214,21 @@ func RelicBodyMergedWarning(relicID, remote string, merge RelicOperation) Warnin
 	}
 }
 
+// RelicBodyReappliedByUpdateWarning reports a relic update whose save started
+// from an older version of a part's body whose text is the text that stands,
+// as when the save is retried after someone saved the old text back. The save
+// is applied again over the version that stands. It keeps
+// WarningRelicBodyMerged's code: a part.body.merge records it all the same.
+func RelicBodyReappliedByUpdateWarning(relicID string, merge RelicOperation) Warning {
+	return Warning{
+		Code: WarningRelicBodyMerged,
+		Message: "relic " + relicID + ": part " + merge.Part + ": this save started from version " +
+			merge.Merge.Ancestor + ", and the body has since been saved as version " + merge.Body.Base +
+			", whose text is the text this save started from; the save was applied again as version " + merge.ID +
+			"; `workbook relic diff " + relicID + "#" + merge.Part + "` shows the change",
+	}
+}
+
 // RelicBodyMergedByUpdateWarning reports a relic update whose save started
 // from an older version of a part's body and was merged onto the version that
 // stood: RelicBodyMergedWarning's report, worded for a save made here.

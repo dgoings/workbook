@@ -1235,7 +1235,12 @@ stands: it records nothing for the body and exits `0`, with `changed` `false` in
 JSON when there is no other change. When the body was saved again in between, the
 repeat is merged or refused like any save from an older version. A merge
 compares texts only, so a repeat made after somebody put the replaced text back
-applies the change again, as a merge with the warning `relic-body-merged`.
+applies the change again, as a merge, and exits `0`. Its `relic-body-merged`
+warning then says so, in place of "the two edits changed different lines":
+
+```text
+workbook: warning: relic <relic-id>: part <part-id>: this save started from version <base>, and the body has since been saved as version <current>, whose text is the text this save started from; the save was applied again as version <merge-id>; `workbook relic diff <relic-id>#<part-id>` shows the change
+```
 
 When the two edits cannot be merged, the command records **nothing**, not even
 its other changes, and exits `8` (`conflict`) with a

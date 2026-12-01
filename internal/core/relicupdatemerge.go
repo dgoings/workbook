@@ -145,7 +145,13 @@ func (u *relicUpdate) mergeBody(ctx context.Context, part RelicPart, body RelicB
 	}
 	u.bodies[part.ID] = merged
 	u.inputs[part.ID] = body.Content
-	u.warnings = append(u.warnings, RelicBodyMergedByUpdateWarning(u.relicID, merge))
+	if bytes.Equal(texts.Ancestor, texts.Current) {
+		// A retry after someone saved the old text back: the merge takes this
+		// save's text, which is not two edits to different lines.
+		u.warnings = append(u.warnings, RelicBodyReappliedByUpdateWarning(u.relicID, merge))
+	} else {
+		u.warnings = append(u.warnings, RelicBodyMergedByUpdateWarning(u.relicID, merge))
+	}
 	return nil
 }
 
