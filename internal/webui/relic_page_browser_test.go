@@ -1088,7 +1088,7 @@ func TestBrowserRelicPageQuietRedrawKeepsTheReadersPlace(t *testing.T) {
 				document, err := show(ctx, id, removed)
 				// A link made meanwhile, drawn above every part.
 				if reads.Add(1) > 1 {
-					document.LinkedFrom = []core.RelicIncomingLink{{Relic: pageRelicPlan, Title: "Plan", Type: "plan", Link: "n1", Rel: "changes"}}
+					document.LinkedFrom = []core.RelicIncomingLink{{Relic: pageRelicPlan, Title: "Plan", Type: "plan", Link: "n1", Rel: "modifies"}}
 				}
 				return document, err
 			}
