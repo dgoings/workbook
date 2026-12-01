@@ -574,12 +574,16 @@ func schemaCount(value any, path string) (int64, error) {
 	return parsed.clampedInt64(), nil
 }
 
+// canonicalSchemaValue encodes a value for a message. It does not HTML-escape,
+// so a "<" in an allowed value reads as itself.
 func canonicalSchemaValue(value any) string {
-	encoded, err := json.Marshal(value)
-	if err != nil {
+	var buffer bytes.Buffer
+	encoder := json.NewEncoder(&buffer)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(value); err != nil {
 		return ""
 	}
-	return string(encoded)
+	return strings.TrimSuffix(buffer.String(), "\n")
 }
 
 func (p *schemaParser) schema(value any, path string) (*schemaNode, error) {

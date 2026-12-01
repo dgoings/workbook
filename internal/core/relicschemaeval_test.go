@@ -317,6 +317,21 @@ func TestSchemaCheckPastItsBudgetIsTooCostly(t *testing.T) {
 	}
 }
 
+func TestSchemaEnumAndConstMessagesDoNotEscapeHTML(t *testing.T) {
+	schema := mustCompileSchema(t, "spec", `{"properties":{"properties":{
+	  "e":{"enum":["<draft>","a & b"]},
+	  "c":{"const":"<one>"}}}}`)
+	if got := problemString(schema.CheckProperty("e", json.RawMessage(`"x"`))); got != `property "e": the value must be one of "<draft>", "a & b" (enum)` {
+		t.Errorf("enum message = %s", got)
+	}
+	if got := problemString(schema.CheckProperty("c", json.RawMessage(`"x"`))); got != `property "c": the value must be "<one>" (const)` {
+		t.Errorf("const message = %s", got)
+	}
+	if problem := schema.CheckProperty("e", json.RawMessage(`"<draft>"`)); problem != nil {
+		t.Errorf("a listed value was refused: %s", problemString(problem))
+	}
+}
+
 func TestSchemaEnumAndConstCompareNumbersByValue(t *testing.T) {
 	schema := mustCompileSchema(t, "spec", `{"properties":{"properties":{
 	  "one":{"const":1},
