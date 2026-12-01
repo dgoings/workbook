@@ -227,13 +227,18 @@
           },
         };
       }
-      // The part an address names, by its full ID or a prefix only it has.
-      function relicAddressedPart(parts, wanted) {
-        if (!wanted) return null;
+      // The parts an address could name: the one with that full ID, or every one
+      // whose ID starts with it.
+      function relicPartMatches(parts, wanted) {
+        if (!wanted) return [];
         const upper = wanted.toUpperCase();
         const exact = parts.find((part) => String(part.id || "").toUpperCase() === upper);
-        if (exact) return exact;
-        const matches = parts.filter((part) => String(part.id || "").toUpperCase().startsWith(upper));
+        if (exact) return [exact];
+        return parts.filter((part) => String(part.id || "").toUpperCase().startsWith(upper));
+      }
+      // The part an address names, by its full ID or a prefix only it has.
+      function relicAddressedPart(parts, wanted) {
+        const matches = relicPartMatches(parts, wanted);
         return matches.length === 1 ? matches[0] : null;
       }
       // The part an address brought into view, kept there while the bodies
@@ -361,7 +366,12 @@
         }
         const nodes = [relicViewHeader(title, ...lines)];
         const addressed = relicAddressedPart(parts, current.part);
-        if (current.part && !addressed) nodes.push(relicNotice("No part " + current.part + " in this relic."));
+        if (current.part && !addressed) {
+          const shared = relicPartMatches(parts, current.part).length;
+          nodes.push(relicNotice(shared > 1
+            ? "Part prefix " + current.part + " matches " + shared + " parts; use more characters."
+            : "No part " + current.part + " in this relic."));
+        }
         (Array.isArray(viewDocument.warnings) ? viewDocument.warnings : []).forEach((warning) => {
           if (warning && warning.message) nodes.push(relicElement("p", "relic-warning", warning.message));
         });

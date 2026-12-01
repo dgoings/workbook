@@ -461,6 +461,31 @@ func TestBrowserRelicPartAddressScrollsToThePart(t *testing.T) {
 	}
 }
 
+// A part prefix only one part has names it. One that several parts share says
+// how many, and one that none has says the relic holds no such part.
+func TestBrowserRelicPartAddressSaysWhyAPrefixNamesNoPart(t *testing.T) {
+	t.Parallel()
+	shared := pagePartMD[:len(pagePartMD)-2]
+	for _, test := range []struct{ name, prefix, want string }{
+		{"shared by two parts", shared, "Part prefix " + shared + " matches 2 parts; use more characters."},
+		{"of no part", "01M8NOPE", "No part 01M8NOPE in this relic."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var result struct{ Notices []string }
+			openInBrowser(t, specRelicFake(t).handler(t), browserPage{Width: 1440, Height: 900,
+				Path: "/relics/" + pageRelicID + "/parts/" + test.prefix, Script: relicPageHelpers + `
+(async () => {
+  await waitForRelicState("ready");
+  return { notices: [...document.querySelectorAll("[data-relic-notice]")].map((notice) => notice.textContent) };
+})()`}, &result)
+			if !slices.Equal(result.Notices, []string{test.want}) {
+				t.Errorf("notices = %q, want %q", result.Notices, test.want)
+			}
+		})
+	}
+}
+
 // hostileText is in every string a teammate writes: markup, a script, a
 // javascript: address, a relative address and a direction override.
 const hostileText = `<img src=/hostile-img onerror="window.__hostile=1"><script>window.__hostile=2</script> javascript:window.__hostile=3 ` + "\u202e" + `desrever`

@@ -9112,9 +9112,11 @@ the whole relic, under **Linked from**; a contents list; and every part.
 - Every property, field and pointer member is a labelled value. A string is
   drawn as its characters, a number, boolean or `null` as JSON, and an array or
   object as indented JSON. A `<dl>` holds them in name order.
-- A part prefix that matches no part on the page, or more than one, shows
-  `No part <part> in this relic.` A removed part is on the page only with
-  `?removed=1`; a link to a removed part adds it.
+- A part prefix that matches no part on the page shows
+  `No part <part> in this relic.` One that matches several shows
+  `Part prefix <part> matches <n> parts; use more characters.` A removed part is
+  on the page only with `?removed=1`, and counts only then; a link to a removed
+  part adds it.
 
 **Content is drawn as text.** Everything a relic holds was written by whoever
 changed it, so the page never reads any of it as markup. Direction controls are
