@@ -621,13 +621,14 @@ func (s RelicService) History(ctx context.Context, address string, options Relic
 		return RelicHistory{}, err
 	}
 	// The relic's schema version and conformance are filled as show fills
-	// them.
+	// them. The index's stored judgment is used when it has one, so a
+	// history does not read every live part to judge the relic again.
 	listing, err := s.schemaListing(ctx)
 	if err != nil {
 		return RelicHistory{}, err
 	}
 	summary := relicSummaryUnder(snapshot, listing)
-	conformance, err := s.judgeSnapshot(ctx, snapshot, listing, nil)
+	conformance, err := s.listedConformance(ctx, snapshot, listing)
 	if err != nil {
 		return RelicHistory{}, err
 	}
