@@ -3807,8 +3807,8 @@ between words, and a new link's must be one of the names below.
 | `implemented-by` | This part of a spec or plan is built by that task. |
 | `derived-from` | This was drawn from that source. |
 | `summarizes` | This is a summary of that. |
-| `decided-in` | This decision was made in that meeting or transcript turn. |
-| `changes` | This decision changes that part of a spec. |
+| `decided-at` | This decision was made at that meeting or transcript turn. |
+| `modifies` | This decision modifies that part of a spec. |
 | `supersedes` | This relic replaces that one. |
 | `relates-to` | A general connection with no stronger meaning. |
 
@@ -3821,13 +3821,13 @@ another name is `validation` (exit `5`) and writes nothing. On an open relic the
 message is:
 
 ```text
-workbook: link relationship "blocks" is not one Workbook knows; use one of implemented-by, derived-from, summarizes, decided-in, changes, supersedes, relates-to, or save a schema for note whose links.relationships adds it
+workbook: link relationship "blocks" is not one Workbook knows; use one of implemented-by, derived-from, summarizes, decided-at, modifies, supersedes, relates-to, or save a schema for note whose links.relationships adds it
 ```
 
 Here `note` is the relic's type. On a relic under a schema it is:
 
 ```text
-workbook: relic does not fit schema workbook:spec:1: link relationship "blocks": the relationship must be one of implemented-by, derived-from, summarizes, decided-in, changes, supersedes, relates-to (relationships)
+workbook: relic does not fit schema workbook:spec:1: link relationship "blocks": the relationship must be one of implemented-by, derived-from, summarizes, decided-at, modifies, supersedes, relates-to (relationships)
 ```
 
 A schema that adds names has them listed after the seven.
@@ -4048,7 +4048,7 @@ decision links back to the turn it came from, with a pointer, and on to the part
 of the spec it changes:
 
 ```sh
-workbook relic update WB-R-01M8FN85STWE68X6WXYBK12G6S --link 'WB-R-01M8FN84TVRA8YFQ4FENFPRMGQ#01M8FN858Z0EF1171XEDKQWXSD' --from 01M8FN868BEYH85QMKCDZSHEF9 --rel decided-in --pointer '{"quote": "by hand", "at": "00:14:32"}' --link 'WB-R-01M8FN86RAKFKPJDR4T3Q7BGGJ#01M8FN8772W3QXG36RN5GEVFYS' --from 01M8FN868BEYH85QMKCDZSHEF9 --rel changes
+workbook relic update WB-R-01M8FN85STWE68X6WXYBK12G6S --link 'WB-R-01M8FN84TVRA8YFQ4FENFPRMGQ#01M8FN858Z0EF1171XEDKQWXSD' --from 01M8FN868BEYH85QMKCDZSHEF9 --rel decided-at --pointer '{"quote": "by hand", "at": "00:14:32"}' --link 'WB-R-01M8FN86RAKFKPJDR4T3Q7BGGJ#01M8FN8772W3QXG36RN5GEVFYS' --from 01M8FN868BEYH85QMKCDZSHEF9 --rel modifies
 workbook relic show WB-R-01M8FN85STWE68X6WXYBK12G6S
 ```
 
@@ -4062,7 +4062,7 @@ Schema:	open
 #01M8FN868BEYH85QMKCDZSHEF9	decision	no body
   heading: Compact by hand
 Links:
-	01M8FN87W70YSQJZZ1W3QWZFP3	01M8FN868BEYH85QMKCDZSHEF9	decided-in	WB-R-01M8FN84TVRA8YFQ4FENFPRMGQ#01M8FN858Z0EF1171XEDKQWXSD	{"at":"00:14:32","quote":"by hand"}
+	01M8FN87W70YSQJZZ1W3QWZFP3	01M8FN868BEYH85QMKCDZSHEF9	decided-at	WB-R-01M8FN84TVRA8YFQ4FENFPRMGQ#01M8FN858Z0EF1171XEDKQWXSD	{"at":"00:14:32","quote":"by hand"}
 	01M8FN87YBDVCRJT1GRCRP84BJ	01M8FN868BEYH85QMKCDZSHEF9	changes	WB-R-01M8FN86RAKFKPJDR4T3Q7BGGJ#01M8FN8772W3QXG36RN5GEVFYS
 ```
 
@@ -4074,7 +4074,7 @@ workbook relic show WB-R-01M8FN85STWE68X6WXYBK12G6S --json | jq -c '.data.links'
 ```
 
 ```text
-[{"id":"01M8FN87W70YSQJZZ1W3QWZFP3","from":"01M8FN868BEYH85QMKCDZSHEF9","to":{"relic":"WB-R-01M8FN84TVRA8YFQ4FENFPRMGQ","part":"01M8FN858Z0EF1171XEDKQWXSD"},"rel":"decided-in","seen":"01M8FN858Z1Q6SP1PWH1SZR6CH","pointer":{"at":"00:14:32","quote":"by hand"}},{"id":"01M8FN87YBDVCRJT1GRCRP84BJ","from":"01M8FN868BEYH85QMKCDZSHEF9","to":{"relic":"WB-R-01M8FN86RAKFKPJDR4T3Q7BGGJ","part":"01M8FN8772W3QXG36RN5GEVFYS"},"rel":"changes","seen":"01M8FN8772W3QXG36RN5GEVFYS"}]
+[{"id":"01M8FN87W70YSQJZZ1W3QWZFP3","from":"01M8FN868BEYH85QMKCDZSHEF9","to":{"relic":"WB-R-01M8FN84TVRA8YFQ4FENFPRMGQ","part":"01M8FN858Z0EF1171XEDKQWXSD"},"rel":"decided-at","seen":"01M8FN858Z1Q6SP1PWH1SZR6CH","pointer":{"at":"00:14:32","quote":"by hand"}},{"id":"01M8FN87YBDVCRJT1GRCRP84BJ","from":"01M8FN868BEYH85QMKCDZSHEF9","to":{"relic":"WB-R-01M8FN86RAKFKPJDR4T3Q7BGGJ","part":"01M8FN8772W3QXG36RN5GEVFYS"},"rel":"modifies","seen":"01M8FN8772W3QXG36RN5GEVFYS"}]
 ```
 
 A link can point at the relic it is on or at one of its parts, and two relics
@@ -4090,7 +4090,7 @@ pointer's members, and so does repeating it
 [after its target was removed or deleted](#when-a-target-is-removed):
 
 ```sh
-workbook relic update WB-R-01M8FN85STWE68X6WXYBK12G6S --link 'WB-R-01M8FN84TVRA8YFQ4FENFPRMGQ#01M8FN858Z0EF1171XEDKQWXSD' --from 01M8FN868BEYH85QMKCDZSHEF9 --rel decided-in --pointer '{"at":"00:14:32","quote":"by hand"}'
+workbook relic update WB-R-01M8FN85STWE68X6WXYBK12G6S --link 'WB-R-01M8FN84TVRA8YFQ4FENFPRMGQ#01M8FN858Z0EF1171XEDKQWXSD' --from 01M8FN868BEYH85QMKCDZSHEF9 --rel decided-at --pointer '{"at":"00:14:32","quote":"by hand"}'
 ```
 
 ```text
@@ -4176,8 +4176,8 @@ Updated:	2026-11-27T23:25:33Z
 Schema:	open
 #01M8FN858Z0EF1171XEDKQWXSD	turn	md, 32 bytes, version 01M8FN858Z0EF1171XEDKQWXSD
 Linked from:
-	01M8FN87W70YSQJZZ1W3QWZFP3	WB-R-01M8FN85STWE68X6WXYBK12G6S#01M8FN868BEYH85QMKCDZSHEF9	decided-in	01M8FN858Z0EF1171XEDKQWXSD	{"at":"00:14:32","quote":"by hand"}
-[{"relic":"WB-R-01M8FN85STWE68X6WXYBK12G6S","title":"Compaction decisions","type":"decision","link":"01M8FN87W70YSQJZZ1W3QWZFP3","from":"01M8FN868BEYH85QMKCDZSHEF9","fromType":"decision","toPart":"01M8FN858Z0EF1171XEDKQWXSD","rel":"decided-in","seen":"01M8FN858Z1Q6SP1PWH1SZR6CH","pointer":{"at":"00:14:32","quote":"by hand"}}]
+	01M8FN87W70YSQJZZ1W3QWZFP3	WB-R-01M8FN85STWE68X6WXYBK12G6S#01M8FN868BEYH85QMKCDZSHEF9	decided-at	01M8FN858Z0EF1171XEDKQWXSD	{"at":"00:14:32","quote":"by hand"}
+[{"relic":"WB-R-01M8FN85STWE68X6WXYBK12G6S","title":"Compaction decisions","type":"decision","link":"01M8FN87W70YSQJZZ1W3QWZFP3","from":"01M8FN868BEYH85QMKCDZSHEF9","fromType":"decision","toPart":"01M8FN858Z0EF1171XEDKQWXSD","rel":"decided-at","seen":"01M8FN858Z1Q6SP1PWH1SZR6CH","pointer":{"at":"00:14:32","quote":"by hand"}}]
 ```
 
 In JSON these are `data.linkedFrom`, left out when there is none. Each has
@@ -4222,10 +4222,10 @@ workbook relic list --linked-to WB-R-01M8FN84TVRA8YFQ4FENFPRMGQ --json | jq -c '
 
 ```text
 WB-R-01M8FN85STWE68X6WXYBK12G6S	decision	1 part	Compaction decisions
-	01M8FN87W70YSQJZZ1W3QWZFP3	01M8FN868BEYH85QMKCDZSHEF9	decided-in	01M8FN858Z0EF1171XEDKQWXSD	{"at":"00:14:32","quote":"by hand"}
+	01M8FN87W70YSQJZZ1W3QWZFP3	01M8FN868BEYH85QMKCDZSHEF9	decided-at	01M8FN858Z0EF1171XEDKQWXSD	{"at":"00:14:32","quote":"by hand"}
 WB-R-01M8FN85STWE68X6WXYBK12G6S	decision	1 part	Compaction decisions
 	01M8FN87YBDVCRJT1GRCRP84BJ	01M8FN868BEYH85QMKCDZSHEF9	changes	01M8FN8772W3QXG36RN5GEVFYS
-[{"link":"01M8FN87W70YSQJZZ1W3QWZFP3","part":"01M8FN868BEYH85QMKCDZSHEF9","partType":"decision","rel":"decided-in","toPart":"01M8FN858Z0EF1171XEDKQWXSD","pointer":{"at":"00:14:32","quote":"by hand"}}]
+[{"link":"01M8FN87W70YSQJZZ1W3QWZFP3","part":"01M8FN868BEYH85QMKCDZSHEF9","partType":"decision","rel":"decided-at","toPart":"01M8FN858Z0EF1171XEDKQWXSD","pointer":{"at":"00:14:32","quote":"by hand"}}]
 ```
 
 A link from a removed part is never listed, a retired linking relic only with
@@ -4306,10 +4306,10 @@ Schema:	open
 #01M8FN868BEYH85QMKCDZSHEF9	decision	no body
   heading: Compact by hand
 Links:
-	01M8FN87W70YSQJZZ1W3QWZFP3	01M8FN868BEYH85QMKCDZSHEF9	decided-in	WB-R-01M8FN84TVRA8YFQ4FENFPRMGQ#01M8FN858Z0EF1171XEDKQWXSD (removed)	{"at":"00:14:32","quote":"by hand"}
+	01M8FN87W70YSQJZZ1W3QWZFP3	01M8FN868BEYH85QMKCDZSHEF9	decided-at	WB-R-01M8FN84TVRA8YFQ4FENFPRMGQ#01M8FN858Z0EF1171XEDKQWXSD (removed)	{"at":"00:14:32","quote":"by hand"}
 	01M8FN87YBDVCRJT1GRCRP84BJ	01M8FN868BEYH85QMKCDZSHEF9	changes	WB-R-01M8FN86RAKFKPJDR4T3Q7BGGJ#01M8FN8772W3QXG36RN5GEVFYS (removed)
-{"rel":"decided-in","targetRemoved":true,"targetState":"removed"}
-{"rel":"changes","targetRemoved":true,"targetState":"deleted"}
+{"rel":"decided-at","targetRemoved":true,"targetState":"removed"}
+{"rel":"modifies","targetRemoved":true,"targetState":"deleted"}
 ```
 
 A *new* link to a deleted relic, a removed part or a deleted task is refused
@@ -4319,9 +4319,9 @@ restored. A new link to a retired relic is allowed. Repeating the link that
 already exists still changes nothing:
 
 ```sh
-workbook relic update WB-R-01M8FN85STWE68X6WXYBK12G6S --link 'WB-R-01M8FN86RAKFKPJDR4T3Q7BGGJ#01M8FN8772W3QXG36RN5GEVFYS' --from 01M8FN868BEYH85QMKCDZSHEF9 --rel changes
-workbook relic update WB-R-01M8FN85STWE68X6WXYBK12G6S --link 'WB-R-01M8FN86RAKFKPJDR4T3Q7BGGJ#01M8FN8772W3QXG36RN5GEVFYS' --rel changes
-workbook relic update WB-R-01M8FN85STWE68X6WXYBK12G6S --link 'WB-R-01M8FN84TVRA8YFQ4FENFPRMGQ#01M8FN858Z0EF1171XEDKQWXSD' --rel decided-in
+workbook relic update WB-R-01M8FN85STWE68X6WXYBK12G6S --link 'WB-R-01M8FN86RAKFKPJDR4T3Q7BGGJ#01M8FN8772W3QXG36RN5GEVFYS' --from 01M8FN868BEYH85QMKCDZSHEF9 --rel modifies
+workbook relic update WB-R-01M8FN85STWE68X6WXYBK12G6S --link 'WB-R-01M8FN86RAKFKPJDR4T3Q7BGGJ#01M8FN8772W3QXG36RN5GEVFYS' --rel modifies
+workbook relic update WB-R-01M8FN85STWE68X6WXYBK12G6S --link 'WB-R-01M8FN84TVRA8YFQ4FENFPRMGQ#01M8FN858Z0EF1171XEDKQWXSD' --rel decided-at
 ```
 
 ```text
@@ -4345,11 +4345,11 @@ target must be in the clone that adds it. The first command below is Alice's,
 in the same session; the others are Bob's:
 
 ```sh
-workbook relic update WB-R-01M8FN85STWE68X6WXYBK12G6S --link 'WB-R-01M8FN8DSNNHC6QHS5BAHS1BFB#01M8FN8E1HRAB6EHHY20AY8F4D' --from 01M8FN868BEYH85QMKCDZSHEF9 --rel decided-in
+workbook relic update WB-R-01M8FN85STWE68X6WXYBK12G6S --link 'WB-R-01M8FN8DSNNHC6QHS5BAHS1BFB#01M8FN8E1HRAB6EHHY20AY8F4D' --from 01M8FN868BEYH85QMKCDZSHEF9 --rel decided-at
 workbook relic show WB-R-01M8FN85STWE68X6WXYBK12G6S
 workbook relic list --linked-to 'WB-R-01M8FN8DSNNHC6QHS5BAHS1BFB#01M8FN8E1HRAB6EHHY20AY8F4D'
 workbook relic list --linked-to WB-R-01M8FN8DSNN
-workbook relic update WB-R-01M8FN85STWE68X6WXYBK12G6S --link 'WB-R-01M8FN8DSNNHC6QHS5BAHS1BFB#01M8FN8E1HRAB6EHHY20AY8F4D' --from 01M8FN868BEYH85QMKCDZSHEF9 --rel decided-in
+workbook relic update WB-R-01M8FN85STWE68X6WXYBK12G6S --link 'WB-R-01M8FN8DSNNHC6QHS5BAHS1BFB#01M8FN8E1HRAB6EHHY20AY8F4D' --from 01M8FN868BEYH85QMKCDZSHEF9 --rel decided-at
 ```
 
 ```text
@@ -4362,11 +4362,11 @@ Schema:	open
 #01M8FN868BEYH85QMKCDZSHEF9	decision	no body
   heading: Compact by hand
 Links:
-	01M8FN87W70YSQJZZ1W3QWZFP3	01M8FN868BEYH85QMKCDZSHEF9	decided-in	WB-R-01M8FN84TVRA8YFQ4FENFPRMGQ#01M8FN858Z0EF1171XEDKQWXSD (removed)	{"at":"00:14:32","quote":"by hand"}
+	01M8FN87W70YSQJZZ1W3QWZFP3	01M8FN868BEYH85QMKCDZSHEF9	decided-at	WB-R-01M8FN84TVRA8YFQ4FENFPRMGQ#01M8FN858Z0EF1171XEDKQWXSD (removed)	{"at":"00:14:32","quote":"by hand"}
 	01M8FN87YBDVCRJT1GRCRP84BJ	01M8FN868BEYH85QMKCDZSHEF9	changes	WB-R-01M8FN86RAKFKPJDR4T3Q7BGGJ#01M8FN8772W3QXG36RN5GEVFYS (removed)
-	01M8FN8EJ9QX4F3MEMV3WRS7DB	01M8FN868BEYH85QMKCDZSHEF9	decided-in	WB-R-01M8FN8DSNNHC6QHS5BAHS1BFB#01M8FN8E1HRAB6EHHY20AY8F4D (not in this clone)
+	01M8FN8EJ9QX4F3MEMV3WRS7DB	01M8FN868BEYH85QMKCDZSHEF9	decided-at	WB-R-01M8FN8DSNNHC6QHS5BAHS1BFB#01M8FN8E1HRAB6EHHY20AY8F4D (not in this clone)
 WB-R-01M8FN85STWE68X6WXYBK12G6S	decision	1 part	Compaction decisions
-	01M8FN8EJ9QX4F3MEMV3WRS7DB	01M8FN868BEYH85QMKCDZSHEF9	decided-in	01M8FN8E1HRAB6EHHY20AY8F4D
+	01M8FN8EJ9QX4F3MEMV3WRS7DB	01M8FN868BEYH85QMKCDZSHEF9	decided-at	01M8FN8E1HRAB6EHHY20AY8F4D
 workbook: no relic matches "WB-R-01M8FN8DSNN"
 workbook: no relic matches "WB-R-01M8FN8DSNNHC6QHS5BAHS1BFB"
 ```
@@ -4419,7 +4419,7 @@ workbook relic update WB-R-01M87F0S --from 01M87F0T8ZD --rel implemented-by
 
 ```text
 workbook: the link relationship "Implemented By" must be lowercase letters and digits, with single hyphens between words
-workbook: relic does not fit schema workbook:spec:1: link relationship "blocks": the relationship must be one of implemented-by, derived-from, summarizes, decided-in, changes, supersedes, relates-to (relationships)
+workbook: relic does not fit schema workbook:spec:1: link relationship "blocks": the relationship must be one of implemented-by, derived-from, summarizes, decided-at, modifies, supersedes, relates-to (relationships)
 workbook: no task matches "WB-7ZZZZ"
 workbook: relic update --link requires --rel <rel>, such as implemented-by
 workbook: relic update --from applies to one link; give it after --link

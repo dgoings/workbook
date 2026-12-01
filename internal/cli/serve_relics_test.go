@@ -677,10 +677,10 @@ func TestServeRelicChainFollowsBothWays(t *testing.T) {
 	decisions := create("Decisions")
 	decided := addRelicParts(t, repository, decisions, "decision", "decision")
 	mustUpdateRelic(t, repository, decisions, "--no-sync",
-		"--link", call+"#"+turns[0], "--from", decided[0], "--rel", "decided-in", "--pointer", `{"at":"00:01:00"}`,
-		"--link", call+"#"+turns[1], "--from", decided[1], "--rel", "decided-in", "--pointer", `{"at":"00:02:00"}`,
+		"--link", call+"#"+turns[0], "--from", decided[0], "--rel", "decided-at", "--pointer", `{"at":"00:01:00"}`,
+		"--link", call+"#"+turns[1], "--from", decided[1], "--rel", "decided-at", "--pointer", `{"at":"00:02:00"}`,
 		"--link", call, "--rel", "summarizes",
-		"--link", paper+"#"+section, "--from", decided[0], "--rel", "changes")
+		"--link", paper+"#"+section, "--from", decided[0], "--rel", "modifies")
 	address := startServeBoard(t, repository)
 
 	// linkedFrom is a relic document's incoming links, from a command's data or

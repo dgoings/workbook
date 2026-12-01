@@ -38,11 +38,11 @@ func incomingLinkRelics(t *testing.T) (store *memoryRelicStore, index *memoryRel
 	}
 	z = created.Relic.ID
 	if _, err := service.Update(ctx, y, []RelicEdit{{Kind: RelicEditAddLink, Target: x + "#" + xParts[0], From: goals,
-		Rel: "decided-in", Pointer: json.RawMessage(`{"at":"00:14:32"}`)}}); err != nil {
+		Rel: "decided-at", Pointer: json.RawMessage(`{"at":"00:14:32"}`)}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.Update(ctx, z, []RelicEdit{
-		{Kind: RelicEditAddLink, Target: x, Rel: "changes"},
+		{Kind: RelicEditAddLink, Target: x, Rel: "modifies"},
 		{Kind: RelicEditAddLink, Target: x + "#" + xParts[1], Rel: "relates-to"},
 	}); err != nil {
 		t.Fatal(err)
@@ -84,7 +84,7 @@ func TestShowListsIncomingRelicLinks(t *testing.T) {
 		return document
 	}
 	whole := show(x, RelicShowOptions{})
-	want := []string{y + "#" + goals + " decided-in " + xParts[0], z + " changes relic", z + " relates-to " + xParts[1]}
+	want := []string{y + "#" + goals + " decided-at " + xParts[0], z + " modifies relic", z + " relates-to " + xParts[1]}
 	if got := incomingAddresses(whole.LinkedFrom); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("linkedFrom of X = %q, want %q", got, want)
 	}
@@ -233,7 +233,7 @@ func TestRepeatedLinkToARemovedOrDeletedTargetChangesNothing(t *testing.T) {
 		edit  RelicEdit
 	}{
 		"a link to a removed part": {y, RelicEdit{Kind: RelicEditAddLink, Target: x + "#" + xParts[0], From: goals,
-			Rel: "decided-in", Pointer: json.RawMessage(`{"at":"00:14:32"}`)}},
+			Rel: "decided-at", Pointer: json.RawMessage(`{"at":"00:14:32"}`)}},
 		"a link to a deleted relic": {x, RelicEdit{Kind: RelicEditAddLink, Target: z, Rel: "relates-to"}},
 	} {
 		result, err := service.Update(ctx, test.relic, []RelicEdit{test.edit})

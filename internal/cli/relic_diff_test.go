@@ -416,7 +416,7 @@ func TestRelicDiffTextShowsRelicLinkTargets(t *testing.T) {
 	turn := addRelicParts(t, repository, x, "turn")[0]
 	y := mustCreateRelic(t, repository, "Decisions", "--type", "decisions").Relic.ID
 	start := relicHistoryOf(t, repository, y, "--limit", "1").Changes[0].Operations[0].ID
-	mustRelic(t, repository, nil, "update", y, "--link", x+"#"+turn, "--rel", "decided-in", "--pointer", `{"at":"1"}`,
+	mustRelic(t, repository, nil, "update", y, "--link", x+"#"+turn, "--rel", "decided-at", "--pointer", `{"at":"1"}`,
 		"--link", x, "--rel", "relates-to")
 	links := map[string]string{}
 	for _, link := range shownRelic(t, repository, y).Links {
@@ -427,7 +427,7 @@ func TestRelicDiffTextShowsRelicLinkTargets(t *testing.T) {
 		t.Fatalf("diff = (%d, %q, %q)", code, stdout, stderr)
 	}
 	for _, line := range []string{
-		"\t+" + links[x+"#"+turn] + "\trelic\tdecided-in\t" + x + "#" + turn + "\t" + `{"at":"1"}` + "\n",
+		"\t+" + links[x+"#"+turn] + "\trelic\tdecided-at\t" + x + "#" + turn + "\t" + `{"at":"1"}` + "\n",
 		"\t+" + links[x] + "\trelic\trelates-to\t" + x + "\n",
 	} {
 		if !strings.Contains(stdout, line) {

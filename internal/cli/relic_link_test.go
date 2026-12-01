@@ -364,7 +364,7 @@ func TestRelicUpdateRelicLinkJSON(t *testing.T) {
 	turn := addRelicParts(t, repository, x, "turn")[0]
 	xHead := relicHeadOf(t, repository, x)
 	updated := mustUpdateRelic(t, repository, y, "--link", x+"#"+strings.ToLower(turn[:len(turn)-2]),
-		"--from", from[:len(from)-4], "--rel", "decided-in", "--pointer", `{"quote": "<q>", "at":"00:14:32"}`)
+		"--from", from[:len(from)-4], "--rel", "decided-at", "--pointer", `{"quote": "<q>", "at":"00:14:32"}`)
 	if !updated.Changed {
 		t.Fatalf("relic update --link <relic>#<part> = %+v, want a change", updated)
 	}
@@ -377,7 +377,7 @@ func TestRelicUpdateRelicLinkJSON(t *testing.T) {
 	}
 	link := shown.Links[0]
 	seen := relicHistoryOf(t, repository, x, "--limit", "1").Changes[0].Operations
-	if link.From != from || link.To != (core.RelicLinkTarget{Relic: x, Part: turn}) || link.Rel != "decided-in" ||
+	if link.From != from || link.To != (core.RelicLinkTarget{Relic: x, Part: turn}) || link.Rel != "decided-at" ||
 		link.Seen != seen[len(seen)-1].ID || string(link.Pointer) != `{"at":"00:14:32","quote":"\u003cq\u003e"}` ||
 		link.TargetRemoved || link.TargetState != "" {
 		t.Fatalf("relic show link = %+v", link)
@@ -445,7 +445,7 @@ func TestRelicShowTextListsRelicLinks(t *testing.T) {
 	x := mustCreateRelic(t, repository, "Transcript", "--type", "transcript", "--no-sync").Relic.ID
 	turn := addRelicParts(t, repository, x, "turn")[0]
 	gone := mustCreateRelic(t, repository, "Elsewhere", "--type", "note", "--no-sync").Relic.ID
-	mustUpdateRelic(t, repository, y, "--link", x+"#"+turn, "--from", from, "--rel", "decided-in", "--pointer", `{"at":"00:14:32"}`,
+	mustUpdateRelic(t, repository, y, "--link", x+"#"+turn, "--from", from, "--rel", "decided-at", "--pointer", `{"at":"00:14:32"}`,
 		"--link", gone, "--rel", "relates-to")
 	byTarget := map[string]string{}
 	for _, link := range shownRelic(t, repository, y).Links {
@@ -459,7 +459,7 @@ func TestRelicShowTextListsRelicLinks(t *testing.T) {
 		t.Fatalf("relic show = (%d, %q, %q)", code, stdout, stderr)
 	}
 	lines := map[string]string{
-		x + "#" + turn: "\t" + byTarget[x+"#"+turn] + "\t" + from + "\tdecided-in\t" + x + "#" + turn + "\t" + `{"at":"00:14:32"}` + "\n",
+		x + "#" + turn: "\t" + byTarget[x+"#"+turn] + "\t" + from + "\tdecided-at\t" + x + "#" + turn + "\t" + `{"at":"00:14:32"}` + "\n",
 		gone:           "\t" + byTarget[gone] + "\trelic\trelates-to\t" + gone + " (not in this clone)\n",
 	}
 	for _, line := range lines {

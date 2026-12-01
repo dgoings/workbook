@@ -227,7 +227,7 @@ func relicWithLinksToTasks(t *testing.T) (*memoryRelicStore, *memoryTaskStore, R
 	result, err := service.Update(context.Background(), relicID, []RelicEdit{
 		{Kind: RelicEditAddLink, Target: linkTestTaskID(1), Rel: "relates-to"},
 		{Kind: RelicEditAddLink, Target: linkTestTaskID(2), From: goals, Rel: "implemented-by"},
-		{Kind: RelicEditAddLink, Target: linkTestTaskID(3), From: decision, Rel: "decided-in"},
+		{Kind: RelicEditAddLink, Target: linkTestTaskID(3), From: decision, Rel: "decided-at"},
 	})
 	write := requireRelicWritten(t, "links", store, 2, result, err)
 	ids := []string{write.pack.Operations[0].ID, write.pack.Operations[1].ID, write.pack.Operations[2].ID}
@@ -249,7 +249,7 @@ func TestShowMarksLinksToRemovedTasks(t *testing.T) {
 	want := []RelicDocumentLink{
 		{RelicLink: RelicLink{ID: ids[0], To: RelicLinkTarget{Task: linkTestTaskID(1)}, Rel: "relates-to"}},
 		{RelicLink: RelicLink{ID: ids[1], From: goals, To: RelicLinkTarget{Task: linkTestTaskID(2)}, Rel: "implemented-by"}, TargetRemoved: true, TargetState: RelicLinkTargetMissing},
-		{RelicLink: RelicLink{ID: ids[2], From: decision, To: RelicLinkTarget{Task: linkTestTaskID(3)}, Rel: "decided-in"}, TargetRemoved: true, TargetState: RelicLinkTargetDeleted},
+		{RelicLink: RelicLink{ID: ids[2], From: decision, To: RelicLinkTarget{Task: linkTestTaskID(3)}, Rel: "decided-at"}, TargetRemoved: true, TargetState: RelicLinkTargetDeleted},
 	}
 	if !reflect.DeepEqual(document.Links, want) {
 		t.Fatalf("Show links = %#v, want %#v", document.Links, want)
@@ -486,7 +486,7 @@ func TestUpdateAddsLinksToARelicAndAPart(t *testing.T) {
 	writes := len(store.writes)
 	result, err := service.Update(context.Background(), y, []RelicEdit{
 		{Kind: RelicEditAddLink, Target: strings.ToLower(x), Rel: "supersedes"},
-		{Kind: RelicEditAddLink, Target: x + "#" + strings.ToLower(xParts[1]), From: goals, Rel: "decided-in",
+		{Kind: RelicEditAddLink, Target: x + "#" + strings.ToLower(xParts[1]), From: goals, Rel: "decided-at",
 			Pointer: json.RawMessage(`{"quote": "we agreed", "at": "00:14:32"}`)},
 	})
 	write := requireRelicWritten(t, "Update", store, writes+1, result, err)
@@ -496,7 +496,7 @@ func TestUpdateAddsLinksToARelicAndAPart(t *testing.T) {
 	seen := lastOperationID(xBefore)
 	want := []RelicLink{
 		{ID: write.pack.Operations[0].ID, To: RelicLinkTarget{Relic: x}, Rel: "supersedes", Seen: seen},
-		{ID: write.pack.Operations[1].ID, From: goals, To: RelicLinkTarget{Relic: x, Part: xParts[1]}, Rel: "decided-in",
+		{ID: write.pack.Operations[1].ID, From: goals, To: RelicLinkTarget{Relic: x, Part: xParts[1]}, Rel: "decided-at",
 			Seen: seen, Pointer: json.RawMessage(`{"at":"00:14:32","quote":"we agreed"}`)},
 	}
 	if links := storedLinks(store, y); !reflect.DeepEqual(links, want) {
@@ -592,7 +592,7 @@ func TestUpdateLinksWithinOneRelicAndInACycle(t *testing.T) {
 func TestRepeatedRelicLinkChangesNothing(t *testing.T) {
 	store, service, y, goals, _, x, xParts := relicLinkTestRelics(t)
 	ctx := context.Background()
-	link := RelicEdit{Kind: RelicEditAddLink, Target: x + "#" + xParts[0], From: goals, Rel: "decided-in",
+	link := RelicEdit{Kind: RelicEditAddLink, Target: x + "#" + xParts[0], From: goals, Rel: "decided-at",
 		Pointer: json.RawMessage(`{"quote":"q"}`)}
 	first, err := service.Update(ctx, y, []RelicEdit{link})
 	requireRelicWritten(t, "first", store, len(store.writes), first, err)

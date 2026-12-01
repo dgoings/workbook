@@ -790,8 +790,8 @@ const defaultRelicSection = "## Relics\n\n" +
 	"| `implemented-by` | This part of a spec or plan is built by that task. |\n" +
 	"| `derived-from` | This was drawn from that source. |\n" +
 	"| `summarizes` | This is a summary of that. |\n" +
-	"| `decided-in` | This decision was made in that meeting or transcript turn. |\n" +
-	"| `changes` | This decision changes that part of a spec. |\n" +
+	"| `decided-at` | This decision was made at that meeting or transcript turn. |\n" +
+	"| `modifies` | This decision modifies that part of a spec. |\n" +
 	"| `supersedes` | This relic replaces that one. |\n" +
 	"| `relates-to` | A general connection with no stronger meaning. |\n"
 

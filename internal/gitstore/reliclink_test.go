@@ -61,7 +61,7 @@ func TestRelicLinksRoundTripThroughGit(t *testing.T) {
 			relicLinkAddOp(13, "", relicLinkTaskID(1), "relates-to"),
 			relicLinkAddOp(11, p.id, relicLinkTaskID(2), "implemented-by"),
 			relicLinkAddOp(12, q.id, relicLinkTaskID(1), "implemented-by"),
-			relicRelicLinkAddOp(15, q.id, relicLinkRelicID(1), relicTestID(751000), "decided-in", `{"at":"00:14:32","quote":"q"}`))
+			relicRelicLinkAddOp(15, q.id, relicLinkRelicID(1), relicTestID(751000), "decided-at", `{"at":"00:14:32","quote":"q"}`))
 
 		read, err := repo.GetRelic(context.Background(), config, relicID)
 		if err != nil {
@@ -72,7 +72,7 @@ func TestRelicLinksRoundTripThroughGit(t *testing.T) {
 			{ID: relicTestID(12), From: q.id, To: core.RelicLinkTarget{Task: relicLinkTaskID(1)}, Rel: "implemented-by"},
 			{ID: relicTestID(13), To: core.RelicLinkTarget{Task: relicLinkTaskID(1)}, Rel: "relates-to"},
 			{ID: relicTestID(15), From: q.id, To: core.RelicLinkTarget{Relic: relicLinkRelicID(1), Part: relicTestID(751000)},
-				Rel: "decided-in", Seen: relicTestID(800000), Pointer: json.RawMessage(`{"at":"00:14:32","quote":"q"}`)},
+				Rel: "decided-at", Seen: relicTestID(800000), Pointer: json.RawMessage(`{"at":"00:14:32","quote":"q"}`)},
 		}
 		if !reflect.DeepEqual(read.Record.Links.Links, want) {
 			t.Fatalf("GetRelic() links = %#v, want %#v", read.Record.Links.Links, want)
@@ -246,9 +246,9 @@ func TestReplayKeepsConcurrentRelicLinkChanges(t *testing.T) {
 		x, p1, p2 := relicLinkRelicID(2), relicTestID(752001), relicTestID(752002)
 		root := writeRelicRoot(t, repo, config, p)
 		relicID := root.Record.State.RelicID
-		shared := relicHistoryFrom(t, repo, config, root, relicOps(relicRelicLinkAddOp(11, p.id, x, p1, "decided-in", "")))
+		shared := relicHistoryFrom(t, repo, config, root, relicOps(relicRelicLinkAddOp(11, p.id, x, p1, "decided-at", "")))
 		local := relicHistoryFrom(t, repo, config, shared, relicOps(
-			relicRelicLinkAddOp(12, p.id, x, p2, "decided-in", `{"at":"00:00:02"}`),
+			relicRelicLinkAddOp(12, p.id, x, p2, "decided-at", `{"at":"00:00:02"}`),
 			relicLinkRemoveOp(101, 11)))
 		remote := relicHistoryFrom(t, repo, config, shared, relicOps(
 			relicRelicLinkAddOp(13, "", x, "", "supersedes", ""),
@@ -261,7 +261,7 @@ func TestReplayKeepsConcurrentRelicLinkChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := []core.RelicLink{
-			{ID: relicTestID(12), From: p.id, To: core.RelicLinkTarget{Relic: x, Part: p2}, Rel: "decided-in",
+			{ID: relicTestID(12), From: p.id, To: core.RelicLinkTarget{Relic: x, Part: p2}, Rel: "decided-at",
 				Seen: relicTestID(800000), Pointer: json.RawMessage(`{"at":"00:00:02"}`)},
 			{ID: relicTestID(13), To: core.RelicLinkTarget{Relic: x}, Rel: "supersedes", Seen: relicTestID(800000)},
 		}

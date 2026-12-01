@@ -304,8 +304,8 @@ var DefaultRelicRelationships = []RelicRelationship{
 	{"implemented-by", "This part of a spec or plan is built by that task."},
 	{"derived-from", "This was drawn from that source."},
 	{"summarizes", "This is a summary of that."},
-	{"decided-in", "This decision was made in that meeting or transcript turn."},
-	{"changes", "This decision changes that part of a spec."},
+	{"decided-at", "This decision was made at that meeting or transcript turn."},
+	{"modifies", "This decision modifies that part of a spec."},
 	{"supersedes", "This relic replaces that one."},
 	{"relates-to", "A general connection with no stronger meaning."},
 }

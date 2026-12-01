@@ -8,10 +8,10 @@ import (
 	"testing"
 )
 
-const defaultRelationsText = "implemented-by, derived-from, summarizes, decided-in, changes, supersedes, relates-to"
+const defaultRelationsText = "implemented-by, derived-from, summarizes, decided-at, modifies, supersedes, relates-to"
 
 func TestDefaultRelationshipNames(t *testing.T) {
-	want := []string{"implemented-by", "derived-from", "summarizes", "decided-in", "changes", "supersedes", "relates-to"}
+	want := []string{"implemented-by", "derived-from", "summarizes", "decided-at", "modifies", "supersedes", "relates-to"}
 	if got := DefaultRelicRelationNames(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("DefaultRelicRelationNames() = %v, want %v", got, want)
 	}
@@ -129,7 +129,7 @@ func TestLinkAddChecksTheRelationship(t *testing.T) {
 	if err := link(transcript, "blocks"); err != nil {
 		t.Fatalf("a relationship the project schema adds: %v", err)
 	}
-	if err := link(transcript, "decided-in"); err != nil {
+	if err := link(transcript, "decided-at"); err != nil {
 		t.Fatalf("a default under a schema that adds names: %v", err)
 	}
 

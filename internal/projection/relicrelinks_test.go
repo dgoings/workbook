@@ -32,8 +32,8 @@ func relicTargetRelics(t *testing.T, repository *gitstore.Repository, config cor
 		core.RelicEdit{Kind: core.RelicEditAddLink, Target: x, Rel: "supersedes", Pointer: json.RawMessage(`{"quote":"all of it"}`)},
 		core.RelicEdit{Kind: core.RelicEditAddLink, Target: task, Rel: "implemented-by", Pointer: json.RawMessage(`{"at":"00:00:01"}`)})
 	linkRelic(t, service, linking[1], core.RelicEdit{Kind: core.RelicEditAddLink, Target: x + "#" + parts[1],
-		From: relicPartIDOf(t, repository, config, linking[1], 0), Rel: "decided-in"})
-	linkRelic(t, service, linking[2], core.RelicEdit{Kind: core.RelicEditAddLink, Target: x + "#" + parts[2], Rel: "changes"})
+		From: relicPartIDOf(t, repository, config, linking[1], 0), Rel: "decided-at"})
+	linkRelic(t, service, linking[2], core.RelicEdit{Kind: core.RelicEditAddLink, Target: x + "#" + parts[2], Rel: "modifies"})
 	return x, parts, linking, task
 }
 

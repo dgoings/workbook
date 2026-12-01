@@ -482,7 +482,7 @@ func goldenRelicTargetLinksJSON() []byte {
 		`{"id":"`+relicLinkL1+`","from":"`+relicDocPartB+`","to":{"task":"`+relicLinkTask1+`"},"rel":"implemented-by"}`,
 		`{"id":"`+relicLinkL2+`","to":{"relic":"`+relicLinkRelicX+`"},"rel":"supersedes","seen":"`+relicLinkSeen+`"}`,
 		`{"id":"`+relicLinkL3+`","from":"`+relicDocPartB+`","to":{"relic":"`+relicLinkRelicX+`","part":"`+relicLinkPartP1+
-			`"},"rel":"decided-in","seen":"`+relicLinkSeen+`","pointer":{"at":"00:14:32","quote":"we agreed \u003c"}}`,
+			`"},"rel":"decided-at","seen":"`+relicLinkSeen+`","pointer":{"at":"00:14:32","quote":"we agreed \u003c"}}`,
 	)
 }
 
@@ -496,7 +496,7 @@ func TestRelicLinkTargetsAreStrict(t *testing.T) {
 		{ID: relicLinkL1, From: relicDocPartB, To: RelicLinkTarget{Task: relicLinkTask1}, Rel: "implemented-by"},
 		{ID: relicLinkL2, To: RelicLinkTarget{Relic: relicLinkRelicX}, Rel: "supersedes", Seen: relicLinkSeen},
 		{ID: relicLinkL3, From: relicDocPartB, To: RelicLinkTarget{Relic: relicLinkRelicX, Part: relicLinkPartP1},
-			Rel: "decided-in", Seen: relicLinkSeen, Pointer: json.RawMessage(`{"at":"00:14:32","quote":"we agreed \u003c"}`)},
+			Rel: "decided-at", Seen: relicLinkSeen, Pointer: json.RawMessage(`{"at":"00:14:32","quote":"we agreed \u003c"}`)},
 	}
 	if !reflect.DeepEqual(decoded.Links, want) {
 		t.Fatalf("decoded golden = %#v, want %#v", decoded.Links, want)
@@ -572,13 +572,13 @@ func TestRelicLinkTargetsAreStrict(t *testing.T) {
 	requireRelicPackRefused(t, "a link.add to a task with seen", singleRelicOperationPack(withSeen))
 
 	// The stored operation names the target, seen and pointer as written.
-	add := relicLinkToRelic(relicLinkL1, relicDocPartA, relicLinkRelicX, relicLinkPartP1, "decided-in", `{"at":"1"}`)
+	add := relicLinkToRelic(relicLinkL1, relicDocPartA, relicLinkRelicX, relicLinkPartP1, "decided-at", `{"at":"1"}`)
 	encoded, err := EncodeDocument(singleRelicOperationPack(add))
 	if err != nil {
 		t.Fatalf("EncodeDocument(link.add to a part): %v", err)
 	}
 	wantOperation := `{"id":"` + relicLinkL1 + `","type":"link.add","link":{"from":"` + relicDocPartA + `","to":{"relic":"` +
-		relicLinkRelicX + `","part":"` + relicLinkPartP1 + `"},"rel":"decided-in","seen":"` + relicLinkSeen + `","pointer":{"at":"1"}}}`
+		relicLinkRelicX + `","part":"` + relicLinkPartP1 + `"},"rel":"decided-at","seen":"` + relicLinkSeen + `","pointer":{"at":"1"}}}`
 	if !strings.Contains(string(encoded), `"operations":[`+wantOperation+`]`) {
 		t.Errorf("encoded %s, want the operation %s", encoded, wantOperation)
 	}
@@ -657,13 +657,13 @@ func TestApplyRelicFoldsRelicLinks(t *testing.T) {
 		To: RelicLinkTarget{Relic: relicDocRelic, Part: relicDocPartB}, Rel: "relates-to", Seen: relicLinkSeen}}
 	linked := mustApplyRelic(t, root, relicFoldPack(2,
 		relicLinkToRelic(relicLinkL1, "", relicLinkRelicX, "", "supersedes", ""),
-		relicLinkToRelic(relicLinkL2, relicDocPartB, relicLinkRelicX, relicLinkPartP1, "decided-in", `{"at":"00:14:32","quote":"q"}`),
+		relicLinkToRelic(relicLinkL2, relicDocPartB, relicLinkRelicX, relicLinkPartP1, "decided-at", `{"at":"00:14:32","quote":"q"}`),
 		self))
 	requireRelicLinkIDs(t, "after three adds", linked.Links, relicLinkL1, relicLinkL2, relicLinkL3)
 	unlinked := mustApplyRelic(t, linked, relicFoldPack(3, relicLinkRemove(relicTestID(5230), relicLinkL1)))
 	want := relicLinksJSON(
 		`{"id":"`+relicLinkL2+`","from":"`+relicDocPartB+`","to":{"relic":"`+relicLinkRelicX+`","part":"`+relicLinkPartP1+
-			`"},"rel":"decided-in","seen":"`+relicLinkSeen+`","pointer":{"at":"00:14:32","quote":"q"}}`,
+			`"},"rel":"decided-at","seen":"`+relicLinkSeen+`","pointer":{"at":"00:14:32","quote":"q"}}`,
 		`{"id":"`+relicLinkL3+`","from":"`+relicDocPartA+`","to":{"relic":"`+relicDocRelic+`","part":"`+relicDocPartB+
 			`"},"rel":"relates-to","seen":"`+relicLinkSeen+`"}`,
 	)

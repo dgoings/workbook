@@ -845,7 +845,7 @@ func linkedRelicsFake(t *testing.T) *relicPageFake {
 			TargetState:   state,
 		}
 	}
-	toTurn := link("d1", pagePartDecision, core.RelicLinkTarget{Relic: pageRelicCall, Part: pagePartTurn}, "decided-in", "")
+	toTurn := link("d1", pagePartDecision, core.RelicLinkTarget{Relic: pageRelicCall, Part: pagePartTurn}, "decided-at", "")
 	toTurn.Pointer = rawJSON(t, map[string]any{"at": "00:01:00", "line": 12})
 	decisions := core.RelicDocument{Format: core.RelicDocumentFormat, Version: 1, ID: pageRelicDecisions, Head: "head-decisions",
 		Title: "Decisions", Type: "paper",
@@ -869,9 +869,9 @@ func linkedRelicsFake(t *testing.T) *relicPageFake {
 		},
 		LinkedFrom: []core.RelicIncomingLink{
 			{Relic: pageRelicDecisions, Title: "Decisions", Type: "paper", Link: "d1", From: pagePartDecision, FromType: "decision",
-				ToPart: pagePartTurn, Rel: "decided-in", Pointer: rawJSON(t, map[string]any{"at": "00:01:00"})},
+				ToPart: pagePartTurn, Rel: "decided-at", Pointer: rawJSON(t, map[string]any{"at": "00:01:00"})},
 			{Relic: pageRelicDecisions, Title: "Decisions", Type: "paper", Link: "d2", Rel: "summarizes"},
-			{Relic: pageRelicPlan, Title: "Plan", Type: "paper", Link: "p1", ToPart: pagePartOtherTurn, Rel: "changes"},
+			{Relic: pageRelicPlan, Title: "Plan", Type: "paper", Link: "p1", ToPart: pagePartOtherTurn, Rel: "modifies"},
 		},
 	}
 	return &relicPageFake{documents: []core.RelicDocument{decisions, call}}
@@ -930,7 +930,7 @@ func TestBrowserRelicPageFollowsRelicLinksBothWays(t *testing.T) {
 	for _, want := range []struct {
 		rel, href, where, mark string
 	}{
-		{"decided-in", call + "/parts/" + pagePartTurn, pagePartDecision, ""},
+		{"decided-at", call + "/parts/" + pagePartTurn, pagePartDecision, ""},
 		{"summarizes", call, "", "(retired)"},
 		{"derived-from", call + "/parts/" + pagePartOtherTurn + "?removed=1", "", "(removed)"},
 		{"supersedes", "/relics/" + pageRelicPlan, "", "(deleted)"},
@@ -948,7 +948,7 @@ func TestBrowserRelicPageFollowsRelicLinksBothWays(t *testing.T) {
 	if len(result.Decisions.Out) != 6 {
 		t.Errorf("links out = %+v", result.Decisions.Out)
 	}
-	pointed := find(result.Decisions.Out, "decided-in").Text
+	pointed := find(result.Decisions.Out, "decided-at").Text
 	for _, want := range []string{"Pointer", "at", "00:01:00", "line", "12"} {
 		if !strings.Contains(pointed, want) {
 			t.Errorf("the pointed link %q does not say %q", pointed, want)
@@ -974,13 +974,13 @@ func TestBrowserRelicPageFollowsRelicLinksBothWays(t *testing.T) {
 	}
 	decision := "/relics/" + pageRelicDecisions + "/parts/" + pagePartDecision
 	if len(underTurn) != 1 || underTurn[0].Href != decision || !strings.Contains(underTurn[0].Text, "Decisions · decision") ||
-		!strings.Contains(underTurn[0].Text, "decided-in") {
+		!strings.Contains(underTurn[0].Text, "decided-at") {
 		t.Errorf("under the turn = %+v, want the decision's link alone", underTurn)
 	}
 	if whole := find(result.Turn.In, "summarizes"); whole.Where != "" || whole.Href != "/relics/"+pageRelicDecisions {
 		t.Errorf("the whole relic's incoming link = %+v", whole)
 	}
-	if other := find(result.Turn.In, "changes"); other.Where != pagePartOtherTurn {
+	if other := find(result.Turn.In, "modifies"); other.Where != pagePartOtherTurn {
 		t.Errorf("the other turn's incoming link = %+v", other)
 	}
 	if !strings.Contains(result.TurnPointer, "00:01:00") {

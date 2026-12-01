@@ -78,7 +78,7 @@ versions below.
   `relic migrate <relic> --to spec` adopts one. See
   [Built-in schemas](docs/reference.md#built-in-schemas).
 - **Relationship names.** Workbook knows `implemented-by`, `derived-from`,
-  `summarizes`, `decided-in`, `changes`, `supersedes` and `relates-to`, and a
+  `summarizes`, `decided-at`, `modifies`, `supersedes` and `relates-to`, and a
   schema's `links.relationships` adds names. The generated guidelines list them
   and show how to write a spec and a plan. Run `workbook docs update` to
   refresh them. See

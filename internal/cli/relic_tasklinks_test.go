@@ -99,7 +99,7 @@ func TestConcurrentLinkChangesFromTwoClonesAllSurvive(t *testing.T) {
 		t.Fatalf("second clone links = %q, want %q", got, shared)
 	}
 
-	mustUpdateRelic(t, first, relicID, "--no-sync", "--link", task.ID, "--rel", "decided-in", "--unlink", shared[0])
+	mustUpdateRelic(t, first, relicID, "--no-sync", "--link", task.ID, "--rel", "decided-at", "--unlink", shared[0])
 	mustUpdateRelic(t, second, relicID, "--no-sync", "--link", task.ID, "--rel", "summarizes", "--unlink", shared[1])
 	for range 2 {
 		mustRun(t, first, "sync")
@@ -113,7 +113,7 @@ func TestConcurrentLinkChangesFromTwoClonesAllSurvive(t *testing.T) {
 	for _, link := range shownRelic(t, first, relicID).Links {
 		rels[link.Rel] = true
 	}
-	if !rels["decided-in"] || !rels["summarizes"] {
+	if !rels["decided-at"] || !rels["summarizes"] {
 		t.Fatalf("links after both syncs have relationships %v", rels)
 	}
 	for name, repository := range map[string]string{"first": first, "second": second} {

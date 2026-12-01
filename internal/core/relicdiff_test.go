@@ -570,7 +570,7 @@ func TestDiffListsARelicLinkWithItsTargetAndPointer(t *testing.T) {
 	from := newDiffSide("T").part(partA, "1/1", false, nil, "", nil)
 	to := newDiffSide("T").part(partA, "1/1", false, nil, "", nil)
 	link := RelicLink{ID: relicTestID(222), From: partA, To: RelicLinkTarget{Relic: "WB-R-" + relicTestID(223), Part: relicTestID(224)},
-		Rel: "decided-in", Seen: relicTestID(225), Pointer: raw(`{"at":"00:14:32"}`)}
+		Rel: "decided-at", Seen: relicTestID(225), Pointer: raw(`{"at":"00:14:32"}`)}
 	to.links = append(to.links, link)
 	diff := compareRead(from, to, "", 3)
 	if diff.Links == nil || len(diff.Links.Removed) != 0 || len(diff.Links.Added) != 1 || !reflect.DeepEqual(diff.Links.Added[0], link) {
@@ -578,7 +578,7 @@ func TestDiffListsARelicLinkWithItsTargetAndPointer(t *testing.T) {
 	}
 	encoded, err := json.Marshal(diff.Links.Added[0])
 	if err != nil || !strings.Contains(string(encoded), `"to":{"relic":"WB-R-`+relicTestID(223)+`","part":"`+relicTestID(224)+
-		`"},"rel":"decided-in","seen":"`+relicTestID(225)+`","pointer":{"at":"00:14:32"}`) {
+		`"},"rel":"decided-at","seen":"`+relicTestID(225)+`","pointer":{"at":"00:14:32"}`) {
 		t.Fatalf("diff link JSON = %s, %v", encoded, err)
 	}
 }

@@ -51,10 +51,10 @@ func TestRelicChainFollowsBothWays(t *testing.T) {
 	decisions := mustCreateRelic(t, repository, "Decisions", "--type", "decision-log", "--no-sync").Relic.ID
 	decided := addRelicParts(t, repository, decisions, "decision", "decision")
 	mustUpdateRelic(t, repository, decisions, "--no-sync",
-		"--link", transcript+"#"+turns[0], "--from", decided[0], "--rel", "decided-in", "--pointer", `{"at":"00:01:00"}`,
-		"--link", transcript+"#"+turns[1], "--from", decided[1], "--rel", "decided-in", "--pointer", `{"at":"00:02:00"}`,
-		"--link", spec+"#"+section, "--from", decided[0], "--rel", "changes",
-		"--link", spec+"#"+section, "--from", decided[1], "--rel", "changes")
+		"--link", transcript+"#"+turns[0], "--from", decided[0], "--rel", "decided-at", "--pointer", `{"at":"00:01:00"}`,
+		"--link", transcript+"#"+turns[1], "--from", decided[1], "--rel", "decided-at", "--pointer", `{"at":"00:02:00"}`,
+		"--link", spec+"#"+section, "--from", decided[0], "--rel", "modifies",
+		"--link", spec+"#"+section, "--from", decided[1], "--rel", "modifies")
 	mustUpdateRelic(t, repository, spec, "--no-sync", "--link", task.ID, "--from", section, "--rel", "implemented-by")
 
 	shownDecisions := shownRelic(t, repository, decisions)
@@ -64,7 +64,7 @@ func TestRelicChainFollowsBothWays(t *testing.T) {
 	toTurn := linkIDTo(t, shownDecisions, transcript+"#"+turns[0])
 	turn := shownRelic(t, repository, transcript+"#"+turns[0])
 	want := []core.RelicIncomingLink{{Relic: decisions, Title: "Decisions", Type: "decision-log", Link: toTurn,
-		From: decided[0], FromType: "decision", ToPart: turns[0], Rel: "decided-in",
+		From: decided[0], FromType: "decision", ToPart: turns[0], Rel: "decided-at",
 		Pointer: []byte(`{"at":"00:01:00"}`)}}
 	for _, link := range shownDecisions.Links {
 		if link.ID == toTurn {
@@ -87,11 +87,11 @@ func TestRelicChainFollowsBothWays(t *testing.T) {
 	}
 
 	text := mustRun(t, repository, "relic", "show", transcript+"#"+turns[0])
-	if line := "\nLinked from:\n\t" + toTurn + "\t" + decisions + "#" + decided[0] + "\tdecided-in\t" + turns[0] + "\t" + `{"at":"00:01:00"}` + "\n"; !strings.Contains(text, line) {
+	if line := "\nLinked from:\n\t" + toTurn + "\t" + decisions + "#" + decided[0] + "\tdecided-at\t" + turns[0] + "\t" + `{"at":"00:01:00"}` + "\n"; !strings.Contains(text, line) {
 		t.Fatalf("relic show text = %q, want it to hold %q", text, line)
 	}
 	listed := mustRun(t, repository, "relic", "list", "--linked-to", transcript)
-	if line := "\t" + toTurn + "\t" + decided[0] + "\tdecided-in\t" + turns[0] + "\t" + `{"at":"00:01:00"}` + "\n"; !strings.HasPrefix(listed, decisions+"\t") || !strings.Contains(listed, line) {
+	if line := "\t" + toTurn + "\t" + decided[0] + "\tdecided-at\t" + turns[0] + "\t" + `{"at":"00:01:00"}` + "\n"; !strings.HasPrefix(listed, decisions+"\t") || !strings.Contains(listed, line) {
 		t.Fatalf("relic list --linked-to text = %q, want it to hold %q", listed, line)
 	}
 }
@@ -102,7 +102,7 @@ func TestLinkToARelicNotFetchedFailsNoCommand(t *testing.T) {
 	y := mustCreateRelic(t, first, "Decisions", "--type", "decision-log").Relic.ID
 	x := mustCreateRelic(t, first, "Planning call", "--type", "transcript", "--no-sync").Relic.ID
 	part := mustUpdateRelic(t, first, x, "--no-sync", "--add-part", "--part-type", "turn").Parts[0].ID
-	mustUpdateRelic(t, first, y, "--link", x+"#"+part, "--rel", "decided-in")
+	mustUpdateRelic(t, first, y, "--link", x+"#"+part, "--rel", "decided-at")
 
 	mustRun(t, second, "fetch")
 	if refs := cliGitOutput(t, second, "for-each-ref", "--format=%(refname)", "refs/workbook/relics/"); strings.Contains(refs, x) {
@@ -148,7 +148,7 @@ func TestLinksToRemovedAndDeletedTargetsFailNoCommand(t *testing.T) {
 	part := addRelicParts(t, repository, x, "turn")[0]
 	z := mustCreateRelic(t, repository, "Old spec", "--type", "paper").Relic.ID
 	y := mustCreateRelic(t, repository, "Decisions", "--type", "decision-log").Relic.ID
-	mustUpdateRelic(t, repository, y, "--link", x+"#"+part, "--rel", "decided-in", "--link", z, "--rel", "supersedes")
+	mustUpdateRelic(t, repository, y, "--link", x+"#"+part, "--rel", "decided-at", "--link", z, "--rel", "supersedes")
 	mustUpdateRelic(t, repository, x, "--remove-part", part)
 	mustRelic(t, repository, nil, "delete", z)
 
@@ -194,11 +194,11 @@ func TestConcurrentRelicLinkChangesFromTwoClonesAllSurvive(t *testing.T) {
 	x := mustCreateRelic(t, first, "Planning call", "--type", "transcript").Relic.ID
 	parts := addRelicParts(t, first, x, "turn", "turn")
 	y := mustCreateRelic(t, first, "Decisions", "--type", "decision-log").Relic.ID
-	mustUpdateRelic(t, first, y, "--link", x+"#"+parts[0], "--rel", "decided-in")
+	mustUpdateRelic(t, first, y, "--link", x+"#"+parts[0], "--rel", "decided-at")
 	l1 := relicLinkIDs(shownRelic(t, first, y))[0]
 	mustRun(t, second, "fetch")
 
-	mustUpdateRelic(t, first, y, "--no-sync", "--link", x+"#"+parts[1], "--rel", "decided-in", "--pointer", `{"at":"00:02:00"}`, "--unlink", l1)
+	mustUpdateRelic(t, first, y, "--no-sync", "--link", x+"#"+parts[1], "--rel", "decided-at", "--pointer", `{"at":"00:02:00"}`, "--unlink", l1)
 	l2 := relicLinkIDs(shownRelic(t, first, y))[0]
 	mustUpdateRelic(t, second, y, "--no-sync", "--link", x, "--rel", "summarizes")
 	var l3 string
@@ -239,7 +239,7 @@ func TestRelicReverseLookupsSurviveDeletingTheIndex(t *testing.T) {
 			part := addRelicParts(t, repository, x, "turn")[0]
 			y := mustCreateRelic(t, repository, "Decisions", "--type", "decision-log", "--no-sync").Relic.ID
 			z := mustCreateRelic(t, repository, "Summary", "--type", "note", "--no-sync").Relic.ID
-			mustUpdateRelic(t, repository, y, "--no-sync", "--link", x+"#"+part, "--rel", "decided-in", "--pointer", `{"at":"00:14:32"}`)
+			mustUpdateRelic(t, repository, y, "--no-sync", "--link", x+"#"+part, "--rel", "decided-at", "--pointer", `{"at":"00:14:32"}`)
 			mustUpdateRelic(t, repository, z, "--no-sync", "--link", x, "--rel", "summarizes")
 			outputs := func() []string {
 				return []string{
@@ -291,7 +291,7 @@ func TestRelicLinkPointersReadThroughTheIndexEqualGit(t *testing.T) {
 	y := mustCreateRelic(t, repository, "Spec", "--type", "paper", "--no-sync").Relic.ID
 	mustUpdateRelic(t, repository, y, "--no-sync",
 		"--link", task.ID, "--rel", "implemented-by", "--pointer", `{"quote":"build it"}`,
-		"--link", x, "--rel", "decided-in", "--pointer", `{"at":"00:14:32"}`)
+		"--link", x, "--rel", "decided-at", "--pointer", `{"at":"00:14:32"}`)
 	// A relic whose only link is to a task, so nothing else sends it to Git.
 	w := mustCreateRelic(t, repository, "Plan", "--type", "agenda", "--no-sync").Relic.ID
 	mustUpdateRelic(t, repository, w, "--no-sync", "--link", task.ID, "--rel", "implemented-by", "--pointer", `{"quote":"build it"}`)
@@ -343,7 +343,7 @@ func TestWarmTaskShowCostsTheSameWithRelicLinks(t *testing.T) {
 		y := mustCreateRelic(t, repository, "Spec", "--type", "paper", "--no-sync").Relic.ID
 		args := []string{"--no-sync", "--link", task.ID, "--rel", "implemented-by"}
 		if relicLink {
-			args = append(args, "--link", x, "--rel", "decided-in")
+			args = append(args, "--link", x, "--rel", "decided-at")
 		} else {
 			args = append(args, "--link", task.ID, "--rel", "relates-to")
 		}

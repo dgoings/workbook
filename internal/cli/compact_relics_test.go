@@ -665,7 +665,7 @@ func TestEveryLinkIntoCompactedRelicResolves(t *testing.T) {
 		mustUpdateRelic(t, repository, gone, "--link", task.ID, "--rel", "supersedes")
 		other := mustCreateRelic(t, repository, "Rollout", "--type", "agenda").Relic.ID
 		mustUpdateRelic(t, repository, other, "--link", relicID, "--rel", "relates-to",
-			"--link", relicID+"#"+dropped, "--rel", "derived-from", "--link", gone, "--rel", "changes")
+			"--link", relicID+"#"+dropped, "--rel", "derived-from", "--link", gone, "--rel", "modifies")
 		mustUpdateRelic(t, repository, relicID, "--remove-part", dropped)
 		mustRelic(t, repository, nil, "retire", relicID)
 		mustRelic(t, repository, nil, "delete", gone)
@@ -713,7 +713,7 @@ func TestEveryLinkIntoCompactedRelicResolves(t *testing.T) {
 		for _, want := range []string{
 			"\trelates-to\t" + relicID + " (retired)\n",
 			"\tderived-from\t" + relicID + "#" + dropped + removed + "\n",
-			"\tchanges\t" + gone + goneSince + "\n",
+			"\tmodifies\t" + gone + goneSince + "\n",
 		} {
 			if !strings.Contains(outgoing, want) {
 				t.Errorf("relic show of the linking relic = %q, want %q", outgoing, want)

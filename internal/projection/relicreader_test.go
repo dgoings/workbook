@@ -69,7 +69,7 @@ func relicReaderFixture(t *testing.T, repository *gitstore.Repository, config co
 	if _, err := service.Update(ctx, shapes.Relic.ID, []core.RelicEdit{
 		{Kind: core.RelicEditAddLink, Target: live, Rel: "relates-to"},
 		{Kind: core.RelicEditAddLink, Target: deletedTask, From: shapes.Parts[0].ID, Rel: "implemented-by"},
-		{Kind: core.RelicEditAddLink, Target: live, From: gone, Rel: "decided-in"},
+		{Kind: core.RelicEditAddLink, Target: live, From: gone, Rel: "decided-at"},
 	}); err != nil {
 		t.Fatal(err)
 	}

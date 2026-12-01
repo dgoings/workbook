@@ -1229,7 +1229,7 @@ func compactionIndexFixture(t *testing.T, repository *gitstore.Repository, confi
 	task := linkIndexTask(t, repository, config, 9)
 	linkRelic(t, service, retired,
 		core.RelicEdit{Kind: core.RelicEditAddLink, Target: task, Rel: "relates-to"},
-		core.RelicEdit{Kind: core.RelicEditAddLink, Target: task, From: relicPartIDOf(t, repository, config, retired, 1), Rel: "decided-in"})
+		core.RelicEdit{Kind: core.RelicEditAddLink, Target: task, From: relicPartIDOf(t, repository, config, retired, 1), Rel: "decided-at"})
 	linkRelic(t, service, retired, core.RelicEdit{Kind: core.RelicEditRemovePart, Part: relicPartIDOf(t, repository, config, retired, 1)})
 	linkRelic(t, service, retired, core.RelicEdit{Kind: core.RelicEditSetProperty, Name: "outcome", Value: relicIndexJSON(t, "kept")})
 	changeIndexRelic(t, repository, config, retired, core.RelicOperation{ID: relicIndexTestID(60001), Type: core.RelicOperationRetire})
