@@ -1456,14 +1456,14 @@ workbook relic show WB-R-01M8ERC8Z07MKGK3RBNTN8ABJX#01M8ERE3J06CHHJXXN7TEXAZXS -
 ```
 
 ```json
-{"format":"workbook.result","version":1,"command":"relic show","data":{"relic":{"id":"WB-R-01M8ERC8Z07MKGK3RBNTN8ABJX","head":"0a503d81185a852c9fe324e14dfec5c05a2f4a03","title":"Task archive compaction","type":"spec","schema":{"type":"spec","id":"workbook:spec:1","builtIn":true},"author":"alice@example.com","retired":false,"deleted":false,"compacted":null,"createdAt":"2026-11-27T15:01:00Z","updatedAt":"2026-11-27T15:03:00Z","parts":1},"part":"01M8ERE3J06CHHJXXN7TEXAZXS","total":3,"showing":1,"changes":[{"commit":"0a503d81185a852c9fe324e14dfec5c05a2f4a03","actor":"bob@example.com","wallTime":"2026-11-27T15:03:00Z","logicalClock":4,"summary":"part.body.set","operations":[{"id":"01M8ERFY50CH0R3B0VFQHCM3SE","type":"part.body.set","part":"01M8ERE3J06CHHJXXN7TEXAZXS","body":{"format":"md","bytes":102,"base":"01M8ERE3J06CHHJXXN7TEXAZXS"},"applied":false}]}],"bodyVersions":[{"version":"01M8ERE3J06CHHJXXN7TEXAZXS","format":"md","bytes":48,"actor":"alice@example.com","wallTime":"2026-11-27T15:02:00Z","commit":"89c3b9169ab5b00ba22427c3069f341d0eae5efd"},{"version":"01M8ERHRR0EKET0S3GG29FR4XK","base":"01M8ERE3J06CHHJXXN7TEXAZXS","format":"md","bytes":102,"actor":"alice@example.com","wallTime":"2026-11-27T15:04:00Z","commit":"a64e67611c3eb38ee85848716d0552b5a602f146","current":true}]}}
+{"format":"workbook.result","version":1,"command":"relic show","data":{"relic":{"id":"WB-R-01M8ERC8Z07MKGK3RBNTN8ABJX","head":"0a503d81185a852c9fe324e14dfec5c05a2f4a03","title":"Task archive compaction","type":"spec","schema":{"type":"spec","id":"workbook:spec:1","builtIn":true},"conformance":"conforms","author":"alice@example.com","retired":false,"deleted":false,"compacted":null,"createdAt":"2026-11-27T15:01:00Z","updatedAt":"2026-11-27T15:03:00Z","parts":1},"part":"01M8ERE3J06CHHJXXN7TEXAZXS","total":3,"showing":1,"changes":[{"commit":"0a503d81185a852c9fe324e14dfec5c05a2f4a03","actor":"bob@example.com","wallTime":"2026-11-27T15:03:00Z","logicalClock":4,"summary":"part.body.set","operations":[{"id":"01M8ERFY50CH0R3B0VFQHCM3SE","type":"part.body.set","part":"01M8ERE3J06CHHJXXN7TEXAZXS","body":{"format":"md","bytes":102,"base":"01M8ERE3J06CHHJXXN7TEXAZXS"},"applied":false}]}],"bodyVersions":[{"version":"01M8ERE3J06CHHJXXN7TEXAZXS","format":"md","bytes":48,"actor":"alice@example.com","wallTime":"2026-11-27T15:02:00Z","commit":"89c3b9169ab5b00ba22427c3069f341d0eae5efd"},{"version":"01M8ERHRR0EKET0S3GG29FR4XK","base":"01M8ERE3J06CHHJXXN7TEXAZXS","format":"md","bytes":102,"actor":"alice@example.com","wallTime":"2026-11-27T15:04:00Z","commit":"a64e67611c3eb38ee85848716d0552b5a602f146","current":true}]}}
 ```
 
 The members of `data`:
 
 | Member | Value |
 | --- | --- |
-| `relic` | The relic now, with the members `relic list --json` gives, except that it has no `conformance`, `schemaProblem` or `behind`, and its `schema` has no `version`. |
+| `relic` | The relic now, with the members `relic list --json` gives, except `behind`: its `schema` has the `version` a project version is listed under, and `conformance` and `schemaProblem` say how it stands, as `relic show --json` gives them. |
 | `part` | The part ID, for a part address only. |
 | `total`, `showing` | How many changes there are, and how many `changes` lists. |
 | `changes` | The window, oldest first. Each has `commit`, `actor`, `wallTime`, `logicalClock`, `summary` and `operations`. |
@@ -2505,7 +2505,8 @@ again. Which results carry these members:
 | --- | --- |
 | `relic list`, `relic show` and `relic export` | Always. The one exception: `relic list --linked-to` lists a relic it cannot read at that moment without it. |
 | `relic create`, `relic migrate` | Present. A migration to the version the relic already names reports how the relic stands, which may be `not-conforming`. |
-| `relic update`, `relic delete`, `relic restore`, `relic retire`, `relic unretire`, `relic show --history` | Left out. |
+| `relic show --history` | Present, in its `relic` member. |
+| `relic update`, `relic delete`, `relic restore`, `relic retire`, `relic unretire` | Left out. |
 
 `relic show` text prints a `Schema:` line, `<type> version <n>`,
 `<name> (built in)`, `open`, `unknown version <id>` or

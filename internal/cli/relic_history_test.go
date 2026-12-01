@@ -605,3 +605,25 @@ func TestHistoryFromIndexEqualsGitWithAMerge(t *testing.T) {
 		}
 	})
 }
+
+// History JSON names the relic's schema version and how the relic stands, as
+// show does.
+func TestRelicHistoryJSONFillsSchemaVersionAndConformance(t *testing.T) {
+	t.Parallel()
+	repository := initializedRepository(t)
+	mustPutSchema(t, repository, "spec", ownerSchemaOne)
+	relicID := mustCreateRelic(t, repository, "--from-file", ownedRelicFile(t, "spec")).Relic.ID
+	mustPutSchema(t, repository, "spec", ownerSchemaTwo)
+
+	var shown core.RelicDocument
+	mustRelic(t, repository, &shown, "show", relicID)
+	history := relicHistoryOf(t, repository, relicID)
+	got := history.Relic
+	if got.Schema == nil || shown.Schema == nil || got.Schema.Version != 1 || *got.Schema != *shown.Schema {
+		t.Fatalf("history schema = %+v, show schema = %+v; want version 1 in both", got.Schema, shown.Schema)
+	}
+	if got.RelicConformance == nil || *got.RelicConformance != shown.RelicConformance ||
+		got.State != core.RelicConformanceConforms {
+		t.Fatalf("history conformance = %+v, show = %+v; want conforms in both", got.RelicConformance, shown.RelicConformance)
+	}
+}

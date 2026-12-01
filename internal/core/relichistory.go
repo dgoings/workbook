@@ -620,7 +620,19 @@ func (s RelicService) History(ctx context.Context, address string, options Relic
 	if err := s.readKeptRelic(ctx, &chain); err != nil {
 		return RelicHistory{}, err
 	}
-	return BuildRelicHistory(chain, relicSummaryOf(snapshot), partID, options.Limit, options.All), nil
+	// The relic's schema version and conformance are filled as show fills
+	// them.
+	listing, err := s.schemaListing(ctx)
+	if err != nil {
+		return RelicHistory{}, err
+	}
+	summary := relicSummaryUnder(snapshot, listing)
+	conformance, err := s.judgeSnapshot(ctx, snapshot, listing, nil)
+	if err != nil {
+		return RelicHistory{}, err
+	}
+	summary.RelicConformance = &conformance
+	return BuildRelicHistory(chain, summary, partID, options.Limit, options.All), nil
 }
 
 // readKeptRelic fills chain.Kept for a history that starts at a checkpoint:
