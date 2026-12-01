@@ -831,7 +831,11 @@ of them is refused, none is recorded.
 field of a given part once. Naming one twice is refused with exit `5` and
 nothing is written, whatever the combination: a set and a clear, two sets or
 two clears, `--set` with `--set-json`, or `--field` with `--field-json` or
-`--clear-field`.
+`--clear-field`. So may it save a given part's body once: a second
+`--body-file` for the same part, under another `--part` naming it, is refused
+the same way, with
+`this update saves the body of part <part-id> twice; one command may save a
+part's body once`, whatever versions the two saves start from.
 
 ```sh
 workbook relic update WB-R-01M87F0S --set status=approved --clear status
@@ -1179,9 +1183,7 @@ same way until the command changes. Read the part again, with `relic show
 <relic>#<part>` for its version and `--body` for its text, carry the change
 over to that text, and save with the new version as the base. The ID of a save
 marked `(not applied)` in a [history](#listing-history) is not a body version.
-A command that saves one part's body twice gets the same refusal when its
-second save names an older version. Fields and properties have no versions and
-take no base.
+Fields and properties have no versions and take no base.
 
 #### A save from an older version
 

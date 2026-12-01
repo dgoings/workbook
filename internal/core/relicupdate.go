@@ -201,17 +201,18 @@ func (s RelicService) Update(ctx context.Context, idOrPrefix string, edits []Rel
 	}
 
 	update := relicUpdate{
-		service: s,
-		parent:  snapshot,
-		relicID: relicID,
-		relic:   copyRelicData(snapshot.Record.State.Relic),
-		links:   copyRelicLinks(snapshot.Record.Links),
-		minted:  map[string]struct{}{},
-		named:   map[string]map[string]bool{},
-		before:  map[string]map[string]json.RawMessage{},
-		added:   map[string]struct{}{},
-		bodies:  map[string][]byte{},
-		inputs:  map[string][]byte{},
+		service:   s,
+		parent:    snapshot,
+		relicID:   relicID,
+		relic:     copyRelicData(snapshot.Record.State.Relic),
+		links:     copyRelicLinks(snapshot.Record.Links),
+		minted:    map[string]struct{}{},
+		named:     map[string]map[string]bool{},
+		before:    map[string]map[string]json.RawMessage{},
+		added:     map[string]struct{}{},
+		bodies:    map[string][]byte{},
+		bodySaves: map[string]struct{}{},
+		inputs:    map[string][]byte{},
 		// The pack's wall time is read once, before any edit, because a
 		// merge operation's ID is derived from it.
 		wallTime: s.now(),
@@ -492,6 +493,9 @@ type relicUpdate struct {
 	added  map[string]struct{}
 	// bodies holds each body an edit saved, by part.
 	bodies map[string][]byte
+	// bodySaves holds each part an edit gave a body to save, whether or not
+	// the save recorded anything: one command saves a part's body once.
+	bodySaves map[string]struct{}
 	// inputs holds, by part, the text a save from an older version gave, which
 	// its part.body.merge merges in; bodies then holds the merged text.
 	inputs map[string][]byte
@@ -835,6 +839,11 @@ func (u *relicUpdate) editPart(ctx context.Context, edit RelicEdit) error {
 	var base string
 	var older *relicOlderBody
 	if edit.Body != nil {
+		if _, saved := u.bodySaves[part.ID]; saved {
+			return Errorf(CategoryValidation,
+				"this update saves the body of part %s twice; one command may save a part's body once", part.ID)
+		}
+		u.bodySaves[part.ID] = struct{}{}
 		if body, err = relicBodyToSave(part, edit); err != nil {
 			return err
 		}

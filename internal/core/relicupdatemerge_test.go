@@ -271,3 +271,22 @@ func TestUpdateFromAnOlderVersionWithoutHistoryIsStaleWrite(t *testing.T) {
 	requireRelicCategory(t, "no history", err, CategoryStaleWrite, "body is at version "+v2+", not "+v1)
 	requireRelicWrites(t, "no history", store, 3)
 }
+
+// One command may save a part's body once. A second save of the same part is
+// refused before anything is written, whichever version each starts from.
+func TestUpdateRefusesTwoBodySavesOfOnePart(t *testing.T) {
+	store, service, relicID, goals, v1, v2 := relicWithTwoVersions(t)
+	for label, bases := range map[string][2]string{
+		"both from the current version": {v2, v2},
+		"the second from an older one":  {v2, v1},
+		"the first from an older one":   {v1, v2},
+	} {
+		first := RelicEdit{Kind: RelicEditPart, Part: goals, Base: bases[0], Body: &RelicBodyInput{Content: []byte(mergeLine5Text)}, BodyFile: "goals.md"}
+		_, err := saveBodyFrom(service, relicID, lowerASCII(goals), bases[1], mergeOverlapText, first)
+		requireRelicCategory(t, label, err, CategoryValidation)
+		if want := "this update saves the body of part " + goals + " twice; one command may save a part's body once"; err.Error() != want {
+			t.Errorf("%s: refusal = %q, want %q", label, err, want)
+		}
+		requireRelicWrites(t, label, store, 3)
+	}
+}

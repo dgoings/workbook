@@ -1428,3 +1428,23 @@ func TestRelicNamesAreAtMost100Bytes(t *testing.T) {
 		t.Fatalf("the property named in 100 bytes reads back as %s", shown.Properties[atLimit])
 	}
 }
+
+// Two body saves of one part in one command are refused before anything is
+// written.
+func TestRelicUpdateRefusesTwoBodySavesOfOnePart(t *testing.T) {
+	t.Parallel()
+	repository := initializedRepository(t)
+	id := mustCreateRelic(t, repository, "Archive plan", "--type", "paper").Relic.ID
+	part := addRelicParts(t, repository, id, "section")[0]
+	version := mustUpdateRelic(t, repository, id, "--part", part, "--body-file", writeRelicBodyFile(t, "a.md", "one\n")).Parts[0].Body.Version
+	head := relicHeadOf(t, repository, id)
+	message := relicErrorMessage(t, repository, 5, core.CategoryValidation, "update", id,
+		"--part", part, "--body-file", writeRelicBodyFile(t, "b.md", "two\n"), "--base", version,
+		"--part", part, "--body-file", writeRelicBodyFile(t, "c.md", "three\n"), "--base", version)
+	if want := "this update saves the body of part " + part + " twice; one command may save a part's body once"; message != want {
+		t.Errorf("message = %q, want %q", message, want)
+	}
+	if after := relicHeadOf(t, repository, id); after != head {
+		t.Fatalf("a refused update moved the relic from %s to %s", head, after)
+	}
+}
