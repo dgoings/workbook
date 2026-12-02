@@ -57,6 +57,15 @@
         if (schemaEditor.textarea.value !== schemaEditor.original) return true;
         return Boolean(schemaEditor.typeField && schemaEditor.typeField.value.trim() !== "");
       }
+      // A reload or a closed tab would lose the text without a word, and no
+      // question of the page's own can be asked there, so the browser asks.
+      // The listener stays and answers from the editor as it is at that moment.
+      window.addEventListener("beforeunload", (event) => {
+        if (!schemaEditorDirty()) return;
+        event.preventDefault();
+        // What older browsers need before they ask. The words are the browser's.
+        event.returnValue = "";
+      });
       // Asked by navigate before it leaves for path: true when it has asked
       // the person instead, and will run proceed if they let the text go.
       function holdForUnsavedSchema(path, proceed) {

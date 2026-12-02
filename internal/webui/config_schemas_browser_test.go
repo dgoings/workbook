@@ -283,17 +283,28 @@ func TestBrowserSchemaEditorAsksBeforeLeavingUnsavedText(t *testing.T) {
 	var result struct {
 		Held, Kept, BackHeld, Left string
 		Asked, BackAsked           bool
+		CleanAsks, DirtyAsks       bool
+		DiscardedAsks              bool
 		Draft                      string
 	}
 	openInBrowser(t, settingsBoard(t, newSchemaFake()), browserPage{Width: 1440, Height: 900, Path: "/config", Script: settingsHelpers + `
 (async () => {
   await clickSubLink("relics", "/config/relics");
   await openType("spec");
+  // Whether a reload or a closed tab would be stopped to ask: a cancelable
+  // beforeunload the page cancels.
+  const leaving = () => {
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const cleanAsks = leaving();
   type(editorText(), editorText().value + " ");
+  const dirtyAsks = leaving();
   const confirm = () => document.querySelector("[data-schema-confirm]");
   document.querySelector("[data-config-link=\"board\"]").click();
   await waitFor(() => !confirm().hidden, "the question");
-  const result = { held: location.pathname, asked: document.activeElement === document.querySelector("[data-schema-keep]") };
+  const result = { cleanAsks, dirtyAsks, held: location.pathname, asked: document.activeElement === document.querySelector("[data-schema-keep]") };
   document.querySelector("[data-schema-keep]").click();
   result.kept = location.pathname;
   result.draft = editorText().value.slice(-1);
@@ -304,8 +315,13 @@ func TestBrowserSchemaEditorAsksBeforeLeavingUnsavedText(t *testing.T) {
   document.querySelector("[data-schema-discard]").click();
   await waitFor(() => location.pathname === "/config" && headings().includes("Statuses"), "Back to the Tasks sub-page");
   result.left = location.pathname;
+  result.discardedAsks = leaving();
   return result;
 })()`}, &result)
+	if result.CleanAsks || !result.DirtyAsks || result.DiscardedAsks {
+		t.Errorf("reloading asks first: unedited %t, edited %t, after discarding %t; want false, true, false",
+			result.CleanAsks, result.DirtyAsks, result.DiscardedAsks)
+	}
 	if result.Held != "/config/relics" || !result.Asked || result.Kept != "/config/relics" || result.Draft != " " {
 		t.Errorf("a link away from unsaved text = %+v", result)
 	}

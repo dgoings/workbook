@@ -2266,7 +2266,8 @@ the reason beside it. A save says the version it recorded, how many relics of
 the type are now behind it (as `workbook relic list --behind` counts them;
 `workbook relic migrate` moves them), and any warning `schema put` would print,
 `relic-schema-renumbered` included. Leaving the editor with text nobody saved
-asks first, in the page. A board that reads schemas and cannot save them shows
+asks first, in the page; reloading or closing the tab asks through the
+browser. A board that reads schemas and cannot save them shows
 their text with no Save. A document over 64 KiB is refused before it is sent,
 and the server reads no more of a body than that limit and a small margin.
 
