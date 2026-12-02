@@ -661,3 +661,54 @@ func TestBrowserRelicPanesShowOneAtATimeOnAPhone(t *testing.T) {
 		}
 	}
 }
+
+// With two thousand relics the sidebar draws and narrows without a stall. The
+// cost is compared between two sizes rather than against a clock: a list eight
+// times as long may cost about eight times as much, and not many times that.
+func TestBrowserRelicSidebarScalesLinearly(t *testing.T) {
+	t.Parallel()
+	type cost struct{ Draw, Filter float64 }
+	measure := func(count int) cost {
+		handler, _, _ := panesHandler(t, manyRelicsFake(count))
+		var result struct {
+			Draw, Filter float64
+			Narrowed     int
+		}
+		openInBrowser(t, handler, browserPage{Width: 1440, Height: 900, Path: "/relics", Script: relicPaneHelpers + `
+(async () => {
+  await waitForRelicState("ready");
+  await waitForSidebar();
+  const navigation = performance.getEntriesByType("navigation")[0];
+  const draw = performance.now() - navigation.startTime;
+  const search = document.querySelector("[data-relic-search]");
+  const scroll = document.querySelector("[data-relic-sidebar-scroll]");
+  const start = performance.now();
+  for (const query of ["r", "re", "rel", "relic", "relic number 00", "relic number 001", "number 0019", ""]) {
+    search.value = query;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    void scroll.offsetHeight;
+  }
+  const filter = performance.now() - start;
+  search.value = "number 0019";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  return { draw, filter, narrowed: sideRows().length };
+})()`}, &result)
+		if result.Narrowed != 1 {
+			t.Errorf("%d relics: %d rows after narrowing to one title", count, result.Narrowed)
+		}
+		t.Logf("%d relics: drawn %.0f ms after navigation start, eight narrowings %.0f ms", count, result.Draw, result.Filter)
+		return cost{result.Draw, result.Filter}
+	}
+	small, large := measure(250), measure(2000)
+	// Generous: the runners are slow and share their cores. A quadratic list
+	// would cost sixty-four times as much for eight times the relics.
+	if large.Filter > 5000 || large.Draw > 20000 {
+		t.Errorf("2000 relics take %.0f ms to draw and %.0f ms to narrow eight times", large.Draw, large.Filter)
+	}
+	if floor := max(small.Filter, 20); large.Filter > floor*40 {
+		t.Errorf("narrowing 2000 relics took %.0f ms against %.0f ms for 250: more than linear", large.Filter, small.Filter)
+	}
+	if floor := max(small.Draw, 200); large.Draw > floor*40 {
+		t.Errorf("drawing 2000 relics took %.0f ms against %.0f ms for 250: more than linear", large.Draw, small.Draw)
+	}
+}
