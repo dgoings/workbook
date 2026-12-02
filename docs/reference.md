@@ -2242,6 +2242,34 @@ version 3.
 
 A version that has been pushed keeps its number.
 
+#### Relic schemas on the board
+
+The board's settings page has a **Relics** sub-page at `/config/relics`, on a
+board that reads relics. It lists each relic type with a schema, with its newest
+version, or its built-in's name and a note that the project has saved none of
+its own. **Open** shows the newest version's text, indented the way
+`schema show` prints it, in a plain text editor; **Show a version** shows an
+older one read-only beside it, and leaves the text being edited alone. **New
+schema** takes a type name and an empty editor. A `spec` or `plan` type with only
+its built-in opens on the built-in's text, so changing it and saving makes the
+project's own version 1.
+
+**Save** is `schema put` on the server: the same text stores the same version,
+is refused for the same reasons in the same words, and is synchronized as the
+board's other settings changes are — the board fetches first unless a watcher
+answers, records the version, and publishes the configuration. A save that
+finds the type's newest version already holding the schema records nothing and
+says so. A save is refused, and nothing is recorded, when the type's newest
+version is no longer the one the text was started from; open the newest and
+make the change again. A refused save keeps your text in the editor and shows
+the reason beside it. A save says the version it recorded, how many relics of
+the type are now behind it (as `workbook relic list --behind` counts them;
+`workbook relic migrate` moves them), and any warning `schema put` would print,
+`relic-schema-renumbered` included. Leaving the editor with text nobody saved
+asks first, in the page. A board that reads schemas and cannot save them shows
+their text with no Save. A document over 64 KiB is refused before it is sent,
+and the server reads no more of a body than that limit and a small margin.
+
 #### Built-in schemas
 
 Workbook ships two schemas, `workbook:spec:1` for the `spec` type and
@@ -8189,8 +8217,18 @@ badge rather than a wash. So a board's priorities do not all look alike, and
 that is the intent: the same yellow is a filled pill in light mode and a bare
 word in dark, because that is what each of those cards can carry.
 
-The `Config` link in the board's header goes to `/config`, where each section
-administers one part of what a project configures. **Statuses** administers the
+The `Config` link in the board's header goes to the settings page, which is
+three sub-pages under a row of links of its own, styled like the header's, with
+the one being shown marked as current; the header's `Config` link is current on
+all three. **Tasks**, at `/config` and `/config/tasks`, holds **Statuses** and
+**Priorities**. **Board**, at `/config/board`, holds **Board settings** and
+**Keys**. **Relics**, at `/config/relics`, holds **Relic schemas** (see
+[Relic schemas on the board](#relic-schemas-on-the-board)). Each sub-page is a
+route like the board's others: a hard load and a click through draw the same
+page, `Back` and `Forward` walk between them, and the tab's title names the
+sub-page. Each section administers one part of what a project configures, and
+every section writes the same configuration, so no change starts on one while
+another's is in flight. **Statuses** administers the
 board's columns: add one, rename, relabel
 or retag one, remove one into the column its tasks belong in, and reorder them
 by dragging a row or with the Up and Down controls beside it. **Priorities**
@@ -8238,8 +8276,12 @@ swallowed. A rename onto a retired name is one of those: the page shows the
 same `status-rename-reresolves` sentence the terminal prints, naming the
 retired name, where its history used to resolve, where it resolves now, and how
 many active tasks moved. A board served without the four vocabulary mutations has no such
-page: no link, and `/config` is a 404; one served without the display writer
-has the page and not its Board settings section; and one served without all six
+page: no link, and `/config` and every address under it is a 404; one served
+without the display writer has the page and not its Board settings section, and
+one served with neither the display writer nor the key mutations has no Board
+sub-page, so its link is absent and `/config/board` is a 404; one that cannot
+read relics or relic schemas has no Relics sub-page, so its link is absent and
+`/config/relics` is a 404; and one served without all six
 priority mutations — the addition, the rename-and-relabel, the recolor, the
 `default` role, the move and the removal — has the page and not its Priorities
 section. One served without both key mutations — the addition and the edit that
@@ -8488,6 +8530,12 @@ GET /                         board HTML; `?deleted=1` shows the Deleted column;
                               the columns
 GET /tasks/new                new-task shell; client-rendered form
 GET /tasks/<id>               linkable task-detail shell; client-rendered form
+GET /config                   the settings page's Tasks sub-page shell; the
+                              same page as `/config/tasks`
+GET /config/tasks             the Tasks sub-page shell: statuses and priorities
+GET /config/board             the Board sub-page shell: board settings and keys
+GET /config/relics            the Relics sub-page shell: relic schemas, on a
+                              board that reads relics and their schemas
 GET /api/tasks                versioned task JSON: the active tasks, or
                               `?deleted=true` for the deleted ones alone, or
                               `?deleted=include` for both in one document;
@@ -8534,6 +8582,18 @@ PATCH /api/display                       record the project's name and colors;
                                          the body states all three, an empty
                                          value clears a setting, and only what
                                          changed is recorded
+GET /api/schemas              versioned JSON of each relic type with a schema:
+                              its newest version, size and ID, or its built-in,
+                              as `workbook schema list --json` gives them, and
+                              whether this board can save a schema
+GET /api/schemas/<type>       versioned JSON of the type's newest schema, or
+                              its built-in: the schema as indented text, its
+                              references, and the type's versions;
+                              `?version=<n>` gives an older one
+POST /api/schemas/<type>      save the body, a schema document, as the type's
+                              next version; `?expected=<id>` names the version
+                              the text was started from, empty for a type with
+                              none
 GET /api/tasks/<id>            the task as `workbook show --json` gives it, for
                               the request's person, without the `relics` that
                               link to it; those are at
@@ -9544,7 +9604,8 @@ something first, with the exceptions noted for comments and assignments.
 
 Read:
 
-- `GET /`, `/tasks/new`, `/tasks/<id>`, `/config` and `GET /api/tasks`: every
+- `GET /`, `/tasks/new`, `/tasks/<id>`, `/config` and the addresses under it,
+  and `GET /api/tasks`: every
   task, active and deleted — titles, descriptions, labels, statuses,
   priorities, dependencies, comments with their authors, attachments with who
   added them, and assignments with who holds them and who made them.
@@ -9569,6 +9630,8 @@ Read:
 - `GET /api/tasks/<id>/relics`: the relics that link to a task.
 - `GET /api/vocabulary`: the project's statuses, priorities, keys and display
   settings, with the configuration head.
+- `GET /api/schemas` and `/api/schemas/<type>`, with `/config/relics`: every
+  version of every relic schema the project has saved, and the built-ins.
 - `GET /api/sync`: whether an `origin` is configured and whether a sync watcher
   answers. It does not give `origin`'s address.
 - `GET /healthz`: that the board is up.
@@ -9602,6 +9665,9 @@ Write, all of it published to `origin` like any other change:
   record priority colors, add keys and change which is current or retired, and
   rename and recolor the project (the `/api/vocabulary` and `/api/display`
   routes). Removing a status or priority moves its tasks where the request says.
+- Save a relic schema as a type's next version (`POST /api/schemas/<type>`).
+  No version is changed or removed, but every relic created afterwards is
+  checked against the newest version.
 - Dismiss the edits the board's sync set aside on any task (`DELETE
   /api/tasks/<id>/set-aside`), which deletes the serving checkout's only copy
   of them. Reading them is part of `GET /api/tasks`.

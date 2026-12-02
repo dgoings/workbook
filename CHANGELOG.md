@@ -68,6 +68,17 @@ versions below.
   data is at new `GET` routes under `/api/relics` and at
   `/api/tasks/<id>/relics`, as versioned JSON. See
   [Relics on the board](docs/reference.md#relics-on-the-board).
+- **Relic schemas on the board, and a settings page in three parts.** The
+  board's settings page is now three sub-pages with links of their own:
+  **Tasks** at `/config` and `/config/tasks` (statuses and priorities),
+  **Board** at `/config/board` (board settings and keys) and **Relics** at
+  `/config/relics`. The Relics sub-page lists each relic type's schema, opens
+  one in a plain text editor, shows older versions read-only and saves a new
+  version through the same code as `workbook schema put`, with the same
+  refusals and warnings and the count of relics now behind it. The same data is
+  at new `GET /api/schemas`, `GET /api/schemas/<type>` and
+  `POST /api/schemas/<type>` routes. See
+  [Relic schemas on the board](docs/reference.md#relic-schemas-on-the-board).
 - **Built-in schemas for specs and plans.** Every project, new or upgraded, has
   `workbook:spec:1` and `workbook:plan:1` with no setup. A new `spec` or `plan`
   relic names the built-in and is checked against it: both require a `status`

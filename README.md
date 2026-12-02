@@ -186,7 +186,9 @@ and is not a security boundary; see
 deleted relics with one checkpoint each, after saving it to a backup bundle,
 and keeps every link into them resolving; see
 [Compacting relics](docs/reference.md#compacting-relics).
-[The web board](docs/reference.md#relics-on-the-board) shows relics, read only.
+[The web board](docs/reference.md#relics-on-the-board) shows relics, read only,
+and its settings page's **Relics** sub-page lists, shows and saves relic
+schemas; see [Relic schemas on the board](docs/reference.md#relic-schemas-on-the-board).
 Upgrade every Workbook on a machine before creating relics there,
 because a `workbook reset` run by a Workbook from before relics can lose a
 change not yet published. See [Relics](docs/reference.md#relics).
