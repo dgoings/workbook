@@ -149,24 +149,7 @@ func runSchemaList(ctx context.Context, args []string, cwd string, stdout, stder
 	if err != nil {
 		return err
 	}
-	listing = listing.WithBuiltIns()
-	entries := []schemaListEntry{}
-	for _, relicType := range listing.EffectiveTypes() {
-		newest, _ := listing.Newest(relicType)
-		count := 0
-		for _, version := range listing.Versions {
-			if version.Type == relicType {
-				count++
-			}
-		}
-		entry := schemaListEntry{
-			Type: relicType, Version: newest.Version, Versions: count, Bytes: newest.Bytes, ID: newest.ID,
-		}
-		if newest.IsBuiltIn() {
-			entry.Version, entry.BuiltIn = 0, true
-		}
-		entries = append(entries, entry)
-	}
+	entries := schemaListEntries(listing)
 	if *jsonMode {
 		writeResult(stdout, "schema list", entries)
 		return nil
@@ -184,6 +167,38 @@ func runSchemaList(ctx context.Context, args []string, cwd string, stdout, stder
 			singleLine(entry.Type), entry.Version, entry.Versions, plural, entry.Bytes)
 	}
 	return nil
+}
+
+// schemaListEntries describes each relic type with a schema by its newest
+// version, built-ins included: what schema list prints, and what the board's
+// settings page lists.
+func schemaListEntries(listing core.RelicSchemaListing) []schemaListEntry {
+	listing = listing.WithBuiltIns()
+	entries := []schemaListEntry{}
+	for _, relicType := range listing.EffectiveTypes() {
+		newest, _ := listing.Newest(relicType)
+		entry := schemaListEntry{
+			Type: relicType, Version: newest.Version, Versions: len(savedSchemaVersions(listing, relicType)),
+			Bytes: newest.Bytes, ID: newest.ID,
+		}
+		if newest.IsBuiltIn() {
+			entry.Version, entry.BuiltIn = 0, true
+		}
+		entries = append(entries, entry)
+	}
+	return entries
+}
+
+// savedSchemaVersions is relicType's versions of this project's own, in the
+// order the listing holds them.
+func savedSchemaVersions(listing core.RelicSchemaListing, relicType string) []core.RelicSchemaVersion {
+	var versions []core.RelicSchemaVersion
+	for _, version := range listing.Versions {
+		if version.Type == relicType && !version.IsBuiltIn() {
+			versions = append(versions, version)
+		}
+	}
+	return versions
 }
 
 // writeBuiltInSchemaLine is the line that names a built-in, in schema list
@@ -313,12 +328,32 @@ func readSchemaFile(relicType, path string, stdin io.Reader) ([]byte, error) {
 	if err != nil {
 		return nil, core.Wrap(core.CategoryOperational, "cannot read the schema from "+source, err)
 	}
+	if err := refuseLargeSchemaSource(relicType, source, content); err != nil {
+		return nil, err
+	}
+	return content, nil
+}
+
+// refuseLargeSchemaSource refuses a schema file larger than the largest stored
+// schema, naming where it came from.
+func refuseLargeSchemaSource(relicType, source string, content []byte) error {
 	if len(content) > core.MaxRelicSchemaBytes {
-		return nil, core.Errorf(core.CategoryValidation,
+		return core.Errorf(core.CategoryValidation,
 			"schema for %s: the file from %s is more than %d bytes; the limit is %d bytes",
 			relicType, source, core.MaxRelicSchemaBytes, core.MaxRelicSchemaBytes)
 	}
-	return content, nil
+	return nil
+}
+
+// indentedSchema is a stored schema as schema show prints it and the board's
+// editor holds it: indented two spaces, ending in a newline. Saved back, it
+// is the same schema.
+func indentedSchema(schema json.RawMessage) (string, error) {
+	var indented bytes.Buffer
+	if err := json.Indent(&indented, schema, "", "  "); err != nil {
+		return "", core.Wrap(core.CategoryCorruptData, "the stored schema cannot be indented", err)
+	}
+	return indented.String() + "\n", nil
 }
 
 func runSchemaPut(ctx context.Context, args []string, cwd string, stdin io.Reader, stdout, stderr io.Writer) error {

@@ -230,12 +230,29 @@ func fetchConfigBefore(
 	config core.ProjectConfig,
 	publisher *boardPublisher,
 ) {
+	fetchConfigBeforeWarnings(ctx, repository, config, publisher)
+}
+
+// fetchConfigBeforeWarnings is fetchConfigBefore, answering as well what
+// replaying the configuration ledger had to say. The relic schema save hands
+// those warnings back with its answer, as schema put prints them; the other
+// settings writes leave them in the server's log.
+func fetchConfigBeforeWarnings(
+	ctx context.Context,
+	repository *gitstore.Repository,
+	config core.ProjectConfig,
+	publisher *boardPublisher,
+) []core.Warning {
 	if publisher.watcherAnswers() || !repository.HasTasksRemote(ctx) {
-		return
+		return nil
 	}
 	// Tasks and the ledger only: the board's own loop shares relics.
 	fetched, _ := repository.FetchTasks(ctx, config)
 	publisher.logFetchWarnings(fetched)
+	if fetched.Config == nil {
+		return nil
+	}
+	return slices.Clone(fetched.Config.Warnings)
 }
 
 // logFetchWarnings writes to the server's log what the board's own fetch has to

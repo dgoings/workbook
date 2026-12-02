@@ -2176,6 +2176,20 @@ func runServeWithEnvironment(
 		config:     service.Config,
 		publisher:  publisher,
 	}
+	// The relic schemas go through the schema commands' own code, for the
+	// reason the statuses go through the status verbs'. A save's count of the
+	// relics now behind it is the one `workbook relic list --behind` would
+	// give, read through the index under the configuration the save left.
+	schemas := &boardSchemas{
+		repository: repository,
+		config:     service.Config,
+		publisher:  publisher,
+		behind: func(requestContext context.Context, state gitstore.VocabularyState, relicType string) (int, error) {
+			reader := relicReadServiceOver(newRelicService(repository, service.Config, state.Keys, state.Schemas, ""), store, repository)
+			behind, err := reader.List(requestContext, core.RelicListFilter{Type: relicType, Behind: true})
+			return len(behind), err
+		},
+	}
 	unreadable := &unreadableParkedLog{out: stderr}
 	options := webui.Options{
 		Vocabulary:    readVocabulary,
@@ -2251,6 +2265,11 @@ func runServeWithEnvironment(
 			}))
 		},
 		SetDisplay: display.set,
+		// The relic schema reads and the save, which the settings page's
+		// Relics sub-page drives.
+		ListRelicSchemas: schemas.list,
+		ShowRelicSchema:  schemas.show,
+		SaveRelicSchema:  schemas.save,
 		// Which checkout this board is serving, as its header's eyebrow names
 		// it. A value rather than a reader: `serve` is bound to one worktree for
 		// its whole life, and a checkout that moved out from under it has taken

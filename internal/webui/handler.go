@@ -1078,6 +1078,14 @@ type Options struct {
 	RelicHistory RelicHistoryLister
 	RelicDiff    RelicDiffer
 	TaskRelics   TaskRelicReader
+	// The relic schema capabilities behind the settings page's Relics
+	// sub-page and GET and POST /api/schemas. A board needs the two reads, and
+	// the relic reads above, to show schemas at all, and answers those
+	// addresses as not found without them; one given the reads and not
+	// SaveRelicSchema shows each schema and offers no Save.
+	ListRelicSchemas RelicSchemaLister
+	ShowRelicSchema  RelicSchemaShower
+	SaveRelicSchema  RelicSchemaSaver
 	// Hosted is set for a board opened at a public address, by people other
 	// than whoever runs the server. Its answers then never carry the
 	// server's folder, its remote's address or Git's own output: a failure
@@ -1329,6 +1337,19 @@ type pageData struct {
 	// TaskRelicsReadable is whether a task's page lists the relics linked to
 	// it: the board reads a task's relics and can show the pages they link to.
 	TaskRelicsReadable bool
+	// BoardSettingsAdministrable is whether the settings page has its Board
+	// sub-page, which holds the display settings and the keys: a board wired
+	// for neither has no such sub-page.
+	BoardSettingsAdministrable bool
+	// RelicSchemasAdministrable is whether the settings page has its Relics
+	// sub-page, which lists and shows this project's relic schemas, and
+	// RelicSchemasWritable whether that sub-page can save one.
+	RelicSchemasAdministrable bool
+	RelicSchemasWritable      bool
+	// RelicSchemaLimit is core's ceiling on a stored schema, rendered for the
+	// reason the attachment ceilings are: the editor says it is over the limit
+	// before it sends a document the server would refuse.
+	RelicSchemaLimit int
 }
 
 // expectedHead is the task tip the browser rendered before proposing a change.
@@ -1634,6 +1655,12 @@ func NewHandler(options Options) http.Handler {
 	handler := &handler{Options: options, page: pageTemplate(), mux: http.NewServeMux()}
 	handler.mux.HandleFunc("GET /{$}", handler.serveBoard)
 	handler.mux.HandleFunc("GET /config", handler.serveConfig)
+	handler.mux.HandleFunc("GET /config/tasks", handler.serveConfig)
+	handler.mux.HandleFunc("GET /config/board", handler.serveConfigBoard)
+	handler.mux.HandleFunc("GET /config/relics", handler.serveConfigRelics)
+	handler.mux.HandleFunc("GET /api/schemas", handler.serveRelicSchemas)
+	handler.mux.HandleFunc("GET /api/schemas/{type}", handler.serveRelicSchema)
+	handler.mux.HandleFunc("POST /api/schemas/{type}", handler.saveRelicSchema)
 	handler.mux.HandleFunc("GET /tasks/new", handler.serveBoard)
 	handler.mux.HandleFunc("GET /tasks/{id}", handler.serveBoard)
 	handler.mux.HandleFunc("GET /api/tasks", handler.serveTasks)
@@ -1789,7 +1816,9 @@ func hasPathSegment(path, marker string) bool {
 
 func allowedMethod(path string) (string, bool) {
 	switch path {
-	case "/", "/healthz", "/config", "/tasks/new", manifestPath:
+	case "/", "/healthz", "/config", "/config/tasks", "/config/board", "/config/relics", "/tasks/new", manifestPath:
+		return http.MethodGet, true
+	case "/api/schemas":
 		return http.MethodGet, true
 	case "/api/tasks":
 		return http.MethodGet + ", " + http.MethodPost, true
@@ -1813,6 +1842,9 @@ func allowedMethod(path string) (string, bool) {
 		}
 		if vocabularyStatusPathName(path) != "" {
 			return http.MethodPatch + ", " + http.MethodDelete, true
+		}
+		if relicSchemaPathType(path) != "" {
+			return http.MethodGet + ", " + http.MethodPost, true
 		}
 		if vocabularyPriorityPathName(path) != "" {
 			return http.MethodPatch + ", " + http.MethodDelete, true
@@ -2159,11 +2191,15 @@ func (handler *handler) serveBoard(writer http.ResponseWriter, request *http.Req
 			handler.EditPriority != nil && handler.RemovePriority != nil &&
 			handler.MovePriority != nil && handler.SetDefaultPriority != nil &&
 			handler.RecolorPriority != nil,
-		Keys:               pageKeys(vocabulary.Keys),
-		CurrentKey:         vocabulary.Keys.Current(),
-		KeysAdministrable:  handler.keysAdministrable(),
-		RelicsReadable:     handler.relicsReadable(),
-		TaskRelicsReadable: handler.relicsReadable() && handler.TaskRelics != nil,
+		Keys:                       pageKeys(vocabulary.Keys),
+		CurrentKey:                 vocabulary.Keys.Current(),
+		KeysAdministrable:          handler.keysAdministrable(),
+		RelicsReadable:             handler.relicsReadable(),
+		TaskRelicsReadable:         handler.relicsReadable() && handler.TaskRelics != nil,
+		BoardSettingsAdministrable: handler.boardSettingsAdministrable(),
+		RelicSchemasAdministrable:  handler.relicSchemasAdministrable(),
+		RelicSchemasWritable:       handler.relicSchemasAdministrable() && handler.relicSchemasWritable(),
+		RelicSchemaLimit:           core.MaxRelicSchemaBytes,
 	}); err != nil {
 		return
 	}
@@ -2235,6 +2271,34 @@ func (handler *handler) serveConfig(writer http.ResponseWriter, request *http.Re
 		return
 	}
 	handler.serveBoard(writer, request)
+}
+
+// serveConfigBoard answers the settings page's Board sub-page, which holds the
+// board's display settings and this project's keys. A board wired for neither
+// has nothing to show there, so the address is not found on it, as the Board
+// sub-link is absent from its settings page.
+func (handler *handler) serveConfigBoard(writer http.ResponseWriter, request *http.Request) {
+	if !handler.boardSettingsAdministrable() {
+		http.NotFound(writer, request)
+		return
+	}
+	handler.serveBoard(writer, request)
+}
+
+// serveConfigRelics answers the settings page's Relics sub-page, which exists
+// only on a board that can read relic schemas and relics.
+func (handler *handler) serveConfigRelics(writer http.ResponseWriter, request *http.Request) {
+	if !handler.relicSchemasAdministrable() {
+		http.NotFound(writer, request)
+		return
+	}
+	handler.serveBoard(writer, request)
+}
+
+// boardSettingsAdministrable is whether the settings page has its Board
+// sub-page: the display settings or the keys can be changed.
+func (handler *handler) boardSettingsAdministrable() bool {
+	return handler.administrable() && (handler.SetDisplay != nil || handler.keysAdministrable())
 }
 
 // serveRelicPage answers the relic pages — the list, a relic, one of its
@@ -3402,6 +3466,9 @@ const MaxAttachmentUploadBodyBytes = ((core.MaxAttachmentFileBytes+2)/3)*4 + 64<
 func requestBodyLimit(path string) int64 {
 	if taskAttachmentsPathID(path) != "" {
 		return MaxAttachmentUploadBodyBytes
+	}
+	if relicSchemaPathType(path) != "" {
+		return MaxRelicSchemaBodyBytes
 	}
 	return MaxRequestBodyBytes
 }
