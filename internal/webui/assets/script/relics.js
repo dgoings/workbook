@@ -321,9 +321,12 @@
         form.setAttribute("aria-label", "Find relics");
         form.addEventListener("submit", (event) => event.preventDefault());
 
-        const searchField = relicElement("label", "relic-search");
-        searchField.append(relicElement("span", "", "Search titles"));
+        const searchField = relicElement("div", "relic-search");
+        const searchLabel = relicElement("label", "", "Search titles");
+        searchLabel.htmlFor = "relic-search-input";
+        searchField.append(searchLabel);
         const search = document.createElement("input");
+        search.id = "relic-search-input";
         search.type = "search";
         search.className = "relic-search__input";
         search.autocomplete = "off";
