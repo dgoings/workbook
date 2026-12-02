@@ -422,6 +422,21 @@ func putRelicSchema(
 	relicType string,
 	source []byte,
 ) (schemaPutResult, error) {
+	return putRelicSchemaOnto(ctx, repository, config, listing, relicType, source, nil)
+}
+
+// putRelicSchemaOnto is putRelicSchema for a caller that names the settings
+// tip its listing was read at: a tip that moved since refuses the write. A nil
+// tip writes onto whatever the clone holds, which is what the command does.
+func putRelicSchemaOnto(
+	ctx context.Context,
+	repository *gitstore.Repository,
+	config core.ProjectConfig,
+	listing core.RelicSchemaListing,
+	relicType string,
+	source []byte,
+	head *string,
+) (schemaPutResult, error) {
 	newest := func(other string) (core.RelicSchemaVersion, *core.RelicSchema, bool, error) {
 		version, found := listing.Newest(other)
 		if !found {
@@ -437,8 +452,14 @@ func putRelicSchema(
 	if err != nil {
 		return schemaPutResult{}, err
 	}
-	version, changed, err := repository.WriteRelicSchema(ctx, config, core.CryptoULIDSource{Now: recordedNow},
-		document, "workbook: put schema for "+relicType)
+	ids, reason := core.CryptoULIDSource{Now: recordedNow}, "workbook: put schema for "+relicType
+	var version core.RelicSchemaVersion
+	var changed bool
+	if head == nil {
+		version, changed, err = repository.WriteRelicSchema(ctx, config, ids, document, reason)
+	} else {
+		version, changed, err = repository.WriteRelicSchemaOnto(ctx, config, ids, document, reason, *head)
+	}
 	if err != nil {
 		if core.CategoryOf(err) == core.CategoryStaleWrite {
 			return schemaPutResult{}, core.Wrap(core.CategoryStaleWrite,

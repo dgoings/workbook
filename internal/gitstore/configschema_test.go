@@ -356,3 +356,41 @@ func TestReadRelicSchemaRefusesABuiltIn(t *testing.T) {
 		}
 	})
 }
+
+func TestWriteRelicSchemaOntoRefusesAMovedLedger(t *testing.T) {
+	forBothSyncFormats(t, func(t *testing.T, repo, _ *Repository, config core.ProjectConfig) {
+		ctx := context.Background()
+		putSchema(t, repo, config, "spec", `{"properties":{"required":["status"]}}`)
+		seen, err := repo.LoadVocabularyState(ctx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Somebody else saves while this author is still looking at version 1.
+		putSchema(t, repo, config, "spec", `{"properties":{"required":["owner"]}}`)
+
+		document, _, err := core.CompileRelicSchema("spec", []byte(`{"properties":{"required":["reviewer"]}}`), schemaLookup(t, repo, config))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = repo.WriteRelicSchemaOnto(ctx, config, core.CryptoULIDSource{}, document, "", seen.Head)
+		if core.CategoryOf(err) != core.CategoryStaleWrite {
+			t.Fatalf("a write onto a moved ledger = %v, want a stale write", err)
+		}
+		listing, err := repo.RelicSchemaListing(ctx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if newest, _ := listing.Newest("spec"); newest.Version != 2 {
+			t.Fatalf("newest spec = %+v, want the refused write to store nothing", newest)
+		}
+
+		current, err := repo.LoadVocabularyState(ctx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		landed, changed, err := repo.WriteRelicSchemaOnto(ctx, config, core.CryptoULIDSource{}, document, "", current.Head)
+		if err != nil || !changed || landed.Version != 3 {
+			t.Fatalf("a write onto the current ledger = %+v, %t, %v", landed, changed, err)
+		}
+	})
+}

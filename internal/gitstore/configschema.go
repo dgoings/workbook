@@ -303,6 +303,32 @@ func (r *Repository) WriteRelicSchema(
 	document core.RelicSchemaDocument,
 	reason string,
 ) (core.RelicSchemaVersion, bool, error) {
+	return r.writeRelicSchema(ctx, config, ids, document, reason, nil)
+}
+
+// WriteRelicSchemaOnto saves the same document, and only onto the settings
+// tip the caller names ("" for a project with no ledger). It is for the board,
+// whose author composed the text against a version read some time before the
+// write: a ledger that moved since is a stale write, and nothing is recorded.
+func (r *Repository) WriteRelicSchemaOnto(
+	ctx context.Context,
+	config core.ProjectConfig,
+	ids core.IDSource,
+	document core.RelicSchemaDocument,
+	reason string,
+	expectedHead string,
+) (core.RelicSchemaVersion, bool, error) {
+	return r.writeRelicSchema(ctx, config, ids, document, reason, &expectedHead)
+}
+
+func (r *Repository) writeRelicSchema(
+	ctx context.Context,
+	config core.ProjectConfig,
+	ids core.IDSource,
+	document core.RelicSchemaDocument,
+	reason string,
+	expected *string,
+) (core.RelicSchemaVersion, bool, error) {
 	if ids == nil {
 		return core.RelicSchemaVersion{}, false, core.Errorf(core.CategoryOperational, "configuration ID source is required")
 	}
@@ -330,7 +356,7 @@ func (r *Repository) WriteRelicSchema(
 	if err != nil {
 		return core.RelicSchemaVersion{}, false, core.Wrap(core.CategoryOperational, "cannot generate configuration operation ID", err)
 	}
-	result, err := r.WriteConfigOperation(ctx, config, ids, []core.ConfigOperation{{
+	result, err := r.writeConfigOperation(ctx, config, ids, []core.ConfigOperation{{
 		ID:   id,
 		Type: core.ConfigRelicSchemaPut,
 		RelicSchema: &core.RelicSchemaChange{
@@ -338,7 +364,7 @@ func (r *Repository) WriteRelicSchema(
 			Bytes: int64(len(encoded)),
 			Blob:  blob,
 		},
-	}}, reason)
+	}}, reason, expected)
 	if err != nil {
 		return core.RelicSchemaVersion{}, false, err
 	}

@@ -108,16 +108,28 @@ func (board *boardSchemas) save(ctx context.Context, save webui.RelicSchemaSave)
 	// answer, as it does in schema put's: a version saved here and renumbered
 	// behind a teammate's is something the person saving needs to hear.
 	warnings := fetchConfigBeforeWarnings(ctx, board.repository, board.config, board.publisher)
-	state, err := board.repository.LoadVocabularyState(ctx, board.config)
-	if err != nil {
-		return webui.RelicSchemaSaved{}, err
-	}
-	if newest, _ := state.Schemas.WithBuiltIns().Newest(save.Type); newest.ID != save.ExpectedID {
-		return webui.RelicSchemaSaved{}, staleSchemaSave(save.Type, save.ExpectedID, newest)
-	}
-	result, err := putRelicSchema(ctx, board.repository, board.config, state.Schemas, save.Type, save.Source)
-	if err != nil {
-		return webui.RelicSchemaSaved{}, err
+	// The write names the settings tip the newest version was checked at, so
+	// a save that lands in between loses the swap instead of being laid over.
+	// A tip moved by something else (another type's schema, a status) is no
+	// reason to refuse: the check is made again on the new tip and the write
+	// retried, a few times at most.
+	var result schemaPutResult
+	for attempt := 0; ; attempt++ {
+		state, err := board.repository.LoadVocabularyState(ctx, board.config)
+		if err != nil {
+			return webui.RelicSchemaSaved{}, err
+		}
+		if newest, _ := state.Schemas.WithBuiltIns().Newest(save.Type); newest.ID != save.ExpectedID {
+			return webui.RelicSchemaSaved{}, staleSchemaSave(save.Type, save.ExpectedID, newest)
+		}
+		head := state.Head
+		result, err = putRelicSchemaOnto(ctx, board.repository, board.config, state.Schemas, save.Type, save.Source, &head)
+		if err == nil {
+			break
+		}
+		if core.CategoryOf(err) != core.CategoryStaleWrite || attempt >= schemaSaveRetries {
+			return webui.RelicSchemaSaved{}, err
+		}
 	}
 	warnings = append(warnings, board.publisher.publishConfig(ctx)...)
 	after, err := board.repository.LoadVocabularyState(ctx, board.config)
@@ -139,6 +151,10 @@ func (board *boardSchemas) save(ctx context.Context, save webui.RelicSchemaSave)
 	}
 	return webui.RelicSchemaSaved{Schema: view, Changed: result.Changed, Behind: behind, Warnings: warnings}, nil
 }
+
+// schemaSaveRetries is how many times a board save is tried again after the
+// settings tip moved under it without replacing the version it started from.
+const schemaSaveRetries = 3
 
 // staleSchemaSave refuses a save composed from a version that is no longer
 // its type's newest.
