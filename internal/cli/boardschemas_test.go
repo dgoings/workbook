@@ -81,7 +81,7 @@ func TestBoardSchemaSaveStoresWhatSchemaPutStores(t *testing.T) {
 	}
 
 	// The same bytes again, from either side, are the version already saved.
-	again := mustPutSchema(t, board, "spec", specSchemaOne)
+	again := mustPutSchema(t, board, "spec", specSchemaOne, "--no-sync")
 	if again.Changed || again.ID != saved.Schema.ID {
 		t.Fatalf("a put of the board's bytes = %+v, want no change at %s", again, saved.Schema.ID)
 	}
@@ -103,7 +103,7 @@ func TestBoardSchemaSaveRefusesWithSchemaPutsReasonAndStoresNothing(t *testing.T
 	board, _ := schemaSharedClones(t)
 	addr := startServeBoard(t, board)
 	refused := `{"title": "Spec", "colour": "blue"}`
-	want := schemaErrorMessage(t, board, 5, core.CategoryValidation, "put", "spec", writeSchemaFile(t, refused))
+	want := schemaErrorMessage(t, board, 5, core.CategoryValidation, "put", "spec", writeSchemaFile(t, refused), "--no-sync")
 
 	body, status := boardSaveSchema(t, addr, "spec", "workbook:spec:1", refused)
 	if status != http.StatusBadRequest {
@@ -130,7 +130,7 @@ func TestBoardSchemaSaveRefusesWithSchemaPutsReasonAndStoresNothing(t *testing.T
 	}
 
 	// A save composed from a version somebody has since replaced lands nowhere.
-	mustPutSchema(t, board, "spec", specSchemaOne)
+	mustPutSchema(t, board, "spec", specSchemaOne, "--no-sync")
 	body, status = boardSaveSchema(t, addr, "spec", "workbook:spec:1", specSchemaTwo)
 	if status != http.StatusConflict {
 		t.Fatalf("a stale save = %d; body = %s", status, body)

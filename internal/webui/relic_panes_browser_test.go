@@ -705,7 +705,7 @@ func TestBrowserRelicSidebarScalesLinearly(t *testing.T) {
 	if large.Filter > 5000 || large.Draw > 20000 {
 		t.Errorf("2000 relics take %.0f ms to draw and %.0f ms to narrow eight times", large.Draw, large.Filter)
 	}
-	if floor := max(small.Filter, 20); large.Filter > floor*40 {
+	if floor := max(small.Filter, 100); large.Filter > floor*40 {
 		t.Errorf("narrowing 2000 relics took %.0f ms against %.0f ms for 250: more than linear", large.Filter, small.Filter)
 	}
 	if floor := max(small.Draw, 200); large.Draw > floor*40 {

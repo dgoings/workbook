@@ -245,7 +245,7 @@ func TestBrowserRelicListFiltersAndLinks(t *testing.T) {
 		var found []string
 		for _, row := range rows {
 			found = append(found, row.ID)
-			if !strings.HasPrefix(row.Href, "/relics/"+row.ID) {
+			if path, _, _ := strings.Cut(row.Href, "?"); path != "/relics/"+row.ID {
 				t.Errorf("row %s links to %q", row.ID, row.Href)
 			}
 		}
