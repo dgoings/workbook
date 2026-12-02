@@ -18,6 +18,11 @@
       // reader of the page (a test, an assistive tool) waits on a state rather
       // than on time.
       const relicView = document.querySelector("[data-relic-view]");
+      // The two panes around it: the shell holds the sidebar and the view, which
+      // is the main panel, and the back link a one-pane layout offers.
+      const relicShell = document.querySelector("[data-relic-shell]");
+      const relicSidebar = document.querySelector("[data-relic-sidebar]");
+      const relicBackLink = document.querySelector("[data-relic-list-link]");
       // The view's states, written once as a list. One of them is spelled like
       // a status this board ships with, and the script names no status as a
       // literal of its own (see TestClientScriptNamesNoStatusOfItsOwn), so the
@@ -48,31 +53,59 @@
       function relicPath(relicID) { return "/relics/" + encodeURIComponent(relicID); }
       function relicPartPath(relicID, partID) { return relicPath(relicID) + "/parts/" + encodeURIComponent(partID); }
       function relicBodyPath(relicID, partID) { return relicPartPath(relicID, partID) + "/body"; }
-      // The list's address for a filter state, written in one fixed order so one
-      // state has one address.
-      function relicsAddress(filters) {
+      // The filters every relic address carries: the list's type, whether it
+      // shows retired and deleted relics, and the text searched for in titles.
+      // They are query parameters of every address under /relics, whatever the
+      // page, so Back, Forward, a reload and a copied link bring the same view.
+      const relicFilterNames = ["type", "retired", "deleted", "q"];
+      function relicFiltersFromURL(url) {
+        const params = url.searchParams;
+        return { type: params.get("type") || "", retired: params.get("retired") === "1", deleted: params.get("deleted") === "1", q: params.get("q") || "" };
+      }
+      // The filters as a query, written in one fixed order so one state has one
+      // address.
+      function relicFilterQuery(filters) {
         const params = new URLSearchParams();
         if (filters.type) params.set("type", filters.type);
         if (filters.retired) params.set("retired", "1");
         if (filters.deleted) params.set("deleted", "1");
-        const query = params.toString();
-        return "/relics" + (query ? "?" + query : "");
+        if (filters.q) params.set("q", filters.q);
+        return params.toString();
       }
+      // An address with the filters written after whatever it already asks for.
+      function relicWithFilters(address, filters) {
+        const query = relicFilterQuery(filters);
+        return query ? address + (address.includes("?") ? "&" : "?") + query : address;
+      }
+      function relicsAddress(filters) { return relicWithFilters("/relics", filters); }
+      // The address as the main panel sees it: what names the relic, the part
+      // and the history or diff asked for, without the filters, which belong to
+      // the sidebar. A change of filters is a change of address and no change of
+      // what the panel shows.
+      function relicPanelAddress(href = window.location.href) {
+        const url = new URL(href, window.location.href);
+        relicFilterNames.forEach((name) => url.searchParams.delete(name));
+        return url.pathname + url.search;
+      }
+      // The filters now in force. The address holds them across a reload; this
+      // holds them between one search keystroke and the next.
+      let relicFilters = relicFiltersFromURL(new URL(window.location.href));
+      // Goes to a relic address, with the filters in force.
+      function relicNavigate(address) { navigate(relicWithFilters(address, relicFilters)); }
       // The route an address under /relics names.
       function relicRoute(url) {
         const params = url.searchParams;
-        if (url.pathname === "/relics") {
-          return { view: "relics", type: params.get("type") || "", retired: params.get("retired") === "1", deleted: params.get("deleted") === "1" };
-        }
+        const filters = relicFiltersFromURL(url);
+        if (url.pathname === "/relics") return { view: "relics", filters };
         const segments = url.pathname.split("/").slice(2);
         let names;
         try { names = segments.map((segment) => decodeURIComponent(segment)); } catch (_) { return { view: "unknown" }; }
         if (names.some((name) => name === "")) return { view: "unknown" };
         const removed = params.get("removed") === "1";
-        if (names.length === 1) return { view: "relic", id: names[0], part: "", removed };
-        if (names.length === 3 && names[1] === "parts") return { view: "relic", id: names[0], part: names[2], removed };
-        if (names.length === 2 && names[1] === "history") return { view: "relic-history", id: names[0] };
-        if (names.length === 2 && names[1] === "diff") return { view: "relic-diff", id: names[0] };
+        if (names.length === 1) return { view: "relic", id: names[0], part: "", removed, filters };
+        if (names.length === 3 && names[1] === "parts") return { view: "relic", id: names[0], part: names[2], removed, filters };
+        if (names.length === 2 && names[1] === "history") return { view: "relic-history", id: names[0], filters };
+        if (names.length === 2 && names[1] === "diff") return { view: "relic-diff", id: names[0], filters };
         return { view: "unknown" };
       }
 
@@ -256,119 +289,347 @@
         relicSettle(relicError, relicViewHeader("Relics unavailable"), relicNotice(read.message));
       }
 
-      // ─── The list ───
-      function relicListFilters(current, types) {
+
+      // ─── The sidebar ───
+      //
+      // The list of relics, beside whichever one is open. It is read once for
+      // each choice of showing retired and deleted relics, drawn once, and kept
+      // while the main panel changes: opening a relic marks its row and leaves
+      // the rest alone, and the type and the search text narrow what is
+      // shown out of what has been read, with no request of their own.
+      let relicSide = null;
+      let relicSideParts = null;
+      // Counts the reads, so one that lands after a newer one began draws nothing.
+      let relicSideReads = 0;
+      // The relic the main panel is on, as the address names it (an ID or a
+      // prefix of one, until the page's read says which), and the link that
+      // marks it in the sidebar.
+      let relicOpenID = "";
+      let relicMarked = null;
+      // Where the sidebar was scrolled when it was last in sight, which a
+      // one-pane layout loses with the pane and a visit to another page loses
+      // with the shell.
+      let relicSideScrolled = 0;
+      let relicSideCentered = false;
+      // The draw the main panel is waiting on the list for, at /relics.
+      let relicListWaiting = null;
+
+      function relicSideBuild() {
+        if (relicSideParts) return relicSideParts;
         const form = relicElement("form", "relic-filters");
         form.setAttribute("role", "search");
-        form.setAttribute("aria-label", "Filter relics");
-        const typeLabel = relicElement("label", "relic-filters__field");
-        typeLabel.append(relicElement("span", "", "Type"));
+        form.setAttribute("aria-label", "Find relics");
+        form.addEventListener("submit", (event) => event.preventDefault());
+
+        const searchField = relicElement("label", "relic-search");
+        searchField.append(relicElement("span", "", "Search titles"));
+        const search = document.createElement("input");
+        search.type = "search";
+        search.className = "relic-search__input";
+        search.autocomplete = "off";
+        search.spellcheck = false;
+        search.dataset.relicSearch = "";
+        const clear = relicElement("button", "relic-search__clear", "Clear");
+        clear.type = "button";
+        clear.hidden = true;
+        clear.dataset.relicSearchClear = "";
+        clear.setAttribute("aria-label", "Clear the search");
+        const searchRow = relicElement("div", "relic-search__row");
+        searchRow.append(search, clear);
+        searchField.append(searchRow);
+
+        const typeField = relicElement("label", "relic-filters__field");
+        typeField.append(relicElement("span", "", "Type"));
         const select = document.createElement("select");
         select.dataset.relicFilter = "type";
-        const every = relicElement("option", "", "All types"); every.value = "";
-        select.append(every);
-        const offered = types.includes(current.type) || !current.type ? types : types.concat([current.type]);
-        offered.forEach((type) => { const option = relicElement("option", "", type); option.value = type; select.append(option); });
-        select.value = current.type;
-        typeLabel.append(select);
-        const toggle = (name, label, checked) => {
+        typeField.append(select);
+        const toggle = (name, label) => {
           const wrapper = relicElement("label", "relic-filters__toggle");
           const box = document.createElement("input");
           box.type = "checkbox";
-          box.checked = checked;
           box.dataset.relicFilter = name;
           wrapper.append(box, relicElement("span", "", label));
-          return wrapper;
+          return { wrapper, box };
         };
-        form.append(typeLabel, toggle("retired", "Show retired", current.retired), toggle("deleted", "Show deleted", current.deleted));
-        const chosen = () => ({
-          type: select.value,
-          retired: form.querySelector("[data-relic-filter=\"retired\"]").checked,
-          deleted: form.querySelector("[data-relic-filter=\"deleted\"]").checked,
-        });
-        // A change navigates, so every filter state is an address and Back
-        // walks them.
-        form.addEventListener("change", () => navigate(relicsAddress(chosen())));
-        form.addEventListener("submit", (event) => { event.preventDefault(); navigate(relicsAddress(chosen())); });
-        return form;
+        const retired = toggle("retired", "Show retired");
+        const deleted = toggle("deleted", "Show deleted");
+        form.append(searchField, typeField, retired.wrapper, deleted.wrapper);
+
+        const count = relicElement("p", "relic-sidebar__count");
+        count.dataset.relicCount = "";
+        count.setAttribute("role", "status");
+        count.setAttribute("aria-live", "polite");
+        const notice = relicElement("p", "relic-notice");
+        notice.dataset.relicSidebarNotice = "";
+        notice.setAttribute("role", "alert");
+        notice.hidden = true;
+        const head = relicElement("div", "relic-sidebar__head");
+        head.append(relicElement("h2", "relic-sidebar__title", "Relics"), form, count, notice);
+
+        const empty = relicElement("p", "relic-view__empty", "No relics match.");
+        empty.dataset.relicEmpty = "";
+        empty.hidden = true;
+        const list = relicElement("ul", "relic-list");
+        list.setAttribute("aria-label", "Relic list");
+        const scroll = relicElement("div", "relic-sidebar__scroll");
+        scroll.dataset.relicSidebarScroll = "";
+        scroll.append(empty, list);
+        scroll.addEventListener("scroll", () => { if (scroll.clientHeight) relicSideScrolled = scroll.scrollTop; }, { passive: true });
+
+        const note = relicElement("p", "relic-view__note", "Relics this checkout holds; run ");
+        note.dataset.relicNote = "";
+        note.append(relicElement("code", "", "workbook sync"), document.createTextNode(" to fetch teammates' changes."));
+        relicSidebar.replaceChildren(head, scroll, note);
+
+        relicSideParts = { search, clear, select, retired: retired.box, deleted: deleted.box, count, notice, empty, list, scroll };
+        // Typing narrows the list as it goes and rewrites the address in
+        // place: a keystroke is not a place to go Back to.
+        search.addEventListener("input", () => relicSearched(search.value));
+        clear.addEventListener("click", () => { search.value = ""; relicSearched(""); search.focus(); });
+        // A choice of type or of what to show is a place to go Back to.
+        const chosen = () => ({ type: select.value, retired: retired.box.checked, deleted: deleted.box.checked, q: relicFilters.q });
+        form.addEventListener("change", (event) => { if (event.target !== search) navigate(relicWithFilters(relicPanelAddress(), chosen())); });
+        return relicSideParts;
       }
-      function relicListRow(summary) {
+      function relicSearched(value) {
+        relicFilters = { ...relicFilters, q: value };
+        history.replaceState({}, "", relicWithFilters(relicPanelAddress(), relicFilters));
+        relicSideParts.clear.hidden = !value;
+        if (relicBackLink) relicBackLink.href = relicsAddress(relicFilters);
+        applyRelicSidebar();
+      }
+
+      function relicUpdated(summary) {
+        const time = Date.parse(summary.updatedAt || summary.createdAt || "");
+        return Number.isNaN(time) ? 0 : time;
+      }
+      // One relic's row: its title linking to it, its badges, its type and the
+      // date it was last changed.
+      function relicSideEntry(summary) {
         const row = relicElement("li", "relic-row");
         row.dataset.relicRow = summary.id || "";
         const title = summary.title || summary.id || "Untitled relic";
-        const heading = relicElement(relicAddressableID(summary.id) ? "a" : "span", "relic-row__title", title);
-        if (relicAddressableID(summary.id)) heading.href = relicPath(summary.id);
-        const meta = relicElement("p", "relic-row__meta");
-        meta.append(relicElement("span", "relic-row__type", summary.type || ""), relicElement("code", "relic-row__id", summary.id || ""));
-        const parts = Number(summary.parts) || 0;
-        meta.append(relicElement("span", "", parts === 1 ? "1 part" : parts + " parts"));
-        if (summary.updatedAt) {
-          const updated = relicElement("span", "", "updated ");
-          updated.append(relicTime(summary.updatedAt));
-          meta.append(updated);
-        }
-        row.append(heading);
+        const addressable = relicAddressableID(summary.id);
+        const heading = relicElement(addressable ? "a" : "span", "relic-row__title", title);
+        if (addressable) heading.href = relicPath(summary.id);
+        const line = relicElement("div", "relic-row__line");
+        line.append(heading);
         if (summary.retired || summary.deleted) {
           const badges = relicElement("span", "relic-badges");
           if (summary.retired) badges.append(relicBadge("Retired"));
           if (summary.deleted) badges.append(relicBadge("Deleted"));
-          row.append(badges);
+          line.append(badges);
         }
-        row.append(meta);
-        return row;
+        const meta = relicElement("p", "relic-row__meta");
+        meta.append(relicElement("span", "relic-row__type", summary.type || ""), relicTime(summary.updatedAt || summary.createdAt));
+        row.append(line, meta);
+        return { id: summary.id || "", type: summary.type || "", folded: withoutDirectionControls(title).toLowerCase(),
+          row, link: addressable ? heading : null, href: "" };
       }
-      function relicListAPIPath(current) {
+      // Newest change first, the ID ordering relics changed at the same moment.
+      function relicSideEntries(summaries) {
+        return summaries.map((summary) => ({ summary, time: relicUpdated(summary) }))
+          .sort((a, b) => b.time - a.time || (a.summary.id < b.summary.id ? -1 : a.summary.id > b.summary.id ? 1 : 0))
+          .map((item) => relicSideEntry(item.summary));
+      }
+      function relicSideAPIPath(side) {
         const params = new URLSearchParams();
-        if (current.type) params.set("type", current.type);
-        if (current.retired) params.set("retired", "include");
-        if (current.deleted) params.set("deleted", "include");
+        if (side.retired) params.set("retired", "include");
+        if (side.deleted) params.set("deleted", "include");
         const query = params.toString();
         return "/api/relics" + (query ? "?" + query : "");
       }
-      function drawRelicList(current, document_) {
-        const relics = Array.isArray(document_.relics) ? document_.relics : [];
-        const types = Array.isArray(document_.types) ? document_.types.filter((type) => typeof type === "string") : [];
-        const note = relicElement("p", "relic-view__note", "Relics this checkout holds; run ");
-        note.dataset.relicNote = "";
-        note.append(relicElement("code", "", "workbook sync"), document.createTextNode(" to fetch teammates' changes."));
-        const nodes = [relicViewHeader("Relics", note), relicListFilters(current, types)];
-        if (relics.length === 0) {
-          nodes.push(relicElement("p", "relic-view__empty", "No relics match."));
-        } else {
-          const list = relicElement("ul", "relic-list");
-          list.setAttribute("aria-label", "Relics");
-          relics.forEach((summary) => list.append(relicListRow(summary)));
-          nodes.push(list);
-        }
-        relicSettle(relicReady, ...nodes);
+      // The entry for the open relic: the one with that ID, or the only one
+      // whose ID starts with it.
+      function relicSideOpenEntry() {
+        if (!relicOpenID || !relicSide) return null;
+        const wanted = relicOpenID.toUpperCase();
+        const exact = relicSide.entries.find((entry) => entry.id.toUpperCase() === wanted);
+        if (exact) return exact;
+        const near = relicSide.entries.filter((entry) => entry.id.toUpperCase().startsWith(wanted));
+        return near.length === 1 ? near[0] : null;
       }
-      async function readRelicList(current, draw, quiet) {
-        const read = await readRelicJSON(relicListAPIPath(current), "The relics could not be read from this checkout.");
-        if (draw !== relicDraws) return;
-        if (read.failure) {
-          if (!quiet) relicFailure(read, read.message);
+      function relicMarkSidebar() {
+        if (relicMarked) relicMarked.removeAttribute("aria-current");
+        relicMarked = null;
+        const entry = relicSideOpenEntry();
+        if (!entry || !entry.link || !entry.row.isConnected) return;
+        entry.link.setAttribute("aria-current", "true");
+        relicMarked = entry.link;
+      }
+      // Brings the marked row into the sidebar's view: centered on a first
+      // load, and otherwise only as far as it takes to be seen, so a click on
+      // a row already in view moves nothing.
+      function relicRevealOpen(center) {
+        const scroll = relicSideParts && relicSideParts.scroll;
+        if (!relicMarked || !scroll || !scroll.clientHeight) return;
+        const box = scroll.getBoundingClientRect();
+        const row = relicMarked.closest("li").getBoundingClientRect();
+        if (center) scroll.scrollTop += row.top - box.top - (box.height - row.height) / 2;
+        else if (row.top < box.top) scroll.scrollTop -= box.top - row.top;
+        else if (row.bottom > box.bottom) scroll.scrollTop += row.bottom - box.bottom;
+      }
+      // Sets the controls to the filters in force, with the type menu offering
+      // every type the list holds, and the one in force even when it holds none.
+      function relicSyncControls() {
+        const parts = relicSideParts;
+        const types = relicSide.types.includes(relicFilters.type) || !relicFilters.type ? relicSide.types : relicSide.types.concat([relicFilters.type]);
+        const offered = [""].concat(types);
+        if (offered.join("\n") !== [...parts.select.options].map((option) => option.value).join("\n")) {
+          parts.select.replaceChildren(...offered.map((type) => {
+            const option = relicElement("option", "", type || "All types");
+            option.value = type;
+            return option;
+          }));
+        }
+        parts.select.value = relicFilters.type;
+        parts.retired.checked = relicFilters.retired;
+        parts.deleted.checked = relicFilters.deleted;
+        if (parts.search.value !== relicFilters.q) parts.search.value = relicFilters.q;
+        parts.clear.hidden = !relicFilters.q;
+      }
+      // Draws what the filters keep of what was read. The rows are made once
+      // and moved in and out of the list, so narrowing is a pass over the list
+      // and a change of its children, never a read or a redraw of every row.
+      function applyRelicSidebar() {
+        const parts = relicSideBuild();
+        const side = relicSide;
+        relicSyncControls();
+        relicSidebar.dataset.relicSidebarState = side.state;
+        parts.notice.hidden = side.state !== relicError;
+        if (side.state === relicError) text(parts.notice, side.message);
+        const query = relicFilters.q.toLowerCase();
+        const shown = side.entries.filter((entry) => (!relicFilters.type || entry.type === relicFilters.type) &&
+          (!query || entry.folded.includes(query)));
+        // A list that is the one already drawn is left alone, so a click on a
+        // row, which only moves the mark, cannot move what is scrolled.
+        const drawn = side.shown;
+        if (!drawn || drawn.length !== shown.length || shown.some((entry, index) => entry !== drawn[index])) {
+          parts.list.replaceChildren(...shown.map((entry) => entry.row));
+          side.shown = shown;
+        }
+        shown.forEach((entry) => {
+          if (!entry.link) return;
+          const href = relicWithFilters(relicPath(entry.id), relicFilters);
+          if (href !== entry.href) { entry.href = href; entry.link.setAttribute("href", href); }
+        });
+        const total = side.entries.length;
+        let counted = "";
+        if (side.state === relicReady) {
+          const noun = shown.length === 1 && total === 1 ? " relic" : " relics";
+          counted = shown.length === total ? shown.length + noun : shown.length + " of " + total + " relics";
+        }
+        text(parts.count, counted);
+        parts.empty.hidden = side.state !== relicReady || shown.length > 0;
+        relicMarkSidebar();
+      }
+      async function readRelicSidebar(side, quiet) {
+        const read = ++relicSideReads;
+        const answer = await readRelicJSON(relicSideAPIPath(side), "The relics could not be read from this checkout.");
+        if (read !== relicSideReads || relicSide !== side) return;
+        if (answer.failure) {
+          // A read made quietly keeps what is on screen.
+          if (quiet) return;
+          side.state = relicError;
+          side.message = answer.message;
+          applyRelicSidebar();
+          settleRelicsMain();
           return;
         }
-        const signature = JSON.stringify(read.document);
-        if (quiet && relicShown && relicShown.signature === signature) return;
-        relicShown = { address: relicDrawnAddress, signature, current };
-        drawRelicList(current, read.document);
+        const document_ = answer.document;
+        const signature = JSON.stringify(document_);
+        if (quiet && side.state === relicReady && side.signature === signature) return;
+        const scroll = relicSideParts.scroll;
+        const place = scroll.scrollTop;
+        side.signature = signature;
+        side.shown = null;
+        side.entries = relicSideEntries(Array.isArray(document_.relics) ? document_.relics : []);
+        side.types = Array.isArray(document_.types) ? document_.types.filter((type) => typeof type === "string") : [];
+        side.state = relicReady;
+        side.message = "";
+        applyRelicSidebar();
+        if (quiet || relicSideCentered) {
+          scroll.scrollTop = place;
+          relicRevealOpen(false);
+        } else {
+          relicSideCentered = true;
+          relicRevealOpen(true);
+        }
+        settleRelicsMain();
+      }
+      // Draws the sidebar for the filters of the route being drawn. fresh is
+      // whether the main panel is being drawn too, which is when a list that
+      // failed is asked for again.
+      function syncRelicSidebar(current, fresh) {
+        relicSideBuild();
+        relicFilters = { ...current.filters };
+        relicOpenID = current.view === "relics" ? "" : current.id;
+        if (relicBackLink) relicBackLink.href = relicsAddress(relicFilters);
+        if (!relicSide || relicSide.retired !== relicFilters.retired || relicSide.deleted !== relicFilters.deleted ||
+            (fresh && relicSide.state === relicError)) {
+          relicSide = { retired: relicFilters.retired, deleted: relicFilters.deleted, state: relicLoading, entries: [], shown: null, types: [], signature: "", message: "" };
+          applyRelicSidebar();
+          readRelicSidebar(relicSide, false);
+          return;
+        }
+        applyRelicSidebar();
+        relicRevealOpen(false);
+      }
+      // The main panel at /relics, once the list it sits beside is known.
+      function settleRelicsMain() {
+        if (relicListWaiting === null || relicListWaiting !== relicDraws || relicSide.state === relicLoading) return;
+        relicListWaiting = null;
+        if (relicSide.state === relicError) {
+          relicFailure({ failure: "error", message: relicSide.message }, relicSide.message);
+          return;
+        }
+        document.title = "Relics" + boardTitleSuffix;
+        const choose = relicElement("p", "relic-view__note", "Choose a relic from the list.");
+        choose.dataset.relicChoose = "";
+        relicSettle(relicReady, relicViewHeader("Relics", choose));
+      }
+      // Names the relic the main panel has read, in full, so its row is marked
+      // whether the address gave its whole ID or a prefix.
+      function relicOpened(relicID) {
+        relicOpenID = relicID;
+        if (relicSide) { relicMarkSidebar(); relicRevealOpen(false); }
       }
 
       // ─── The route ───
+      // Puts the shell into main, with the pane that shows. The sidebar's
+      // scroll is put back after it has been out of the page or out of sight,
+      // which a scrolled box does not survive.
+      function mountRelicShell(current) {
+        const scroll = relicSideBuild().scroll;
+        const open = current.view === "relics" ? "false" : "true";
+        const remount = main.firstElementChild !== relicShell;
+        const flipped = relicShell.dataset.relicOpen !== open;
+        // Read now, not from the scroll event, which has not run if the reader
+        // scrolled in this very frame.
+        if (scroll.clientHeight) relicSideScrolled = scroll.scrollTop;
+        relicShell.hidden = false;
+        relicView.hidden = false;
+        relicShell.dataset.relicOpen = open;
+        if (remount) main.replaceChildren(relicShell);
+        if ((remount || flipped) && scroll.clientHeight) scroll.scrollTop = relicSideScrolled;
+      }
       // Draws a relic route, or keeps what is drawn when the route is the one
       // already on screen: renderRoute runs again for the same address when the
       // board's first task read lands, and a reader halfway down a relic must
-      // not be sent back to its top.
+      // not be sent back to its top. A change of filters alone is such a route:
+      // it moves the sidebar and leaves the panel.
       function renderRelicRoute(current) {
         if (relicsHeaderLink) relicsHeaderLink.setAttribute("aria-current", "page");
-        const address = window.location.pathname + window.location.search;
-        if (main.firstElementChild === relicView && address === relicDrawnAddress) return;
+        const address = relicPanelAddress();
+        const unchanged = main.firstElementChild === relicShell && address === relicDrawnAddress;
+        mountRelicShell(current);
+        syncRelicSidebar(current, !unchanged);
+        if (unchanged) return;
         // Another part of the relic already drawn: the page is marked and
         // scrolled rather than read again.
-        if (current.view === "relic" && main.firstElementChild === relicView && relicShown &&
-            relicShown.current.view === "relic" && relicShown.relicID === current.id &&
-            relicShown.current.removed === current.removed && relicView.dataset.relicState === relicReady) {
+        if (current.view === "relic" && relicShown && relicShown.current.view === "relic" &&
+            relicShown.relicID === current.id && relicShown.current.removed === current.removed &&
+            relicView.dataset.relicState === relicReady) {
           const drawn = [...relicView.querySelectorAll("[data-relic-part]")].map((section) => ({ id: section.dataset.relicPart }));
           const addressed = relicAddressedPart(drawn, current.part);
           if (!current.part || addressed) {
@@ -383,13 +644,12 @@
         relicDraws += 1;
         relicDrawnAddress = address;
         relicShown = null;
-        relicView.hidden = false;
-        if (main.firstElementChild !== relicView) main.replaceChildren(relicView);
         document.title = (current.view === "relics" ? "Relics" : "Loading relic") + boardTitleSuffix;
         relicSettle(relicLoading, relicViewHeader(current.view === "relics" ? "Relics" : "Loading relic"),
           relicElement("p", "relic-view__note", "Reading relics from this checkout."));
         if (current.view === "relics") {
-          readRelicList(current, relicDraws, false);
+          relicListWaiting = relicDraws;
+          settleRelicsMain();
         } else {
           readRelicPage(current, relicDraws, false);
         }
@@ -398,10 +658,13 @@
       // for a page nobody is on, and the header link stops saying it is current.
       function leaveRelicRoute() {
         if (!relicView) return;
+        if (relicSideParts && relicSideParts.scroll.clientHeight) relicSideScrolled = relicSideParts.scroll.scrollTop;
         stopRelicBodies();
         relicDraws += 1;
         relicDrawnAddress = null;
         relicShown = null;
+        relicListWaiting = null;
+        relicShell.hidden = true;
         relicView.hidden = true;
         if (relicsHeaderLink) relicsHeaderLink.removeAttribute("aria-current");
       }
@@ -409,14 +672,26 @@
         if (relicBodies) relicBodies.stop();
         relicBodies = null;
       }
-      // A tab that comes back into sight reads its relic route again and
-      // redraws only what changed, since a teammate's changes may have been
-      // fetched meanwhile.
+      // A link inside the panes goes to its relic with the filters in force,
+      // so a relic opened from another relic or from a part's history leaves
+      // the sidebar as it was. Links to anything else are the page's own.
       if (relicView) {
+        relicShell.addEventListener("click", (event) => {
+          if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          const anchor = event.target && event.target.closest && event.target.closest("a[href]");
+          if (!anchor || (anchor.target && anchor.target !== "_self") || anchor.hasAttribute("download")) return;
+          const url = new URL(anchor.href, window.location.href);
+          if (url.origin !== window.location.origin || !(url.pathname === "/relics" || url.pathname.startsWith("/relics/"))) return;
+          if (relicFilterNames.some((name) => url.searchParams.has(name))) return;
+          event.preventDefault();
+          navigate(relicWithFilters(url.pathname + url.search + url.hash, relicFilters));
+        });
+        // A tab that comes back into sight reads its relics again and redraws
+        // only what changed, since a teammate's changes may have been fetched
+        // meanwhile.
         document.addEventListener("visibilitychange", () => {
-          if (document.visibilityState !== "visible" || !relicShown || main.firstElementChild !== relicView) return;
-          const current = relicShown.current;
-          if (current.view === "relics") readRelicList(current, relicDraws, true);
-          else readRelicPage(current, relicDraws, true);
+          if (document.visibilityState !== "visible" || main.firstElementChild !== relicShell || !relicSide) return;
+          readRelicSidebar(relicSide, true);
+          if (relicShown && relicShown.current.view === "relic") readRelicPage(relicShown.current, relicDraws, true);
         });
       }

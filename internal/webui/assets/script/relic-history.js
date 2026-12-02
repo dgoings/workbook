@@ -184,7 +184,7 @@
           const picked = (side) => list.querySelector("input[data-relic-pick=\"" + side + "\"]:checked");
           const from = picked("from");
           const to = picked("to");
-          if (from && to) navigate(relicDiffAddress(relicID, part, from.value, to.value));
+          if (from && to) relicNavigate(relicDiffAddress(relicID, part, from.value, to.value));
         };
         rows.forEach((row, index) => {
           const item = relicElement("li", "relic-change");
@@ -516,8 +516,9 @@
           ? relicHistoryAddress(full.id, full.part, full.all)
           : relicDiffAddress(full.id, full.part, full.from, full.to);
         if (relicAddressableID(full.id)) {
-          if (address !== window.location.pathname + window.location.search) history.replaceState({}, "", address);
+          if (address !== relicPanelAddress()) history.replaceState({}, "", relicWithFilters(address, relicFilters));
           relicDrawnAddress = address;
+          relicOpened(full.id);
         }
         relicVersionsShown = { current: full, signature, draw };
         if (full.view === "relic-history") drawRelicHistory(full, read.document.history || {});
@@ -527,8 +528,11 @@
       // the one already on screen, as renderRelicRoute does.
       function renderRelicVersionsRoute(current) {
         if (relicsHeaderLink) relicsHeaderLink.setAttribute("aria-current", "page");
-        const address = window.location.pathname + window.location.search;
-        if (main.firstElementChild === relicView && address === relicDrawnAddress) return;
+        const address = relicPanelAddress();
+        const unchanged = main.firstElementChild === relicShell && address === relicDrawnAddress;
+        mountRelicShell(current);
+        syncRelicSidebar(current, !unchanged);
+        if (unchanged) return;
         stopRelicBodies();
         relicPinned = null;
         relicDraws += 1;
@@ -537,8 +541,6 @@
         relicVersionsShown = null;
         relicDiffRedraw = null;
         delete relicView.dataset.bodiesPending;
-        relicView.hidden = false;
-        if (main.firstElementChild !== relicView) main.replaceChildren(relicView);
         const heading = current.view === "relic-history" ? "Loading history" : "Loading changes";
         document.title = heading + boardTitleSuffix;
         const nodes = [relicViewHeader(heading), relicElement("p", "relic-view__note", "Reading relics from this checkout.")];
@@ -554,7 +556,7 @@
         // draw count that has moved on means the reader has left the view.
         document.addEventListener("visibilitychange", () => {
           if (document.visibilityState !== "visible" || !relicVersionsShown || relicVersionsShown.draw !== relicDraws ||
-              main.firstElementChild !== relicView) return;
+              main.firstElementChild !== relicShell) return;
           readRelicVersions(relicVersionsShown.current, relicDraws, true);
         });
       }

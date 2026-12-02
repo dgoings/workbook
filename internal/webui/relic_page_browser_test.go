@@ -245,7 +245,7 @@ func TestBrowserRelicListFiltersAndLinks(t *testing.T) {
 		var found []string
 		for _, row := range rows {
 			found = append(found, row.ID)
-			if row.Href != "/relics/"+row.ID {
+			if !strings.HasPrefix(row.Href, "/relics/"+row.ID) {
 				t.Errorf("row %s links to %q", row.ID, row.Href)
 			}
 		}
@@ -270,10 +270,11 @@ func TestBrowserRelicListFiltersAndLinks(t *testing.T) {
 	var deleted struct{ Rows []relicListRow }
 	openInBrowser(t, handler, browserPage{Width: 1440, Height: 900, Path: "/relics?deleted=1", Script: relicPageHelpers + relicListRows + `
 (async () => { await waitForRelicState("ready"); return { rows: listRows() }; })()`}, &deleted)
-	if got := ids(deleted.Rows); !slices.Equal(got, []string{pageRelicID, pageRelicPlan, pageRelicGone}) {
+	// Changed at the same moment, the relics are ordered by ID.
+	if got := ids(deleted.Rows); !slices.Equal(got, []string{pageRelicID, pageRelicGone, pageRelicPlan}) {
 		t.Fatalf("?deleted=1 lists %v", got)
 	}
-	if badges := deleted.Rows[2].Badges; !slices.Equal(badges, []string{"Deleted"}) {
+	if badges := deleted.Rows[1].Badges; !slices.Equal(badges, []string{"Deleted"}) {
 		t.Errorf("the deleted relic's badges = %v", badges)
 	}
 	if badges := deleted.Rows[0].Badges; len(badges) != 0 {
@@ -600,7 +601,8 @@ func TestBrowserRelicPageDrawsHostileContentAsText(t *testing.T) {
   await waitForRelicState("ready");
   if (location.pathname !== "/relics") await waitForBodies();
   const allowed = ` + string(tags) + `;
-  const view = relicView();
+  // Both panes: the sidebar draws the hostile titles and types too.
+  const view = document.querySelector("[data-relic-shell]");
   const elements = [...view.querySelectorAll("*")];
   return {
     watch: window.__relicWatch,
@@ -623,7 +625,7 @@ func TestBrowserRelicPageDrawsHostileContentAsText(t *testing.T) {
 				t.Errorf("the relic view carries event attributes: %v", result.Attributes)
 			}
 			for _, href := range result.Anchors {
-				if !strings.HasPrefix(href, "/relics/") && !strings.HasPrefix(href, "/tasks/") {
+				if href != "/relics" && !strings.HasPrefix(href, "/relics?") && !strings.HasPrefix(href, "/relics/") && !strings.HasPrefix(href, "/tasks/") {
 					t.Errorf("the relic view links to %q", href)
 				}
 			}

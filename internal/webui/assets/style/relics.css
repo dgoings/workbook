@@ -12,14 +12,44 @@
     /* A badge says its state in words; the color only repeats it. */
     .relic-badges { display: flex; flex-wrap: wrap; gap: .3rem; margin: 0; }
     .relic-badge { display: inline-block; padding: .08rem .4rem; border: 1px solid var(--wb-border); border-radius: 999px; background: var(--wb-surface-3); color: var(--wb-ink); font-size: .68rem; font-weight: 750; }
-    /* The list's filters. A change navigates, so the form has no button. */
-    .relic-filters { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; font-size: .8rem; }
+    /* The two panes of every relic address: a sidebar of relics, which stays
+       while the relic beside it changes, and that relic. The sidebar is held
+       to the height main has and scrolls its list inside itself, so the filters
+       above it stay in reach however far down a relic the reader has read; the
+       panel scrolls with main, as the one column it was always did. */
+    .relic-shell { display: grid; grid-template-columns: minmax(15rem, 21rem) minmax(0, 1fr); align-items: start; gap: 1rem; min-width: 0; }
+    .relic-shell .relic-view { width: 100%; max-width: 64rem; margin: 0; }
+    .relic-shell__back { display: none; font-size: .85rem; font-weight: 750; color: var(--wb-primary); text-underline-offset: .16em; }
+    .relic-sidebar { position: sticky; top: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: .6rem; box-sizing: border-box; height: 100cqh; min-width: 0; min-height: 0; padding: .85rem; border: 1px solid var(--wb-border); background: var(--wb-surface); overflow: hidden; overflow-wrap: anywhere; }
+    .relic-sidebar__head { display: grid; gap: .55rem; min-width: 0; }
+    .relic-sidebar__title { margin: 0; font-size: 1.05rem; line-height: 1.25; }
+    .relic-sidebar__count { margin: 0; color: var(--wb-ink-muted); font-size: .76rem; }
+    .relic-sidebar__scroll { min-height: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; }
+    .relic-sidebar > .relic-view__note { margin: 0; }
+    /* The filters: a search above the type and the two switches. A change of
+       type or of a switch navigates, so the form has no button. */
+    .relic-filters { display: grid; gap: .45rem; min-width: 0; font-size: .8rem; }
+    .relic-search { display: grid; gap: .2rem; min-width: 0; }
+    .relic-search__row { display: flex; gap: .35rem; min-width: 0; }
+    .relic-search__input { flex: 1 1 auto; min-width: 0; }
     .relic-filters__field, .relic-filters__toggle { display: inline-flex; align-items: center; gap: .4rem; min-width: 0; }
     .relic-filters select { min-width: 0; max-width: 100%; }
     .relic-list { display: grid; gap: .4rem; margin: 0; padding: 0; list-style: none; }
-    .relic-row { display: grid; gap: .2rem; min-width: 0; padding: .55rem .65rem; border: 1px solid var(--wb-hairline); border-radius: 4px; background: var(--wb-surface-2); }
-    .relic-row__title { color: var(--wb-primary); font-size: .9rem; font-weight: 750; text-underline-offset: .16em; }
-    .relic-row__meta { display: flex; flex-wrap: wrap; gap: .2rem .7rem; margin: 0; color: var(--wb-ink-muted); font-size: .74rem; }
+    .relic-row { display: grid; gap: .2rem; min-width: 0; padding: .5rem .6rem; border: 1px solid var(--wb-hairline); border-radius: 4px; background: var(--wb-surface-2); }
+    .relic-row:has(a[aria-current="true"]) { border-color: var(--wb-primary); box-shadow: inset 0 0 0 1px var(--wb-primary); background: var(--wb-surface-3); }
+    .relic-row__line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .4rem; min-width: 0; }
+    .relic-row__title { color: var(--wb-primary); font-size: .88rem; font-weight: 750; text-underline-offset: .16em; }
+    .relic-row__meta { display: flex; flex-wrap: wrap; gap: .2rem .7rem; margin: 0; color: var(--wb-ink-muted); font-size: .72rem; }
+    /* One pane at a time where there is not the room for two: the list, or the
+       relic with a way back to the list. */
+    @media (max-width: 760px) {
+      .relic-shell { grid-template-columns: minmax(0, 1fr); gap: .6rem; }
+      .relic-sidebar { position: static; height: auto; overflow: visible; }
+      .relic-sidebar__scroll { overflow: visible; }
+      .relic-shell[data-relic-open="true"] .relic-sidebar { display: none; }
+      .relic-shell[data-relic-open="false"] .relic-view { display: none; }
+      .relic-shell[data-relic-open="true"] .relic-shell__back { display: inline-block; justify-self: start; padding-top: .6rem; }
+    }
     /* A relic's enforced fields, and every list of named values. */
     .relic-facts, .relic-values { display: grid; grid-template-columns: minmax(5rem, max-content) minmax(0, 1fr); gap: .3rem .8rem; margin: 0; font-size: .8rem; }
     .relic-facts dt, .relic-values dt { color: var(--wb-ink); font-weight: 750; }

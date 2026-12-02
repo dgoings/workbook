@@ -510,8 +510,9 @@
         if (relicAddressableID(relic.id) && (!current.part || addressed)) {
           const full = (addressed ? relicPartPath(relic.id, addressed.id) : relicPath(relic.id)) + window.location.search;
           if (full !== window.location.pathname + window.location.search) history.replaceState({}, "", full);
-          relicDrawnAddress = full;
+          relicDrawnAddress = relicPanelAddress();
         }
+        relicOpened(relic.id || current.id);
         // A quiet read replaces the page a reader is on, so their place is
         // taken first.
         const place = quiet ? relicReadingPlace() : null;

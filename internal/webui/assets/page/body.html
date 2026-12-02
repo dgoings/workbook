@@ -432,7 +432,15 @@
        and the markdown renderer and nothing else, because every string in a
        relic was written by a teammate. data-relic-state says when what is
        drawn is complete: loading, ready, error or not-found. -->
-  <section class="relic-view" data-relic-view aria-labelledby="relic-view-title" hidden></section>
+  <!-- The two panes of every relic address: a sidebar listing the relics
+       beside the relic that is open. The sidebar is drawn once per visit and
+       stays while the main panel changes; the back link is drawn only where
+       one pane shows at a time. -->
+  <div class="relic-shell" data-relic-shell data-relic-open="false" hidden>
+    <nav class="relic-sidebar" data-relic-sidebar aria-label="Relics"></nav>
+    <a class="relic-shell__back" data-relic-list-link href="/relics">Relics</a>
+    <section class="relic-view" data-relic-view aria-labelledby="relic-view-title" hidden></section>
+  </div>
   {{ end }}
   {{ if .TaskRelicsReadable }}
   <!-- The relics linked to the task whose page is open. Served empty and
