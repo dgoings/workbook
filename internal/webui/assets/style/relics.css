@@ -17,7 +17,7 @@
        to the height main has and scrolls its list inside itself, so the filters
        above it stay in reach however far down a relic the reader has read; the
        panel scrolls with main, as the one column it was always did. */
-    .relic-shell { display: grid; grid-template-columns: minmax(15rem, 21rem) minmax(0, 1fr); align-items: start; gap: 1rem; min-width: 0; }
+    .relic-shell { display: grid; grid-template-columns: minmax(15rem, clamp(21rem, 28%, 32rem)) minmax(0, 1fr); align-items: start; gap: 1rem; min-width: 0; }
     .relic-shell .relic-view { width: 100%; max-width: 64rem; margin: 0; }
     .relic-shell__back { display: none; font-size: .85rem; font-weight: 750; color: var(--wb-primary); text-underline-offset: .16em; }
     .relic-sidebar { position: sticky; top: 0; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: .6rem; box-sizing: border-box; height: 100cqh; min-width: 0; min-height: 0; padding: .85rem; border: 1px solid var(--wb-border); background: var(--wb-surface); overflow: hidden; overflow-wrap: anywhere; }

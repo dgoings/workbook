@@ -334,7 +334,7 @@
         }
         if (schemaWritable) {
           const actions = document.createElement("div");
-          actions.className = "admin-status__controls";
+          actions.className = "admin-status__controls admin-schema__actions";
           actions.append(schemaButton("New schema", "Write a schema for a relic type that has none", newSchema));
           parts.push(actions);
         }
