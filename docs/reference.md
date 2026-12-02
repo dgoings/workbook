@@ -9185,20 +9185,50 @@ pages fit a phone as they fit a desktop window.
 
 | Address | Shows |
 | --- | --- |
-| `/relics` | The list. `?type=<type>` keeps one type, `?retired=1` adds retired relics and `?deleted=1` adds deleted ones. |
-| `/relics/<id>` | One relic and its parts. `?removed=1` also shows removed parts. |
+| `/relics` | The sidebar, and `Choose a relic from the list.` in the main panel. |
+| `/relics/<id>` | One relic and its parts, in the main panel. `?removed=1` also shows removed parts. |
 | `/relics/<id>/parts/<part>` | The same page, scrolled to that part and marked with `aria-current="true"`. `?removed=1` as above. |
 | `/relics/<id>/history` | The changes to the relic. `?part=<part>` lists one part's, and `?all=1` lists every change. |
 | `/relics/<id>/diff` | A comparison. `?from=<version>`, `?to=<version>` and `?part=<part>` say what is compared, as for [`relic diff`](#comparing-two-points). |
+
+Every one of these addresses also carries the sidebar's filters as query
+parameters, which Back, Forward, a reload and a copied address restore:
+`?type=<type>` keeps one type, `?retired=1` adds retired relics, `?deleted=1`
+adds deleted ones, and `?q=<text>` keeps relics whose title contains the text.
 
 `<id>` and `<part>` may be unique prefixes. Once the board has answered, the
 page replaces a prefix in the address with the full ID, so a copied address names
 full IDs.
 
-**The list** shows each relic's title, type, ID, number of live parts, time of
-the newest change, and a `Retired` or `Deleted` badge. Its controls are a
-**Type** chooser and the **Show retired** and **Show deleted** boxes. Each change
-of a control is a new address, so Back walks them.
+**The two panes.** Every relic address draws a sidebar beside the open relic. A
+click on a relic in the sidebar opens it in the main panel and marks its link
+`aria-current="true"`; the sidebar is not read or drawn again and keeps its
+scroll position. A link inside a relic to another relic or to a part of one, and
+a link from a task's page to a relic, opens in the same view, scrolled to the
+part, and the sidebar marks the relic when it lists it. A click on such a link
+carries the filters in force to the new address. On a hard load the open relic's
+row is scrolled into view. The history and diff pages draw in the main panel.
+
+**The sidebar** lists relics newest change first, those changed at the same
+moment in ID order. Each row shows the title, the type, the time of the newest
+change and a `Retired` or `Deleted` badge. Above the list:
+
+- **Search titles** keeps the relics whose title contains the text, without
+  regard to case. It searches titles only, filters the relics already read as
+  the text is typed, makes no request, and rewrites the address in place, so
+  typing adds no history entry. A count (`2 of 5 relics`) says how many match,
+  `No relics match.` appears when none do, and **Clear** empties the field.
+- **Type** offers every type among the relics listed, so a type new to the
+  board is offered with no change to it.
+- **Show retired** and **Show deleted** read the list again, since the answer
+  depends on them.
+
+Choosing a type or a box is a new address, so Back walks them. Narrowing the
+sidebar never closes the open relic, even when its row no longer matches.
+
+On a phone, one pane shows at a time (up to 760px wide): `/relics` shows the list
+across the width, and a relic's address shows the relic with a **Relics** link
+back to the list that keeps the filters.
 
 **A relic page** shows, in order: the title, a **History** link and any badges;
 `Type`, `ID` (with a control that copies it), `Author`, `Created`, `Updated`,

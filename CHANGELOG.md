@@ -38,6 +38,14 @@ every Workbook on a machine before creating one; see Compatibility across
 versions below.
 
 ### Added
+- **The board's relic pages have a sidebar.** Every `/relics` address lists the
+  relics beside the open one, newest change first. Opening a relic, or following
+  a link to one, leaves the sidebar where it is and marks the relic. A search
+  field narrows the sidebar by title as you type, with a count and a **Clear**
+  control, and the type menu, **Show retired**, **Show deleted** and the search
+  text travel in the address, so Back, Forward and a copied link restore the
+  view. A phone shows one pane at a time. See [Relics on the
+  board](docs/reference.md#relics-on-the-board).
 - **Task description edits on different lines merge automatically.** When a
   synchronization replays a description edit onto another clone's edit and the
   two changed different lines, Workbook stores the combined text once, as a

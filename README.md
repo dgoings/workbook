@@ -283,8 +283,9 @@ its own window with its own sign-in unless "Open as Web App" is switched off
 when adding it; switch it off to have it open in the browser. Neither has been tried
 on a real phone. See [On a phone](docs/reference.md#on-a-phone).
 
-The board's **Relics** page lists the project's relics and shows each one with
-its parts, links, history and diffs, and a task's page lists the relics that link
+The board's **Relics** page has a sidebar of the project's relics, searchable by
+title and filterable by type, beside the open relic with its parts, links,
+history and diffs, and a task's page lists the relics that link
 to it. All of it is read only. **Open in new tab** shows one body by itself under
 a browser sandbox, which keeps an HTML body's scripts from reading or changing
 the board; a file saved from there and opened from disk has no such protection.
