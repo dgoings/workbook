@@ -1,4 +1,9 @@
-      window.addEventListener("popstate", renderRoute);
+      // Back and Forward walk the board's routes, except away from a schema
+      // with unsaved text in the editor, which asks first.
+      window.addEventListener("popstate", () => {
+        if (holdHistoryStepForUnsavedSchema()) return;
+        renderRoute();
+      });
       document.addEventListener("click", async (event) => {
         if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         // A click outside an open chooser closes it, which is what every menu on

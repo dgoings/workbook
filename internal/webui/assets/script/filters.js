@@ -270,8 +270,19 @@
         // the route anyway would be offering controls the page has no markup
         // for. The address used to be /statuses and nothing forwards it: it is
         // an unknown path here exactly as it is on the server.
-        if (url.pathname === "/config") {
-          return vocabularyPanel ? { view: "config" } : { view: "unknown" };
+        //
+        // The settings page is three sub-pages. /config is the first of them,
+        // Tasks, under its own address too; Board holds the display settings
+        // and the keys and exists where either was served; Relics holds the
+        // relic schemas and exists where they were.
+        if (url.pathname === "/config" || url.pathname === "/config/tasks") {
+          return vocabularyPanel ? { view: "config", page: "tasks" } : { view: "unknown" };
+        }
+        if (url.pathname === "/config/board") {
+          return vocabularyPanel && configBoardServed() ? { view: "config", page: "board" } : { view: "unknown" };
+        }
+        if (url.pathname === "/config/relics") {
+          return vocabularyPanel && schemaPanel ? { view: "config", page: "relics" } : { view: "unknown" };
         }
         // The relic pages are routes only on a board that was served their
         // view, which is a board that can read relics; on any other the
@@ -301,6 +312,10 @@
       // spent form behind it, and pushing those would make Back walk backwards
       // through every task the user just created.
       function navigate(path, { replace = false } = {}) {
+        // A schema with unsaved text in the editor is not left without asking;
+        // the question is the page's own, and the navigation runs again once
+        // the text has been let go. See holdForUnsavedSchema.
+        if (holdForUnsavedSchema(path, () => navigate(path, { replace }))) return;
         if (replace) history.replaceState({}, "", path);
         else history.pushState({}, "", path);
         renderRoute();

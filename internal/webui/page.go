@@ -78,6 +78,7 @@ var pageFragments = []string{
 	"script/config-statuses.js",
 	"script/config-priorities.js",
 	"script/config-keys.js",
+	"script/config-schemas.js",
 	"script/config-display.js",
 	"script/failures.js",
 	"script/toolbar.js",

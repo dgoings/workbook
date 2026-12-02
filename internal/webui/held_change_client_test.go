@@ -526,7 +526,7 @@ func TestClientResendsBoardSettingsAProxyAskedToWaitFor(t *testing.T) {
     }
     return panelFetch(url, options);
   };
-  await openStatuses();
+  await openBoardSettings();
   displayField("primaryColor").value = "#123abc";
   const saving = saveDisplay();
   let wait = null;
@@ -575,6 +575,7 @@ func TestClientReportsAConfigurationRefusalThatIsNotJSONInAPlainSentence(t *test
   if (!said.includes("The server answered HTTP 502 and gave no reason this page can read.")) {
     throw new Error("an HTML 502 to a status change reads " + JSON.stringify(said));
   }
+  await openBoardSettings();
   displayField("primaryColor").value = "#123abc";
   await saveDisplay();
   await settle();

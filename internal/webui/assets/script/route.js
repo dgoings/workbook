@@ -65,6 +65,9 @@
         // would drop them from the document either way, and what they were
         // drawing has to go with them.
         if (current.view !== "config") leaveConfigRoute();
+        // The header's Config link is the current page on every settings
+        // sub-page, as the Relics link is on every relic page.
+        markConfigHeaderLink(current.view === "config");
         // The relic pages stop reading bodies for a page nobody is on.
         if (!relicRouteView(current.view)) leaveRelicRoute();
         // A task's relics are read again the next time its page is opened.
@@ -100,18 +103,24 @@
           return;
         }
         if (current.view === "config") {
-          document.title = "Configuration" + boardTitleSuffix;
-          // Mounted once per visit, the way the board is re-attached rather than
-          // rebuilt: this render runs again for the same route when the first
-          // task refresh lands, and a reader who had a form open on a hard load
-          // would otherwise watch it disappear a moment later.
-          if (!main.contains(vocabularyPanel)) {
-            main.replaceChildren(configView());
+          document.title = configPageTitle(current.page) + " · Configuration" + boardTitleSuffix;
+          // Mounted once per visit to a sub-page, the way the board is
+          // re-attached rather than rebuilt: this render runs again for the
+          // same route when the first task refresh lands, and a reader who had
+          // a form open on a hard load would otherwise watch it disappear a
+          // moment later. Moving to another sub-page puts this one's sections
+          // away and mounts that one's.
+          if (mountedConfigPage !== current.page || !mountedConfigView || !main.contains(mountedConfigView)) {
+            leaveConfigRoute();
+            mountedConfigView = configView(current.page);
+            mountedConfigPage = current.page;
+            main.replaceChildren(mountedConfigView);
             // Read on entry rather than once. This page is visited seldom and a
             // clone can have changed the statuses since the last look, and a
             // change composed against what this client happens to remember is
             // the stale write it would rather not have to report.
-            readVocabulary();
+            if (current.page === "relics") readSchemas();
+            else readVocabulary();
           }
           return;
         }

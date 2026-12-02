@@ -57,7 +57,9 @@ async function walkTo(path) {
   await settle();
   titled("the board", "Atlas fdp.exe");
   await openStatuses();
-  titled("the configuration page", "Configuration · Board fdp.exe");
+  titled("the configuration page", "Tasks · Configuration · Board fdp.exe");
+  await openBoardSettings();
+  titled("the board settings page", "Board · Configuration · Board fdp.exe");
   // The settings form's placeholder is the name a cleared field would give
   // the board, and it is drawn text too.
   const placeholder = String(displayField("name").placeholder);
@@ -70,7 +72,8 @@ async function walkTo(path) {
   titled("the board, returned to", "Atlas fdp.exe");
 `)
 	for _, route := range []struct{ path, want string }{
-		{path: "/config", want: "Configuration · Board fdp.exe"},
+		{path: "/config", want: "Tasks · Configuration · Board fdp.exe"},
+		{path: "/config/board", want: "Board · Configuration · Board fdp.exe"},
 		{path: "/tasks/new", want: "New task · Board fdp.exe"},
 		{path: "/tasks/" + missing, want: "Task not found · Board fdp.exe"},
 	} {

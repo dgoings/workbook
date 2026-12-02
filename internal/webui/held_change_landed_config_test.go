@@ -220,6 +220,15 @@ func configurationChanges() []configurationChange {
 	}
 }
 
+// configurationChangePage is the helper that walks to the settings sub-page
+// whose section a change is made in: the keys are on the Board sub-page.
+func configurationChangePage(messages string) string {
+	if messages == "keyMessages" {
+		return "openBoardSettings"
+	}
+	return "openStatuses"
+}
+
 func TestClientSettlesAConfigurationChangeThatLandedBeforeItsResend(t *testing.T) {
 	t.Parallel()
 	// Production mutation: a page that reports the refused resend as it reads
@@ -258,7 +267,7 @@ func TestClientSettlesAConfigurationChangeThatLandedBeforeItsResend(t *testing.T
 				runKeyPanelClient(t, "a configuration change that "+name, "/", projectKeys(t), nil, `
   vocabularyRead = `+keyPanelVocabularyJSON(t, projectKeys(t), "head-1")+`;
 `+priorityFetchHarness+landingProxy+`
-  await openStatuses();
+  await `+configurationChangePage(change.messages)+`();
   `+setup+`
   `+change.drive+`
   await releaseHold();
@@ -318,7 +327,7 @@ func TestClientSettlesBoardSettingsThatLandedBeforeTheirResend(t *testing.T) {
 				"board settings that "+name, "/", "", vocabulary, "head-1", nil, `
   vocabularyRead = `+string(mustJSON(t, vocabularyDocument(state)))+`;
 `+landingProxy+`
-  await openStatuses();
+  await openBoardSettings();
   `+setup+`
   displayField("primaryColor").value = "#123ABC";
   const saving = saveDisplay();
@@ -371,7 +380,7 @@ func TestClientDoesNotTakeAnotherClonesAdditionForItsOwn(t *testing.T) {
 			runKeyPanelClient(t, addition.name+" another clone added under the same name", "/", projectKeys(t), nil, `
   vocabularyRead = `+keyPanelVocabularyJSON(t, projectKeys(t), "head-1")+`;
 `+priorityFetchHarness+landingProxy+`
-  await openStatuses();
+  await `+configurationChangePage(addition.messages)+`();
   const landed = configurationCopy("head-2");
   `+addition.land+`
   proxy.landed = landed;

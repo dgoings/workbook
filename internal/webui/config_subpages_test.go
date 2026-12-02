@@ -42,7 +42,7 @@ func TestHandlerServesEverySettingsSubPageAsTheBoardsPage(t *testing.T) {
 		if header := headerElement(t, body); header != board {
 			t.Errorf("GET %s serves a different header", path)
 		}
-		for _, marker := range []string{"data-vocabulary-panel", "data-display-panel", "data-key-panel", "data-schema-panel"} {
+		for _, marker := range []string{`class="admin" data-vocabulary-panel`, `class="admin" data-display-panel`, `class="admin" data-key-panel`, `class="admin" data-schema-panel`} {
 			if !strings.Contains(body, marker) {
 				t.Errorf("GET %s carries no %s", path, marker)
 			}
@@ -94,7 +94,7 @@ func TestHandlerGatesEachSettingsSubPage(t *testing.T) {
 			}
 		}
 		page := request(t, handler, http.MethodGet, "/").Body.String()
-		panel := strings.Contains(page, "data-schema-panel")
+		panel := strings.Contains(page, `class="admin" data-schema-panel`)
 		if panel != (expected.schemas != "") {
 			t.Errorf("%s: the page carries the schema panel = %t", name, panel)
 		}
