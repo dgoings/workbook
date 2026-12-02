@@ -90,5 +90,4 @@
     .admin-schema__actions { margin-top: .7rem; }
     /* The question asked before unsaved schema text is let go. */
     .admin-confirm { display: grid; gap: .45rem; padding: .7rem .8rem; border: 1px solid var(--wb-warning-ink); border-radius: 4px; background: var(--wb-surface); }
-    .admin-confirm[hidden] { display: none; }
     .admin-confirm p { margin: 0; color: var(--wb-ink); font-size: .82rem; }
