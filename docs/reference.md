@@ -3845,7 +3845,7 @@ line says how many relics it left out and lists each with why, one per line:
 ```text
 Rebuilt 1 task(s) and 2 relic(s) at .git/workbook/cache.sqlite.
 2 relic(s) were not indexed and are read from Git instead:
-	WB-R-01M87F0YHZ1852KPS55KCDPXG2	was written by a newer workbook; upgrade workbook to check its history
+	WB-R-01M87F0YHZ1852KPS55KCDPXG2	requested object "5c1f0e3b8d2a4f6e9b7c1d0a3e5f7b9c2d4e6f80" is missing
 	WB-R-01M87F17QTWKQKT6MZWX54HFY8	requested object "91aa4efa4a89a736eaf1ac263a0e776c44fc0c84" is missing
 ```
 
