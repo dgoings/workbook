@@ -47,6 +47,8 @@ func TestScenarioNamesReturnsStableDefensiveRegistry(t *testing.T) {
 		"validate-cached-unchanged",
 		"validate-five-changed",
 		"watch-steady-state",
+		"relic-change-long-history",
+		"task-change-long-history",
 	}
 
 	got := ScenarioNames()
