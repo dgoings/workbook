@@ -689,12 +689,12 @@ func TestReadingARelicUsesABoundedNumberOfGitProcesses(t *testing.T) {
 		t.Fatalf("GetRelic ran %d Git commands for 3 parts and %d for 300, want the same and at most 6: %q",
 			getSmall, getLarge, getCommands)
 	}
-	// One listing of the history, then at most five per commit: its documents,
-	// its parts tree, its parts' subtrees, the sizes of their blobs, and the
-	// fields rule R7 has to read.
+	// One listing of the history, then for all its commits together their
+	// documents, their parts trees, their parts' subtrees, the sizes of their
+	// blobs, and the fields rule R7 has to read.
 	validateSmall, validateLarge := validate(small), validate(large)
-	if validateLarge != validateSmall || validateLarge > 1+3*5 {
-		t.Fatalf("ValidateRelicHistory ran %d Git commands for 3 parts and %d for 300, want the same and at most 16: %q",
+	if validateLarge != validateSmall || validateLarge > 6 {
+		t.Fatalf("ValidateRelicHistory ran %d Git commands for 3 parts and %d for 300, want the same and at most 6: %q",
 			validateSmall, validateLarge, commands)
 	}
 	t.Logf("Git commands: GetRelic %d, ValidateRelicHistory of 3 commits %d", getLarge, validateLarge)

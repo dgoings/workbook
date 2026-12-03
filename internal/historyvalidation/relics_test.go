@@ -20,7 +20,7 @@ type relicValidatorSource struct {
 	configValidatorSource
 	relicHeads []core.RelicHead
 	relicList  error
-	// relicResults answers ValidateRelicHistory by relic ID.
+	// relicResults answers ValidateRelicHistories by relic ID.
 	relicResults map[string]relicHistoryAnswer
 	validated    []string
 }
@@ -35,14 +35,18 @@ func (s *relicValidatorSource) ListRelicHeads(context.Context, core.ProjectConfi
 	return append([]core.RelicHead(nil), s.relicHeads...), s.relicList
 }
 
-func (s *relicValidatorSource) ValidateRelicHistory(
+func (s *relicValidatorSource) ValidateRelicHistories(
 	_ context.Context,
 	_ core.ProjectConfig,
-	head core.RelicHead,
-) (int, *gitstore.RelicHistoryFailure, error) {
-	s.validated = append(s.validated, head.RelicID)
-	answer := s.relicResults[head.RelicID]
-	return answer.checked, answer.failure, answer.err
+	heads []core.RelicHead,
+) ([]gitstore.RelicHistoryResult, error) {
+	results := make([]gitstore.RelicHistoryResult, len(heads))
+	for index, head := range heads {
+		s.validated = append(s.validated, head.RelicID)
+		answer := s.relicResults[head.RelicID]
+		results[index] = gitstore.RelicHistoryResult{Checked: answer.checked, Failure: answer.failure, Err: answer.err}
+	}
+	return results, nil
 }
 
 func relicValidationID(n int) string { return fmt.Sprintf("WB-R-01M9A%021d", n) }

@@ -39,7 +39,7 @@ type RelicFailure struct {
 
 type relicSource interface {
 	ListRelicHeads(context.Context, core.ProjectConfig) ([]core.RelicHead, error)
-	ValidateRelicHistory(context.Context, core.ProjectConfig, core.RelicHead) (int, *gitstore.RelicHistoryFailure, error)
+	ValidateRelicHistories(context.Context, core.ProjectConfig, []core.RelicHead) ([]gitstore.RelicHistoryResult, error)
 }
 
 // validateRelics checks every relic history from its root on each run. Nothing
@@ -62,20 +62,23 @@ func (v *Validator) validateRelics(ctx context.Context) (*RelicValidation, error
 		return nil, nil
 	}
 	validation := &RelicValidation{RelicCount: len(heads), Failures: []RelicFailure{}}
-	for _, head := range heads {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	// Every history is walked in one pass, so that Git is started a handful of
+	// times for each batch of commits rather than for each commit.
+	results, err := source.ValidateRelicHistories(ctx, v.config, heads)
+	if err != nil {
+		return nil, err
+	}
+	for index, head := range heads {
+		result := results[index]
+		if result.Err != nil {
+			return nil, result.Err
 		}
-		checked, failure, err := source.ValidateRelicHistory(ctx, v.config, head)
-		if err != nil {
-			return nil, err
-		}
-		validation.CommitsChecked += checked
-		if failure == nil {
+		validation.CommitsChecked += result.Checked
+		if result.Failure == nil {
 			validation.Valid++
 			continue
 		}
-		reported := relicFailure(head.RelicID, failure)
+		reported := relicFailure(head.RelicID, result.Failure)
 		if core.Category(reported.Category) == core.CategoryNewerWriter {
 			validation.NewerWriter++
 		} else {

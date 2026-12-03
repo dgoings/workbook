@@ -553,6 +553,34 @@ checks one when a relic is read, so a relic over a total still reads. See
   that relic's own history, or by a later commit and the checkpoint's list. It
   compares nothing across relics.
 
+  It walks every relic's history together. One `git rev-list --first-parent
+  --parents --stdin` lists them all, and the commits are then checked in
+  rounds of up to 128, taken from as many relics as it takes to fill one. A
+  round starts five Git processes, however many commits and relics it holds:
+  one `cat-file --batch` for the commits' documents, three for their parts
+  trees, subtrees and blob sizes, and one `cat-file --batch` for the blobs the
+  rules read (merge texts and the `fields.json` rule 7 compares), and two more
+  when a commit in it holds a merge. Each relic is still judged alone, first
+  commit to newest, and reports the same first failure it would alone: a
+  round first holds each commit to everything but the reads, and a refusal
+  from the reads names the earliest commit whose blobs broke a rule. The
+  size bounds are the ones each read always had, and the blobs the rules
+  read are held one at a time; a round holds the documents and part listings
+  of its commits, which is what bounds it to 128. A relic whose history the shared listing does not settle, because Git
+  refused it or a commit is missing, is listed by itself as before, so that
+  its failure names the commit Git could not reach.
+
+  Before this, each commit took its own five processes: 6 + 5 for each commit
+  more than one for a relic, 6 for each relic. The pinning test
+  (`TestValidatingRelicHistoriesUsesABoundedNumberOfGitProcesses`) counts 6
+  processes for a history of 3 commits and for one of 40, and 6 for 1 relic and
+  for 20; the old walk took 16, 201, 6 and 120. On a repository of 51 relics
+  without parts, one of 100 commits and 50 of one, `validate --full` started
+  204 Git processes for relics before (51 `rev-list`, 153 `cat-file`) and 6
+  after (1 `rev-list`, 5 `cat-file`), and took about 20 s before and 5 s after,
+  measured once each on a shared machine; the quiet benchmark run's
+  `relic-validate-full` is the figure to compare.
+
 **Writes are compare-and-swap.** Nothing is visible until the ref moves, and
 the ref moves only if it still points at the commit the change started from.
 Of two writers that started from the same commit, exactly one lands and the
