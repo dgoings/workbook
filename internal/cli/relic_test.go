@@ -1251,8 +1251,9 @@ func groupedDigits(number int) string {
 	return digits
 }
 
-// One relic that cannot be read fails relic list as a whole, and the error
-// says which relic it was, as it does for every command that reads that relic.
+// One relic that cannot be read fails every command that reads it, and the
+// error says which relic it was. relic list lists the others and names it in
+// a warning.
 func TestAnUnreadableRelicIsNamedByEveryCommandThatReadsIt(t *testing.T) {
 	t.Parallel()
 	repository := initializedRepository(t)
@@ -1278,8 +1279,6 @@ func TestAnUnreadableRelicIsNamedByEveryCommandThatReadsIt(t *testing.T) {
 	}
 	part := root.Record.State.Relic.Parts[0].ID
 	for name, args := range map[string][]string{
-		"list":             {"list"},
-		"list --all":       {"list", "--all"},
 		"show":             {"show", relicID},
 		"show a part":      {"show", relicID + "#" + part},
 		"export":           {"export", relicID},
@@ -1293,6 +1292,14 @@ func TestAnUnreadableRelicIsNamedByEveryCommandThatReadsIt(t *testing.T) {
 		}
 		if strings.Contains(message, healthy.Operation.RelicID) {
 			t.Fatalf("relic %s: message %q names the healthy relic", name, message)
+		}
+	}
+	for _, args := range [][]string{{"relic", "list"}, {"relic", "list", "--all"}} {
+		code, stdout, stderr := run(t, repository, args...)
+		if code != 0 || !strings.Contains(stdout, healthy.Operation.RelicID) || strings.Contains(stdout, relicID) ||
+			stderr != "workbook: warning: relic "+relicID+" was not listed: it cannot be read; run `workbook validate` for details\n" {
+			t.Fatalf("%s = (%d, %q, %q), want the healthy relic listed and %s named in a warning",
+				strings.Join(args, " "), code, stdout, stderr, relicID)
 		}
 	}
 	if head := relicHeadOf(t, repository, relicID); head != forged {

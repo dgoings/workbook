@@ -280,7 +280,7 @@ func runRelicList(ctx context.Context, args []string, cwd string, stdout, stderr
 	if flagGiven(flags, "linked-to") {
 		return runRelicListLinkedTo(ctx, service, *linkedTo, filter, *jsonMode, stdout, stderr)
 	}
-	summaries, err := service.List(ctx, filter)
+	summaries, unread, err := service.ListReadable(ctx, filter)
 	if err != nil {
 		return err
 	}
@@ -290,7 +290,7 @@ func runRelicList(ctx context.Context, args []string, cwd string, stdout, stderr
 			newer = append(newer, summary.ID)
 		}
 	}
-	warnings := newerWriterRelicWarnings(newer)
+	warnings := append(newerWriterRelicWarnings(newer), unreadRelicWarnings(unread)...)
 	if *jsonMode {
 		writeResultWithWarnings(stdout, "relic list", summaries, warnings)
 		return nil

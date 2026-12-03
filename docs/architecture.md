@@ -453,7 +453,7 @@ because no release that reads relics has shipped; releases from before relics
 never fetch relic refs. The cost falls on an unreleased build of this format from
 before relic links. It reads a relic holding a link to a relic, or any link with
 a pointer, as `corrupt-data`: `relic show` and `relic update` refuse that relic,
-`relic list` fails, and `workbook validate` reports it invalid. Its task
+`relic list` leaves it out with a warning, and `workbook validate` reports it invalid. Its task
 commands still run, and `workbook show` warns that it cannot read the relic.
 Nothing is lost or rewritten, and a current build reads the relic. A links
 document that holds only task links without pointers is byte for byte what such
@@ -545,7 +545,8 @@ checks one when a relic is read, so a relic over a total still reads. See
   case of rule 7 that needs no read, and check the limit on one field value for the
   parts whose fields they read.
 - **`relic list`** reads each relic's newest commit alone: rule 2, and that
-  the three documents are the bytes this build writes.
+  the three documents are the bytes this build writes. A relic that fails is
+  left out with a warning, and the others are listed.
 - **`workbook validate`** checks every commit of every relic, first to
   newest, by all seven rules and R-merges (a checkpoint by its own), and caches nothing. It
   also refuses a relic in which one operation ID is recorded by two commits of

@@ -82,6 +82,27 @@ func newerWriterRelicWarnings(relicIDs []string) []core.Warning {
 	}}
 }
 
+// unreadRelicWarnings is the one warning relic list gives for the relics it
+// could not read, in relic ID order: each by ID up to newerWriterNamedLimit,
+// and past it the count and the first few. It never names or counts the
+// relics that were listed.
+func unreadRelicWarnings(relicIDs []string) []core.Warning {
+	if len(relicIDs) == 0 {
+		return nil
+	}
+	affected := append([]string(nil), relicIDs...)
+	sort.Strings(affected)
+	subject := "they"
+	if len(affected) == 1 {
+		subject = "it"
+	}
+	return []core.Warning{{
+		Code: core.WarningRelicUnread,
+		Message: fmt.Sprintf("%s not listed: %s cannot be read; run `workbook validate` for details",
+			describeNewerWriterRecords("relic", affected), subject),
+	}}
+}
+
 func possessive(count int) string {
 	if count == 1 {
 		return "its"

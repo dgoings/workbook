@@ -499,6 +499,72 @@ func (s RelicService) List(ctx context.Context, filter RelicListFilter) ([]Relic
 	if err != nil {
 		return nil, err
 	}
+	return s.listSnapshots(ctx, snapshots, filter)
+}
+
+// ListReadable is List that leaves out each relic whose tip the reader
+// refuses, and returns those relics' IDs, in relic ID order, instead of
+// failing. Whatever says nothing about one relic, such as a read that never
+// reached Git or the caller's cancellation, still fails it.
+func (s RelicService) ListReadable(ctx context.Context, filter RelicListFilter) ([]RelicSummary, []string, error) {
+	heads, err := s.Reader.ListRelicHeads(ctx, s.Config)
+	if err != nil {
+		return nil, nil, err
+	}
+	snapshots, unread, err := s.readRelicTipsSkipping(ctx, heads)
+	if err != nil {
+		return nil, nil, err
+	}
+	sort.Strings(unread)
+	summaries, err := s.listSnapshots(ctx, snapshots, filter)
+	if err != nil {
+		return nil, nil, err
+	}
+	return summaries, unread, nil
+}
+
+// readRelicTipsSkipping reads heads in one batch and, when the reader refuses
+// a relic, halves the batch until each refused relic is alone, so the healthy
+// ones are read in a few batches however many relics there are.
+func (s RelicService) readRelicTipsSkipping(ctx context.Context, heads []RelicHead) ([]RelicSnapshot, []string, error) {
+	snapshots, err := s.Reader.ReadRelicTips(ctx, s.Config, heads)
+	if err == nil {
+		return snapshots, nil, nil
+	}
+	if ctx.Err() != nil {
+		return nil, nil, ctx.Err()
+	}
+	if !RelicReadRefused(err) {
+		return nil, nil, err
+	}
+	if len(heads) == 1 {
+		return nil, []string{heads[0].RelicID}, nil
+	}
+	middle := len(heads) / 2
+	left, leftUnread, err := s.readRelicTipsSkipping(ctx, heads[:middle])
+	if err != nil {
+		return nil, nil, err
+	}
+	right, rightUnread, err := s.readRelicTipsSkipping(ctx, heads[middle:])
+	if err != nil {
+		return nil, nil, err
+	}
+	return append(left, right...), append(leftUnread, rightUnread...), nil
+}
+
+// RelicReadRefused reports whether a failed relic read is a verdict on the
+// relic read, rather than a read that never reached it: any category but an
+// operational failure, a stale write, or none.
+func RelicReadRefused(err error) bool {
+	switch CategoryOf(err) {
+	case "", CategoryOperational, CategoryStaleWrite:
+		return false
+	}
+	return true
+}
+
+// listSnapshots is List over tips already read.
+func (s RelicService) listSnapshots(ctx context.Context, snapshots []RelicSnapshot, filter RelicListFilter) ([]RelicSummary, error) {
 	listing, err := s.schemaListing(ctx)
 	if err != nil {
 		return nil, err

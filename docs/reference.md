@@ -1003,8 +1003,21 @@ the commit the relic's ref points at. `compacted` is `null` for a relic that was
 never compacted, and otherwise the object described under
 [The relic document](#the-relic-document).
 
-`relic list` reads every relic. One relic whose stored data is damaged fails
-the whole listing, with exit `7` and a message that names that relic; see
+`relic list` reads every relic. A relic whose stored data it cannot read, with
+or without `--type`, is left out, and the others are listed as usual. The
+command still exits `0`;
+[`workbook validate`](#semantic-history-validation) is the command that fails
+on damage. One warning, on standard error or under `--json` in the
+envelope's `warnings` with the code `relic-unread`, names the relics left out,
+and only them: each of up to three by ID, and past three how many there are
+and the first three. Its `message` reads, for one relic:
+
+```text
+relic WB-R-01M87F4VC3D1ZDFRBP3M6YCB7Y was not listed: it cannot be read; run `workbook validate` for details
+```
+
+and for five, `5 relics, including <id>, <id>, <id>, were not listed: they
+cannot be read; run `workbook validate` for details`. See
 [A damaged relic](#a-damaged-relic).
 
 ### Showing a relic
@@ -1088,8 +1101,8 @@ text output, which says so in its place, and JSON carries it as `base64`.
 newest commit against its parent before they answer; a checkpoint, which has no
 parent, is checked by the [checkpoint's own rules](architecture.md#compacted-relics). A newest commit whose stored relic or whose bodies do not follow
 from its operations is `corrupt-data` (exit `7`). `relic list` reads each
-relic's newest commit without that check, and refuses one that is not the
-bytes Workbook writes.
+relic's newest commit without that check, and leaves out, with a
+`relic-unread` warning, one that is not the bytes Workbook writes.
 
 Every message about one relic's stored data begins `relic <relic-id>: ` and
 says the cause once. From the eight commands above it ends with a pointer to
@@ -7505,7 +7518,7 @@ a relic changed and published since this clone last fetched is skipped by a
 `workbook sync`.
 
 A damaged relic is different: when the newest commit of any relic cannot be
-read, the run fails as `relic list` does, `corrupt-data` (exit `7`), before it
+read, the run fails with `corrupt-data` (exit `7`), naming that relic, before it
 writes a bundle or compacts anything; see [A damaged relic](#a-damaged-relic).
 
 #### What a relic run does
@@ -9344,7 +9357,8 @@ checkout.` A history or diff address that cannot be answered shows
 `History unavailable` or `Changes unavailable` with the server's message, which
 says whether the relic, the part or the version is missing. Any other failure
 shows the server's message; for a [damaged relic](#a-damaged-relic) it names the
-relic, and the list fails as `relic list` does. A body that cannot be read marks
+relic, and the list fails as a whole, where `relic list` leaves the relic out
+with a warning. A body that cannot be read marks
 only its own part.
 
 **Freshness.** A relic view reads when it is opened, and again when its browser
