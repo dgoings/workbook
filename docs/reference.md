@@ -5734,6 +5734,14 @@ reads may repair the affected row; `workbook rebuild` recreates the projection
 from the canonical Git refs when recovery is needed and reports its task count,
 its relic count and the cache path; see [The relic index](#the-relic-index).
 
+When the cache folder, `<git-common-dir>/workbook/`, cannot be written,
+`workbook list` and `workbook show` still answer: they build a cache from the
+task refs in a temporary folder, remove it as they exit, and print one line on
+stderr that the cache is not in use. Their output, `--json` included, is the
+one a writable checkout gives. A command that changes a task, and `workbook
+rebuild`, fail without changing anything and say that the cache folder cannot
+be written.
+
 ## Explicit task sharing
 
 `workbook fetch` downloads `refs/workbook/tasks/*` from `origin` into

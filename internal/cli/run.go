@@ -3064,6 +3064,28 @@ func openProjection(
 	return store, func() { _ = store.Close() }, nil
 }
 
+// openReadProjection is openProjection for a command that only reads tasks.
+// When this checkout's cache folder cannot be written, it reads through a
+// cache of its own in a temporary folder, built from the task refs and removed
+// by the release, and says so once on stderr. The answer is the one the shared
+// cache gives; stdout, JSON included, is unchanged. A command that writes
+// opens the shared cache through openProjection and fails as it did.
+func openReadProjection(
+	ctx context.Context,
+	repository *gitstore.Repository,
+	config core.ProjectConfig,
+	stderr io.Writer,
+) (*projection.Store, func(), error) {
+	store, unwritable, err := projection.OpenForReading(ctx, repository, config)
+	if err != nil {
+		return nil, nil, err
+	}
+	if unwritable != "" {
+		fmt.Fprintf(stderr, "workbook: the projection cache folder %s cannot be written, so the cache is not in use; this read answers from Git\n", unwritable)
+	}
+	return store, func() { _ = store.Close() }, nil
+}
+
 // openLongLivedProjection is openProjection for the two paths that keep one
 // store for the whole life of a process — `workbook serve` and the sync
 // watcher.
@@ -3205,7 +3227,7 @@ func openReadServiceWithRepository(ctx context.Context, cwd string, stderr io.Wr
 	}
 	// Opened last, after the read above that can fail, for the reason
 	// openServiceParts opens it last.
-	store, release, err := openProjection(ctx, repository, config)
+	store, release, err := openReadProjection(ctx, repository, config, stderr)
 	if err != nil {
 		return core.Service{}, nil, nil, err
 	}

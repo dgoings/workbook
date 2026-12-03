@@ -2221,6 +2221,20 @@ reads are not serialized behind writes.
 The advice to run `workbook rebuild` is reserved for a cache SQLite cannot read
 or write.
 
+A checkout whose cache folder cannot be written, such as a read-only mount or
+a folder another user owns, still reads its tasks. `workbook list` and
+`workbook show` check that it can create a file in
+`<git-common-dir>/workbook/` before they open the cache. When they cannot, they
+build a cache of their own in a new temporary folder from the task refs,
+answer from it, and remove the folder as they exit, printing once on stderr
+that the cache is not in use. The answer is the one the shared cache gives,
+because it comes from the same refs through the same projection code; stdout,
+`--json` included, is unchanged. The cost is a full build on every such
+command. A command that writes, a mutation or `workbook rebuild`, opens the
+shared cache and fails before it changes anything, saying that the cache
+folder cannot be written instead of advising a rebuild. Relic reads already
+answer from Git when their pass cannot use the cache.
+
 **Relics.** The same cache holds relics, in five tables of their own:
 
 | Table | One row per | Holds |
