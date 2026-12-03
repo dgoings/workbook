@@ -2089,6 +2089,60 @@ func TestUnpublishedRelicCheckpointDroppedWhenOriginMovedOn(t *testing.T) {
 	})
 }
 
+// TestASaveAboveADroppedCheckpointMerges has this clone compact a relic and,
+// before the checkpoint is published, save a part's body from the version the
+// checkpoint kept, while origin saves another line of it. The checkpoint gives
+// way to origin's history, and the save, whose base text the checkpoint still
+// holds, is merged onto origin's.
+func TestASaveAboveADroppedCheckpointMerges(t *testing.T) {
+	t.Parallel()
+	forBothSyncFormats(t, func(t *testing.T, first, second *Repository, config core.ProjectConfig) {
+		ctx := context.Background()
+		p := relicTestID(1)
+		six := []byte(mergeText())
+		tip := relicToCompact(t, first, config, 1, false)
+		tip = writeRelicChild(t, first, config, tip, map[string]core.RelicPartContent{p: {Body: six, HasBody: true}},
+			relicBodySet(720001, p, bodyBaseOf(tip, p), six))
+		relicID := tip.Record.State.RelicID
+		publishRelicRefs(t, first)
+		assertRelicSyncOutcome(t, fetchRelics(t, second, config), relicID, SyncCreated)
+		fetchRelics(t, first, config)
+
+		checkpoint := writeRelicCheckpoint(t, first, config, tip, core.RelicBoundaryRetired)
+		if bodyBaseOf(checkpoint, p) != bodyBaseOf(tip, p) {
+			t.Fatalf("the checkpoint holds body version %s, want %s kept", bodyBaseOf(checkpoint, p), bodyBaseOf(tip, p))
+		}
+		theirs := []byte(mergeText(2))
+		writeRelicChild(t, second, config, tip, map[string]core.RelicPartContent{p: {Body: theirs, HasBody: true}},
+			relicBodySet(720101, p, bodyBaseOf(tip, p), theirs))
+		if result, err := second.Push(ctx, config); err != nil {
+			t.Fatalf("second Push() error = %v; result = %+v", err, result)
+		}
+		if _, err := first.Push(ctx, config); core.CategoryOf(err) != core.CategoryOperational {
+			t.Fatalf("first Push() error = %v, want the lease refused", err)
+		}
+		ours := []byte(mergeText(5))
+		writeRelicChild(t, first, config, checkpoint, map[string]core.RelicPartContent{p: {Body: ours, HasBody: true}},
+			relicBodySet(720002, p, bodyBaseOf(checkpoint, p), ours))
+
+		synced := syncClean(t, first, config)
+		assertRelicSyncOutcome(t, synced.Fetch, relicID, SyncReconciled)
+		assertRelicSyncOutcome(t, synced.Push, relicID, SyncPublished)
+		var codes []string
+		for _, warning := range synced.Fetch.RelicWarnings {
+			codes = append(codes, warning.Code)
+		}
+		if strings.Join(codes, ",") != core.WarningRelicCompactionDropped+","+core.WarningRelicBodyMerged {
+			t.Fatalf("warnings = %+v, want the compaction dropped and the body merged", synced.Fetch.RelicWarnings)
+		}
+		head := relicRefHead(t, first, relicID)
+		if got := string(relicBlob(t, first, head+":parts/"+p+"/body")); got != mergeText(2, 5) {
+			t.Fatalf("body = %q, want both lines changed", got)
+		}
+		assertRelicHistoryValid(t, first, config, relicID, head, len(strings.Fields(gitOutput(t, first, "rev-list", "--first-parent", head))))
+	})
+}
+
 func TestUnrelatedRelicHistoriesStayWithheld(t *testing.T) {
 	t.Parallel()
 	forBothSyncFormats(t, func(t *testing.T, first, second *Repository, config core.ProjectConfig) {

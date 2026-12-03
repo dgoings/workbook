@@ -285,7 +285,7 @@ func (r *Repository) reconcileDivergentRelics(
 			outcomes[index].Err = namedRelicError(request.RelicID, err)
 			continue
 		}
-		outcomes[index] = r.replayRelic(ctx, request, commits[divergence.at:end], remotePacks, nil)
+		outcomes[index] = r.replayRelic(ctx, request, commits[divergence.at:end], remotePacks, nil, false)
 	}
 	return outcomes
 }
@@ -299,13 +299,17 @@ func (r *Repository) reconcileDivergentRelics(
 //
 // Each pack is written in the fetched tip's history generation. Within one
 // generation that changes nothing; across a checkpoint it is what puts a
-// local change from the old history onto the new one.
+// local change from the old history onto the new one. aboveDroppedCheckpoint
+// is set when the local commits build on this clone's own unpublished
+// checkpoint, which gives way to origin's history: a stale body save made
+// above it is still merged (mergeReplayedBodies).
 func (r *Repository) replayRelic(
 	ctx context.Context,
 	request relicReconcileRequest,
 	read []RelicCommit,
 	remotePacks []core.RelicOperationPack,
 	listed []string,
+	aboveDroppedCheckpoint bool,
 ) relicReconcileOutcome {
 	relicID := request.RelicID
 	fail := func(err error) relicReconcileOutcome {
@@ -374,7 +378,7 @@ func (r *Repository) replayRelic(
 		record := step.Record
 		var merged relicReplayMerges
 		if step.Merges != nil {
-			merged, err = r.mergeReplayedBodies(ctx, parent, source, sourceParent, pack, step.Merges)
+			merged, err = r.mergeReplayedBodies(ctx, parent, source, sourceParent, pack, step.Merges, aboveDroppedCheckpoint)
 			if err != nil {
 				return fail(err)
 			}
@@ -485,7 +489,13 @@ type relicReplayMerges struct {
 //
 //  1. A source in another history generation than parent's is base-dropped:
 //     a compaction lies between them, and the version it started from is not
-//     trusted to be shared (story 12 adopts such a history).
+//     trusted to be shared (story 12 adopts such a history). The exception is
+//     a source above this clone's own unpublished checkpoint, dropped for
+//     origin's history (aboveDroppedCheckpoint): the checkpoint compacted a
+//     tip origin's history holds, so the version a save made above it started
+//     from is shared, or is a local one the replay carries, and its text is in
+//     the source parent. Such a source is base-dropped only when the source
+//     parent holds no body for the part.
 //  2. Each need's labels are judged in part order, and the three texts of
 //     every need before the first refused one are read in one Git batch.
 //  3. Each is merged in part order; the first that cannot be is the conflict.
@@ -500,6 +510,7 @@ func (r *Repository) mergeReplayedBodies(
 	parent, source, sourceParent RelicCommit,
 	pack core.RelicOperationPack,
 	needs []core.RelicBodyMergeNeed,
+	aboveDroppedCheckpoint bool,
 ) (relicReplayMerges, error) {
 	relicID := parent.Record.State.RelicID
 	refuse := func(need core.RelicBodyMergeNeed, reason core.RelicMergeReason, overlaps []core.LineMergeOverlap) relicReplayMerges {
@@ -509,9 +520,18 @@ func (r *Repository) mergeReplayedBodies(
 			conflictOperation: need.Stale,
 		}
 	}
-	if source.Operation.HistoryGeneration != parent.Record.State.History.Generation ||
-		sourceParent.Record.State.History.Generation != source.Record.State.History.Generation {
+	if sourceParent.Record.State.History.Generation != source.Record.State.History.Generation {
 		return refuse(needs[0], core.RelicMergeBaseDropped, nil), nil
+	}
+	if source.Operation.HistoryGeneration != parent.Record.State.History.Generation {
+		if !aboveDroppedCheckpoint {
+			return refuse(needs[0], core.RelicMergeBaseDropped, nil), nil
+		}
+		for _, need := range needs {
+			if need.Ancestor.Version == "" {
+				return refuse(need, core.RelicMergeBaseDropped, nil), nil
+			}
+		}
 	}
 	readable := needs
 	var refused *core.RelicBodyMergeNeed
@@ -1196,7 +1216,7 @@ func (r *Repository) reconcileCompactedRelic(
 			return unrelated()
 		}
 		outcome := r.replayAcrossGenerations(ctx, config, request,
-			sides.localChain[first-1:], sides.remotePacks, remote.CompactedOperations)
+			sides.localChain[first-1:], sides.remotePacks, remote.CompactedOperations, false)
 		outcome.Adopted = outcome.Err == nil
 		return outcome
 
@@ -1214,7 +1234,7 @@ func (r *Repository) reconcileCompactedRelic(
 		if len(sides.localChain) == 1 {
 			outcome = relicReconcileOutcome{RelicID: relicID, Next: request.Remote}
 		} else {
-			outcome = r.replayAcrossGenerations(ctx, config, request, sides.localChain, above, local.CompactedOperations)
+			outcome = r.replayAcrossGenerations(ctx, config, request, sides.localChain, above, local.CompactedOperations, true)
 		}
 		if outcome.Err == nil {
 			outcome.Dropped = true
@@ -1237,6 +1257,7 @@ func relicPackHeldBy(pack core.RelicOperationPack, held map[string]struct{}) boo
 // replayAcrossGenerations replays chain[1:] onto request.Remote, with chain[0]
 // as the commit they build on. remotePacks are what origin holds with
 // content and listed what it holds by ID alone (replayRelic).
+// aboveDroppedCheckpoint is replayRelic's.
 func (r *Repository) replayAcrossGenerations(
 	ctx context.Context,
 	config core.ProjectConfig,
@@ -1244,6 +1265,7 @@ func (r *Repository) replayAcrossGenerations(
 	chain []string,
 	remotePacks []core.RelicOperationPack,
 	listed []string,
+	aboveDroppedCheckpoint bool,
 ) relicReconcileOutcome {
 	heads := make([]core.RelicHead, 0, len(chain)+1)
 	for _, commit := range append(append([]string(nil), chain...), request.Remote) {
@@ -1255,5 +1277,5 @@ func (r *Repository) replayAcrossGenerations(
 			return relicReconcileOutcome{RelicID: request.RelicID, Err: namedRelicError(request.RelicID, err)}
 		}
 	}
-	return r.replayRelic(ctx, request, commits, remotePacks, listed)
+	return r.replayRelic(ctx, request, commits, remotePacks, listed, aboveDroppedCheckpoint)
 }

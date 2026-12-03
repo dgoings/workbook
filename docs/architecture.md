@@ -851,7 +851,13 @@ records no merge.
 When any part of a pack cannot be merged, nothing of the pack is written, and the
 replay stops with a conflict for the first such part in part ID order. The checks
 run in this order. A local commit in another history generation than the commit
-replayed onto is `base-dropped`. Then each part's versions and format labels are
+replayed onto is `base-dropped`, unless it was made above this checkout's own
+unpublished checkpoint, which a fetch drops because the remote moved on past the
+tip it compacted. That checkpoint compacted a tip the remote holds, so the
+version a save above it started from is one both sides share, or a local one the
+replay carries, and its text is in the local commit's parent: the save merges as
+within one generation, and is `base-dropped` only where that parent holds no body
+for the part. Then each part's versions and format labels are
 checked, up to the first part they refuse. The texts of the parts before it are
 read in one `git cat-file --batch`, and those parts are merged.
 

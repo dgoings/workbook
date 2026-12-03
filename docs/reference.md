@@ -3775,9 +3775,12 @@ relic <relic-id>: part <part-id>: origin compacted this relic and dropped the pa
 Other local changes that were not applied are named after it, and listed in
 `unapplied`, as for a body. A body saved from a version that was replaced before
 the compaction, or after it, is a `body` conflict with `reason` `base-dropped`,
-whose `ours` text is at the parked ref. The same holds for a save made above a
-compaction this checkout had not published, when it drops that compaction for the
-remote's later changes, even where the lines would have merged.
+whose `ours` text is at the parked ref. A save made above a compaction this
+checkout had not published, when it drops that compaction for the remote's later
+changes, is [merged](#merged-bodies) or stops on a conflict as any save over a
+version that is no longer current does: the compaction kept the text the save
+started from. It is `base-dropped`
+only when that text is not there.
 
 **A conflict met by a relic command.** `relic update`, `relic migrate`,
 `relic delete`, `relic restore`, `relic retire` and `relic unretire` fetch before
