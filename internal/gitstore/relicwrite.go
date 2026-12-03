@@ -710,7 +710,13 @@ func (r *Repository) readRelicParentTrees(
 // and is the folder `workbook reset` clears. The directory is removed before
 // this returns, whatever happened. A process killed in between leaves it
 // behind, holding the content of that one write; nothing reads it again.
-func (r *Repository) hashRelicBlobs(ctx context.Context, blobs [][]byte) (objectIDs []string, err error) {
+func (r *Repository) hashRelicBlobs(ctx context.Context, blobs [][]byte) ([]string, error) {
+	return r.hashRelicFiles(ctx, "blob", blobs)
+}
+
+// hashRelicFiles is hashRelicBlobs for objects of kind, with extra arguments
+// for Git, such as the type of an object that is not a blob.
+func (r *Repository) hashRelicFiles(ctx context.Context, kind string, blobs [][]byte, extra ...string) (objectIDs []string, err error) {
 	private, err := filepath.Abs(filepath.Join(r.CommonGitDir, "workbook"))
 	if err != nil {
 		return nil, core.Wrap(core.CategoryOperational, "cannot resolve Workbook's private directory", err)
@@ -745,11 +751,12 @@ func (r *Repository) hashRelicBlobs(ctx context.Context, blobs [][]byte) (object
 	}
 	// --no-filters: a body is stored byte for byte, whatever line-ending or
 	// clean filter the repository configures for files.
-	output, err := r.Git(ctx, paths.Bytes(), "hash-object", "-w", "--no-filters", "--stdin-paths")
+	args := append([]string{"hash-object", "-w", "--no-filters", "--stdin-paths"}, extra...)
+	output, err := r.Git(ctx, paths.Bytes(), args...)
 	if err != nil {
 		return nil, err
 	}
-	return r.relicObjectIDs(output, len(blobs), "blob")
+	return r.relicObjectIDs(output, len(blobs), kind)
 }
 
 type relicTreeEntry struct {

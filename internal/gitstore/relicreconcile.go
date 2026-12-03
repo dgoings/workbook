@@ -235,11 +235,12 @@ func (r *Repository) reconcileDivergentRelics(
 	type divergence struct {
 		remote []string
 		// at is where the shared commit is among heads; the local commits and
-		// then the fetched tip follow it.
-		at, locals int
+		// then the fetched tip follow it. remoteAt is where origin's own
+		// commits start among remoteHeads.
+		at, locals, remoteAt int
 	}
 	divergences := make([]divergence, len(requests))
-	var heads []core.RelicHead
+	var heads, remoteHeads []core.RelicHead
 	for index, request := range requests {
 		outcomes[index].RelicID = request.RelicID
 		base, local, remote, err := relicDivergence(graph, request)
@@ -251,7 +252,10 @@ func (r *Repository) reconcileDivergentRelics(
 			outcomes[index].Err = err
 			continue
 		}
-		divergences[index] = divergence{remote: remote, at: len(heads), locals: len(local)}
+		divergences[index] = divergence{remote: remote, at: len(heads), locals: len(local), remoteAt: len(remoteHeads)}
+		for _, commit := range remote {
+			remoteHeads = append(remoteHeads, core.RelicHead{RelicID: request.RelicID, ObjectID: commit})
+		}
 		heads = append(heads, core.RelicHead{RelicID: request.RelicID, ObjectID: base})
 		for _, commit := range local {
 			heads = append(heads, core.RelicHead{RelicID: request.RelicID, ObjectID: commit})
@@ -262,7 +266,10 @@ func (r *Repository) reconcileDivergentRelics(
 		return outcomes
 	}
 	commits, errs := r.readRelicCommitsPartial(ctx, config, heads)
+	remoteCommits, remoteErrs := r.readRelicCommitDocuments(ctx, config, remoteHeads)
 
+	objects := r.newRelicReplayObjects()
+	defer objects.close()
 	for index, request := range requests {
 		if outcomes[index].Err != nil {
 			continue
@@ -280,14 +287,40 @@ func (r *Repository) reconcileDivergentRelics(
 			outcomes[index].Err = namedRelicError(request.RelicID, err)
 			continue
 		}
-		remotePacks, err := r.relicChainPacks(ctx, config, request.RelicID, divergence.remote)
+		remotePacks := make([]core.RelicOperationPack, len(divergence.remote))
+		for offset := range divergence.remote {
+			if err = remoteErrs[divergence.remoteAt+offset]; err != nil {
+				break
+			}
+			remotePacks[offset] = remoteCommits[divergence.remoteAt+offset].Operation
+		}
 		if err != nil {
 			outcomes[index].Err = namedRelicError(request.RelicID, err)
 			continue
 		}
-		outcomes[index] = r.replayRelic(ctx, request, commits[divergence.at:end], remotePacks, nil, false)
+		outcomes[index] = r.replayRelic(ctx, objects, request, commits[divergence.at:end], remotePacks, nil, false)
 	}
+	flushReplayedRelics(ctx, objects, outcomes)
 	return outcomes
+}
+
+// flushReplayedRelics writes every object the pass's replays hold. If that
+// fails, each outcome that names an unwritten commit fails with it, so no ref
+// moves to one; an outcome that wrote nothing stands.
+func flushReplayedRelics(ctx context.Context, objects *relicReplayObjects, outcomes []relicReconcileOutcome) {
+	held := make([]bool, len(outcomes))
+	for index, outcome := range outcomes {
+		held[index] = outcome.Err == nil && objects.holds(outcome.Next)
+	}
+	err := objects.flush(ctx)
+	if err == nil {
+		return
+	}
+	for index, outcome := range outcomes {
+		if held[index] {
+			outcomes[index] = relicReconcileOutcome{RelicID: outcome.RelicID, Err: namedRelicError(outcome.RelicID, err)}
+		}
+	}
 }
 
 // replayRelic replays one relic. read is the commit the local commits build
@@ -305,6 +338,7 @@ func (r *Repository) reconcileDivergentRelics(
 // above it is still merged (mergeReplayedBodies).
 func (r *Repository) replayRelic(
 	ctx context.Context,
+	objects *relicReplayObjects,
 	request relicReconcileRequest,
 	read []RelicCommit,
 	remotePacks []core.RelicOperationPack,
@@ -378,7 +412,7 @@ func (r *Repository) replayRelic(
 		record := step.Record
 		var merged relicReplayMerges
 		if step.Merges != nil {
-			merged, err = r.mergeReplayedBodies(ctx, parent, source, sourceParent, pack, step.Merges, aboveDroppedCheckpoint)
+			merged, err = r.mergeReplayedBodies(ctx, objects, parent, source, sourceParent, pack, step.Merges, aboveDroppedCheckpoint)
 			if err != nil {
 				return fail(err)
 			}
@@ -409,7 +443,7 @@ func (r *Repository) replayRelic(
 			continue
 		}
 
-		written, warnings, err := r.writeReplayedRelic(ctx, parent, source, sourceParent, replay, record, merged.texts, merged.inputs)
+		written, warnings, err := r.writeReplayedRelic(ctx, objects, parent, source, sourceParent, replay, record, merged.texts, merged.inputs)
 		if err != nil {
 			return fail(err)
 		}
@@ -507,6 +541,7 @@ type relicReplayMerges struct {
 // generation, and nothing is written here.
 func (r *Repository) mergeReplayedBodies(
 	ctx context.Context,
+	objects *relicReplayObjects,
 	parent, source, sourceParent RelicCommit,
 	pack core.RelicOperationPack,
 	needs []core.RelicBodyMergeNeed,
@@ -542,7 +577,7 @@ func (r *Repository) mergeReplayedBodies(
 			break
 		}
 	}
-	texts, err := r.readRelicMergeTexts(ctx, relicID, parent, source, sourceParent, readable)
+	texts, err := r.readRelicMergeTexts(ctx, objects, relicID, parent, source, sourceParent, readable)
 	if err != nil {
 		return relicReplayMerges{}, err
 	}
@@ -574,10 +609,11 @@ func (r *Repository) mergeReplayedBodies(
 }
 
 // readRelicMergeTexts reads the three texts of each need, the source parent's,
-// parent's and the source's body of its part, through one Git batch process,
-// each within the limit for one body.
+// parent's and the source's body of its part, through the pass's read
+// process, each within the limit for one body.
 func (r *Repository) readRelicMergeTexts(
 	ctx context.Context,
+	objects *relicReplayObjects,
 	relicID string,
 	parent, source, sourceParent RelicCommit,
 	needs []core.RelicBodyMergeNeed,
@@ -585,9 +621,9 @@ func (r *Repository) readRelicMergeTexts(
 	if len(needs) == 0 {
 		return nil, nil
 	}
-	var input bytes.Buffer
 	type wanted struct{ part, side, blob string }
 	var asked []wanted
+	var blobs []string
 	for _, need := range needs {
 		for _, side := range []struct {
 			name   string
@@ -599,20 +635,16 @@ func (r *Repository) readRelicMergeTexts(
 					side.commit.ObjectID, need.Part)
 			}
 			asked = append(asked, wanted{need.Part, side.name, blob})
-			fmt.Fprintf(&input, "%s\n", blob)
+			blobs = append(blobs, blob)
 		}
 	}
-	batch, err := r.startRelicObjectBatch(ctx, input.Bytes())
+	read, err := objects.read(ctx, blobs, core.MaxRelicBodyBytes, "cannot read relic bodies to merge from Git batch")
 	if err != nil {
 		return nil, err
 	}
-	defer batch.Close()
 	contents := make([][]byte, len(asked))
 	for index, item := range asked {
-		object, err := readBatchObjectWithin(batch.Reader(), core.MaxRelicBodyBytes)
-		if err != nil {
-			return nil, batch.ReadFailure("cannot read relic bodies to merge from Git batch", err)
-		}
+		object := read[index]
 		switch {
 		case object.missing || object.kind != "blob":
 			return nil, corruptRelic(relicID, "part %s: the %s body %s is missing from Git or is not a blob", item.part, item.side, item.blob)
@@ -621,9 +653,6 @@ func (r *Repository) readRelicMergeTexts(
 				item.part, item.side, object.size, core.MaxRelicBodyBytes)
 		}
 		contents[index] = object.contents
-	}
-	if err := batch.Finish(); err != nil {
-		return nil, err
 	}
 	texts := make([]core.RelicBodyMergeTexts, len(needs))
 	for index := range needs {
@@ -692,6 +721,7 @@ func relicBodyConflictAt(base, local, stands RelicCommit, partID string) *core.R
 // parent itself is returned.
 func (r *Repository) writeReplayedRelic(
 	ctx context.Context,
+	objects *relicReplayObjects,
 	parent RelicCommit,
 	source RelicCommit,
 	sourceParent RelicCommit,
@@ -774,7 +804,7 @@ func (r *Repository) writeReplayedRelic(
 	var fieldBlobs [][]byte
 	var fieldParts []string
 	if len(combine) > 0 {
-		stored, err := r.readRelicFieldsBlobs(ctx, relicID, parent, combine)
+		stored, err := r.readRelicFieldsBlobs(ctx, objects, relicID, parent, combine)
 		if err != nil {
 			return RelicCommit{}, nil, err
 		}
@@ -835,7 +865,7 @@ func (r *Repository) writeReplayedRelic(
 		part, _ := record.State.Relic.Part(partID)
 		blobs = append(blobs, merged[part.Body.Version])
 	}
-	blobIDs, err := r.hashRelicBlobs(ctx, blobs)
+	blobIDs, err := objects.blobs(ctx, blobs)
 	if err != nil {
 		return RelicCommit{}, nil, err
 	}
@@ -871,7 +901,7 @@ func (r *Repository) writeReplayedRelic(
 		subtreeParts = append(subtreeParts, part.ID)
 	}
 	if len(subtrees) > 0 {
-		treeIDs, err := r.writeRelicTrees(ctx, subtrees)
+		treeIDs, err := objects.trees(ctx, subtrees)
 		if err != nil {
 			return RelicCommit{}, nil, err
 		}
@@ -892,7 +922,7 @@ func (r *Repository) writeReplayedRelic(
 		for _, part := range record.State.Relic.Parts {
 			entries = append(entries, relicTreeEntry{mode: mktreeSubtreeMode, kind: "tree", objectID: parts[part.ID].Tree, name: part.ID})
 		}
-		partsTree, err := r.writeRelicTrees(ctx, [][]relicTreeEntry{entries})
+		partsTree, err := objects.trees(ctx, [][]relicTreeEntry{entries})
 		if err != nil {
 			return RelicCommit{}, nil, err
 		}
@@ -908,13 +938,13 @@ func (r *Repository) writeReplayedRelic(
 		for _, name := range names {
 			entries = append(entries, relicTreeEntry{mode: regularBlobMode, kind: "blob", objectID: mergeEntries[name].Blob, name: name})
 		}
-		mergesTree, err := r.writeRelicTrees(ctx, [][]relicTreeEntry{entries})
+		mergesTree, err := objects.trees(ctx, [][]relicTreeEntry{entries})
 		if err != nil {
 			return RelicCommit{}, nil, err
 		}
 		top = append(top, relicTreeEntry{mode: mktreeSubtreeMode, kind: "tree", objectID: mergesTree[0], name: relicMergesPath})
 	}
-	tree, err := r.writeRelicTrees(ctx, [][]relicTreeEntry{top})
+	tree, err := objects.trees(ctx, [][]relicTreeEntry{top})
 	if err != nil {
 		return RelicCommit{}, nil, err
 	}
@@ -925,7 +955,7 @@ func (r *Repository) writeReplayedRelic(
 	if err := r.VerifyRelicTransition(ctx, &parent, written, false); err != nil {
 		return RelicCommit{}, nil, err
 	}
-	written.ObjectID, err = r.writeCommit(ctx, tree[0], parent.ObjectID, "replay relic "+relicID, pack.Actor.ID, source.ObjectID)
+	written.ObjectID, err = objects.commit(ctx, tree[0], parent.ObjectID, "replay relic "+relicID, pack.Actor.ID, source.ObjectID)
 	if err != nil {
 		return RelicCommit{}, nil, err
 	}
@@ -979,23 +1009,26 @@ func relicRecordChanged(previous, next core.RelicRecord) bool {
 }
 
 // readRelicFieldsBlobs reads the fields.json commit stores for each part,
-// through one Git batch process, each under the ceiling for one stored object.
-func (r *Repository) readRelicFieldsBlobs(ctx context.Context, relicID string, commit RelicCommit, partIDs []string) ([][]byte, error) {
-	var input bytes.Buffer
-	for _, partID := range partIDs {
-		fmt.Fprintf(&input, "%s\n", commit.Parts[partID].Fields)
+// through the pass's read process, each under the ceiling for one stored
+// object.
+func (r *Repository) readRelicFieldsBlobs(
+	ctx context.Context,
+	objects *relicReplayObjects,
+	relicID string,
+	commit RelicCommit,
+	partIDs []string,
+) ([][]byte, error) {
+	blobs := make([]string, len(partIDs))
+	for index, partID := range partIDs {
+		blobs[index] = commit.Parts[partID].Fields
 	}
-	batch, err := r.startRelicObjectBatch(ctx, input.Bytes())
+	read, err := objects.read(ctx, blobs, MaxObjectBytes, "cannot read relic part fields from Git batch")
 	if err != nil {
 		return nil, err
 	}
-	defer batch.Close()
 	contents := make([][]byte, len(partIDs))
 	for index, partID := range partIDs {
-		object, err := readBatchObject(batch.Reader())
-		if err != nil {
-			return nil, batch.ReadFailure("cannot read relic part fields from Git batch", err)
-		}
+		object := read[index]
 		switch {
 		case object.missing:
 			return nil, corruptRelic(relicID, "part %s: its %s is missing from Git", partID, relicFieldsPath)
@@ -1008,9 +1041,6 @@ func (r *Repository) readRelicFieldsBlobs(ctx context.Context, relicID string, c
 			return nil, object.refused
 		}
 		contents[index] = object.contents
-	}
-	if err := batch.Finish(); err != nil {
-		return nil, err
 	}
 	return contents, nil
 }
@@ -1159,14 +1189,18 @@ func (r *Repository) reconcileCompactedRelics(
 	graph map[string][]string,
 ) []relicReconcileOutcome {
 	outcomes := make([]relicReconcileOutcome, len(requests))
+	objects := r.newRelicReplayObjects()
+	defer objects.close()
 	for index, request := range requests {
-		outcomes[index] = r.reconcileCompactedRelic(ctx, config, request, graph)
+		outcomes[index] = r.reconcileCompactedRelic(ctx, objects, config, request, graph)
 	}
+	flushReplayedRelics(ctx, objects, outcomes)
 	return outcomes
 }
 
 func (r *Repository) reconcileCompactedRelic(
 	ctx context.Context,
+	objects *relicReplayObjects,
 	config core.ProjectConfig,
 	request relicReconcileRequest,
 	graph map[string][]string,
@@ -1215,7 +1249,7 @@ func (r *Repository) reconcileCompactedRelic(
 		if first == 0 {
 			return unrelated()
 		}
-		outcome := r.replayAcrossGenerations(ctx, config, request,
+		outcome := r.replayAcrossGenerations(ctx, objects, config, request,
 			sides.localChain[first-1:], sides.remotePacks, remote.CompactedOperations, false)
 		outcome.Adopted = outcome.Err == nil
 		return outcome
@@ -1234,7 +1268,7 @@ func (r *Repository) reconcileCompactedRelic(
 		if len(sides.localChain) == 1 {
 			outcome = relicReconcileOutcome{RelicID: relicID, Next: request.Remote}
 		} else {
-			outcome = r.replayAcrossGenerations(ctx, config, request, sides.localChain, above, local.CompactedOperations, true)
+			outcome = r.replayAcrossGenerations(ctx, objects, config, request, sides.localChain, above, local.CompactedOperations, true)
 		}
 		if outcome.Err == nil {
 			outcome.Dropped = true
@@ -1260,6 +1294,7 @@ func relicPackHeldBy(pack core.RelicOperationPack, held map[string]struct{}) boo
 // aboveDroppedCheckpoint is replayRelic's.
 func (r *Repository) replayAcrossGenerations(
 	ctx context.Context,
+	objects *relicReplayObjects,
 	config core.ProjectConfig,
 	request relicReconcileRequest,
 	chain []string,
@@ -1277,5 +1312,5 @@ func (r *Repository) replayAcrossGenerations(
 			return relicReconcileOutcome{RelicID: request.RelicID, Err: namedRelicError(request.RelicID, err)}
 		}
 	}
-	return r.replayRelic(ctx, request, commits, remotePacks, listed, aboveDroppedCheckpoint)
+	return r.replayRelic(ctx, objects, request, commits, remotePacks, listed, aboveDroppedCheckpoint)
 }

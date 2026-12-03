@@ -878,7 +878,7 @@ func TestSaveFromACompactedVersionIsBaseDropped(t *testing.T) {
 		summary, _ := checkpoint.Operation.Checkpoint()
 
 		requests := observeRelicObjects(repo)
-		outcome := repo.replayAcrossGenerations(ctx, config, relicReconcileRequest{RelicID: relicID, Local: local.Head, Remote: remote.Head},
+		outcome := repo.replayAcrossGenerations(ctx, repo.newRelicReplayObjects(), config, relicReconcileRequest{RelicID: relicID, Local: local.Head, Remote: remote.Head},
 			[]string{retired.Head, local.Head}, []core.RelicOperationPack{checkpoint.Operation, remote.Operation}, summary.CompactedOperations, false)
 		repo.relicObjectObserver = nil
 		if outcome.Err != nil || outcome.Conflict == nil || outcome.Conflict.Type != core.RelicConflictBody ||
