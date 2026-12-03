@@ -8667,6 +8667,7 @@ GET /api/schemas              versioned JSON of each relic type with a schema:
                               its newest version, size and ID, or its built-in,
                               as `workbook schema list --json` gives them, and
                               whether this board can save a schema
+                              (`writable`)
 GET /api/schemas/<type>       versioned JSON of the type's newest schema, or
                               its built-in: the schema as indented text, its
                               references, and the type's versions;
@@ -8674,7 +8675,10 @@ GET /api/schemas/<type>       versioned JSON of the type's newest schema, or
 POST /api/schemas/<type>      save the body, a schema document, as the type's
                               next version; `?expected=<id>` names the version
                               the text was started from, empty for a type with
-                              none
+                              none. A board saves a schema, and answers
+                              `writable: true`, only where it offers the
+                              Relics sub-page and can save schemas; any other
+                              board refuses the save
 GET /api/tasks/<id>            the task as `workbook show --json` gives it, for
                               the request's person, without the `relics` that
                               link to it; those are at

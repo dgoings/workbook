@@ -349,6 +349,37 @@ func TestHandlerReadsSchemasOnABoardThatCannotSaveThem(t *testing.T) {
 	}
 }
 
+// One rule decides whether a board edits schemas: the settings page's Relics
+// sub-page, the save route and the writable flag all follow it. A board with
+// the saver but without the status changes offers no sub-page, so it neither
+// says it can save nor saves.
+func TestHandlerGatesSchemaSavesLikeTheRelicsSubPage(t *testing.T) {
+	t.Parallel()
+	notAdministrable := schemaRouteOptions(t, newSchemaFake())
+	notAdministrable.AddStatus, notAdministrable.EditStatus, notAdministrable.RemoveStatus, notAdministrable.ReorderStatus = nil, nil, nil, nil
+	for _, board := range []struct {
+		name    string
+		options Options
+		offered bool
+	}{
+		{"administrable", schemaRouteOptions(t, newSchemaFake()), true},
+		{"without the status changes", notAdministrable, false},
+	} {
+		if board.options.SaveRelicSchema == nil {
+			t.Fatalf("%s: the board has no saver", board.name)
+		}
+		handler := NewHandler(board.options)
+		subPage := request(t, handler, http.MethodGet, "/config/relics").Code == http.StatusOK
+		listed := decodeSchemaDocument[RelicSchemasDocument](t, request(t, handler, http.MethodGet, "/api/schemas"), http.StatusOK)
+		shown := decodeSchemaDocument[RelicSchemaDocument](t, request(t, handler, http.MethodGet, "/api/schemas/note"), http.StatusOK)
+		saved := requestJSON(t, handler, http.MethodPost, "/api/schemas/spec?expected="+fakeSpecBuiltIn, "{}").Code == http.StatusOK
+		if subPage != board.offered || listed.Writable != board.offered || shown.Writable != board.offered || saved != board.offered {
+			t.Errorf("%s: sub-page %t, list writable %t, schema writable %t, saved %t; want all %t",
+				board.name, subPage, listed.Writable, shown.Writable, saved, board.offered)
+		}
+	}
+}
+
 func TestHandlerAllowsOnlyTheSchemaRoutesMethods(t *testing.T) {
 	t.Parallel()
 	handler := NewHandler(schemaRouteOptions(t, newSchemaFake()))
