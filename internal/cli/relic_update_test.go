@@ -122,11 +122,11 @@ func TestParseRelicUpdateArgsAcceptsEveryFlagForm(t *testing.T) {
 			}},
 		},
 		{
-			name: "an option that takes a value takes the next argument, whatever it is",
-			args: []string{"WB-R-X", "--title", "--json", "--part", "P1", "--field", "--field=x"},
+			name: "an option that takes a value takes the next argument unless relic update has it as an option",
+			args: []string{"WB-R-X", "--title", "--draft", "--part", "P1", "--field", "--other=x"},
 			want: relicUpdateRequest{Relic: "WB-R-X", Edits: []core.RelicEdit{
-				{Kind: core.RelicEditTitle, Title: "--json"},
-				{Kind: core.RelicEditPart, Part: "P1", Fields: []core.RelicFieldEdit{{Name: "--field", Value: text("x")}}},
+				{Kind: core.RelicEditTitle, Title: "--draft"},
+				{Kind: core.RelicEditPart, Part: "P1", Fields: []core.RelicFieldEdit{{Name: "--other", Value: text("x")}}},
 			}},
 		},
 		{

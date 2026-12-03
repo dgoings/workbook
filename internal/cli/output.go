@@ -538,6 +538,52 @@ func writeSyncedResult(
 }
 
 func writeError(output io.Writer, err error, jsonMode bool) {
+	writeErrorWithUsage(output, err, jsonMode, usage)
+}
+
+// writeCommandError is writeError for a command that was run: a command line
+// put together wrongly is followed by the usage of that command, or of the
+// subcommand args name, rather than by the list of every command.
+func writeCommandError(output io.Writer, err error, jsonMode bool, args []string) {
+	writeErrorWithUsage(output, err, jsonMode, commandUsage(args))
+}
+
+// commandUsage is the usage of the command args name, with the subcommand
+// when args name a known one: each form of its synopsis and, for a command
+// that has subcommands, the list of them. Arguments naming no command get the
+// usage every command shares.
+func commandUsage(args []string) string {
+	if len(args) == 0 {
+		return usage
+	}
+	metadata, exists := commandSchemas[args[0]]
+	if !exists {
+		return usage
+	}
+	command := args[0]
+	if len(args) > 1 {
+		if subcommand, exists := metadata.Subcommands[args[1]]; exists {
+			metadata = subcommand
+			command += " " + args[1]
+		}
+	}
+	var text strings.Builder
+	forms := strings.Split(metadata.Synopsis, "\n")
+	fmt.Fprintf(&text, "Usage: %s\n", forms[0])
+	for _, form := range forms[1:] {
+		fmt.Fprintf(&text, "       %s\n", form)
+	}
+	if len(metadata.Subcommands) > 0 {
+		fmt.Fprintln(&text, "\nCommands:")
+		for _, name := range metadata.SubcommandOrder {
+			fmt.Fprintf(&text, "  %s\n", strings.TrimPrefix(strings.Split(metadata.Subcommands[name].Synopsis, "\n")[0], "workbook "+metadata.Name+" "))
+		}
+	}
+	fmt.Fprintf(&text, "\nRun `workbook help %s` for more.\n", command)
+	return text.String()
+}
+
+func writeErrorWithUsage(output io.Writer, err error, jsonMode bool, usageText string) {
 	if jsonMode {
 		_ = json.NewEncoder(output).Encode(ErrorEnvelope{
 			Format:  "workbook.error",
@@ -554,7 +600,7 @@ func writeError(output io.Writer, err error, jsonMode bool) {
 
 	fmt.Fprintf(output, "workbook: %s\n", publicErrorMessage(err))
 	if core.CategoryOf(err) == core.CategoryInvocation {
-		fmt.Fprint(output, usage)
+		fmt.Fprint(output, usageText)
 	}
 }
 

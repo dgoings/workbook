@@ -4796,6 +4796,11 @@ without parsing a message:
 | 9 | `newer-writer` | A newer Workbook wrote this history and this build cannot fold it. Nothing is damaged; upgrade Workbook. See [Mixed Workbook versions](architecture.md#mixed-workbook-versions). |
 | 10 | `assigned` | The task is assigned to somebody else, you have no assignment on it, and you did not pass `--force`. Nothing was recorded. Pick another task. See [Assignments](#assignments). |
 
+Without `--json`, an `invalid-invocation` error is followed by the usage of the
+command that was run, such as `workbook relic update`, and a pointer to its
+help. A command name Workbook does not have is followed by the list of every
+command instead.
+
 Exit `10` is what `workbook update <id> --assign self` answers when a specific
 task turns out to be somebody else's, and it is a category of its own rather
 than a reuse of `5` for that reason: "somebody else is on this task" is the only

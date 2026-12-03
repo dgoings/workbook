@@ -157,7 +157,7 @@ func parseRelicUpdateArgs(args []string, readFile func(string) ([]byte, error)) 
 // splitRelicUpdateArgs walks the arguments after the relic once, sorting each
 // option into the change it belongs to. The schema says which options take a
 // value; one that does takes the next argument whatever it looks like, as the
-// flag package has it.
+// flag package has it, unless that argument is an option relic update has.
 func splitRelicUpdateArgs(args []string) (changes []relicUpdateChange, jsonMode, noSync bool, err error) {
 	schema, exists := commandMetadataFor([]string{"relic", "update"})
 	if !exists {
@@ -206,7 +206,10 @@ func splitRelicUpdateArgs(args []string) (changes []relicUpdateChange, jsonMode,
 		}
 
 		if !hasValue {
-			if index+1 >= len(args) {
+			// An option relic update knows is never taken as a value: in
+			// `--from --no-sync` the part was left out, and taking --no-sync
+			// for it would report a part that does not exist.
+			if index+1 >= len(args) || isRelicUpdateOption(schema, args[index+1]) {
 				return nil, false, false, core.Errorf(core.CategoryInvocation, "relic update --%s requires a value", name)
 			}
 			index++
@@ -243,6 +246,17 @@ func splitRelicUpdateArgs(args []string) (changes []relicUpdateChange, jsonMode,
 		}
 	}
 	return changes, jsonMode, noSync, nil
+}
+
+// isRelicUpdateOption reports whether argument is an option relic update
+// has, with or without a value after an '='.
+func isRelicUpdateOption(schema commandMetadata, argument string) bool {
+	name, _, _, isFlag := splitFlag(argument)
+	if !isFlag {
+		return false
+	}
+	_, known := schema.optionKind(name)
+	return known
 }
 
 // relicUpdateGroupsTaking names the group options a part option may follow,

@@ -204,7 +204,7 @@ func runWithEnvironment(
 		if pending != nil {
 			pending.writeUnsaid(stderr, jsonMode)
 		}
-		writeError(stderr, err, jsonMode)
+		writeCommandError(stderr, err, jsonMode, args)
 		return core.ExitCode(err)
 	}
 	return 0
