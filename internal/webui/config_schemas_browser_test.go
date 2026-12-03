@@ -506,3 +506,63 @@ func TestBrowserSchemaEditorDropsAnOpenNobodyIsWaitingFor(t *testing.T) {
 		t.Errorf("a late Open after coming back drew the list %t and the editor %t", result.Returned, result.ReturnedEditor)
 	}
 }
+
+func TestBrowserSchemaSaveFinishedAfterComingBackReportsInThePanel(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused=%t", refused), func(t *testing.T) {
+			t.Parallel()
+			fake := newSchemaFake()
+			if refused {
+				fake.refuse = core.Errorf(core.CategoryStaleWrite, "the schema for spec has changed")
+			}
+			var result struct {
+				Waiting      []string
+				Status       []string
+				Kind         string
+				Rows         []struct{ Type, Version string }
+				EditorStatus bool
+			}
+			openInBrowser(t, settingsBoard(t, fake), browserPage{Width: 1440, Height: 900, Path: "/config/relics", Script: settingsHelpers + heldSchemaFetches + `
+(async () => {
+  const panelStatus = () => [...document.querySelectorAll("[data-schema-panel-status] p")].map((line) => line.textContent);
+  holdWhen = (address, method) => method === "POST";
+  // The built-in saved unchanged: nothing unsaved holds the person there.
+  await openType("spec");
+  button("Save").click();
+  await waitForHeld(1);
+  await clickSubLink("board", "/config/board");
+  await clickSubLink("relics", "/config/relics");
+  await waitForSchemaList();
+  const waiting = panelStatus();
+  await release("/api/schemas/spec");
+  await waitFor(() => !panelStatus().includes("Saving a relic schema."), "the save's outcome");
+  await waitFor(() => ` + fmt.Sprint(refused) + ` || schemaRows().some((row) => row.type === "spec" && row.version === "version 1"), "the new version listed");
+  return {
+    waiting, status: panelStatus(), kind: document.querySelector("[data-schema-panel-status]").dataset.kind,
+    rows: schemaRows(), editorStatus: Boolean(document.querySelector("[data-schema-editor-status]")),
+  };
+})()`}, &result)
+			if !slices.Equal(result.Waiting, []string{"Saving a relic schema."}) {
+				t.Errorf("coming back during the save said %q", result.Waiting)
+			}
+			if result.EditorStatus {
+				t.Errorf("the editor came back after the save finished")
+			}
+			if refused {
+				if result.Kind != "error" || !slices.Equal(result.Status, []string{"the schema for spec has changed"}) {
+					t.Errorf("a refused save said %q (%s)", result.Status, result.Kind)
+				}
+				return
+			}
+			if result.Kind != "" || len(result.Status) == 0 || result.Status[0] != "Saved spec version 1." {
+				t.Errorf("a save said %q (%s)", result.Status, result.Kind)
+			}
+			if !slices.ContainsFunc(result.Rows, func(row struct{ Type, Version string }) bool {
+				return row.Type == "spec" && row.Version == "version 1"
+			}) {
+				t.Errorf("rows after the save = %+v", result.Rows)
+			}
+		})
+	}
+}
