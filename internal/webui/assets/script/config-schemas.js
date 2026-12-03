@@ -28,6 +28,10 @@
       // what to do once the person lets it go.
       let schemaLeaving = null;
       let schemaReadGeneration = 0;
+      // Which Open the person is waiting for. A newer Open, New schema and
+      // leaving the sub-page each move it on, so an answer that arrives after
+      // them is dropped instead of replacing what is on screen.
+      let schemaOpenGeneration = 0;
       const schemaSendingMessage = "Saving a relic schema.";
       const schemaWritable = Boolean(schemaPanel) && schemaPanel.dataset.schemaWritable === "true";
       const schemaLimit = schemaPanel ? Number(schemaPanel.dataset.schemaLimit) || 0 : 0;
@@ -146,14 +150,17 @@
         return payload.schema;
       }
       async function openSchema(relicType) {
+        const generation = ++schemaOpenGeneration;
         schemaReport("", "Reading the schema for " + relicType + ".");
         let view = null;
         try {
           view = await readSchemaVersion(relicType, 0);
         } catch (error) {
+          if (generation !== schemaOpenGeneration) return;
           schemaReport("error", error instanceof Error ? error.message : "The schema could not be read.");
           return;
         }
+        if (generation !== schemaOpenGeneration) return;
         clearSchemaReport();
         // A type with only its built-in starts from the built-in's text, so a
         // project can save its own by changing what is there.
@@ -165,6 +172,7 @@
         if (schemaEditor && schemaEditor.textarea) schemaEditor.textarea.focus();
       }
       function newSchema() {
+        schemaOpenGeneration++;
         clearSchemaReport();
         schemaEditor = {
           type: "", view: null, original: "", expected: "", older: null, creating: true,
@@ -530,6 +538,7 @@
       }
       function leaveSchemaSection() {
         schemaReadGeneration++;
+        schemaOpenGeneration++;
         schemaEditor = null;
         schemaLeaving = null;
         schemaList = null;

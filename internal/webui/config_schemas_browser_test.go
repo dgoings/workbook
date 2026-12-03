@@ -399,3 +399,110 @@ func TestBrowserSettingsSubPagesFitPhoneAndDesktopInBothSchemes(t *testing.T) {
 		}
 	}
 }
+
+// heldSchemaFetches is prepended to a page script after settingsHelpers: it
+// holds each request whose address and method holdWhen accepts until the test
+// lets it go, so the order answers arrive in is the test's.
+const heldSchemaFetches = `
+const held = [];
+let holdWhen = () => false;
+const realFetch = window.fetch;
+window.fetch = (url, options = {}) => {
+  const address = String(url);
+  const method = (options.method || "GET").toUpperCase();
+  if (!holdWhen(address, method)) return realFetch(url, options);
+  return new Promise((resolve, reject) => {
+    held.push({ address, method, release: () => realFetch(url, options).then(resolve, reject) });
+  });
+};
+const waitForHeld = (count) => waitFor(() => held.length >= count, count + " held requests");
+// Lets the held request for address go and waits for the page to have taken
+// its answer.
+const release = async (address) => {
+  const index = held.findIndex((request) => request.address.startsWith(address));
+  if (index < 0) throw new Error("nothing held for " + address);
+  const [request] = held.splice(index, 1);
+  await request.release();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+};
+`
+
+func TestBrowserSchemaEditorDropsAnOpenNobodyIsWaitingFor(t *testing.T) {
+	t.Parallel()
+	var result struct {
+		Typed, TypedHeading  string
+		Second, SecondTitle  string
+		Reversed, ReversedOf string
+		Returned             bool
+		ReturnedEditor       bool
+	}
+	openInBrowser(t, settingsBoard(t, newSchemaFake()), browserPage{Width: 1440, Height: 900, Path: "/config/relics", Script: settingsHelpers + heldSchemaFetches + `
+(async () => {
+  const openButton = (type) => document.querySelector("[data-schema-type=\"" + type + "\"] button");
+  const title = () => document.querySelector("[data-schema-editor] .admin-add__title").textContent;
+  holdWhen = (address, method) => method === "GET" && address.startsWith("/api/schemas/");
+  const result = {};
+
+  // An Open whose answer comes after New schema and typing.
+  await waitForSchemaList();
+  openButton("note").click();
+  await waitForHeld(1);
+  button("New schema").click();
+  await waitFor(() => document.querySelector("[data-schema-type-field]"), "the new schema form");
+  type(editorText(), "{\"typed\": true}");
+  await release("/api/schemas/note");
+  result.typed = editorText().value;
+  result.typedHeading = title();
+  button("Back to the list").click();
+  await waitFor(() => !document.querySelector("[data-schema-confirm]").hidden, "the question about the draft");
+  document.querySelector("[data-schema-discard]").click();
+
+  // Two Opens in a row, the first answer arriving last.
+  await waitForSchemaList();
+  openButton("note").click();
+  await waitForHeld(1);
+  openButton("spec").click();
+  await waitForHeld(2);
+  await release("/api/schemas/spec");
+  await release("/api/schemas/note");
+  result.second = editorText().value;
+  result.secondTitle = title();
+  button("Back to the list").click();
+
+  // The same, the second answer arriving last.
+  await waitForSchemaList();
+  openButton("spec").click();
+  await waitForHeld(1);
+  openButton("note").click();
+  await waitForHeld(2);
+  await release("/api/schemas/note");
+  await release("/api/schemas/spec");
+  result.reversed = editorText().value;
+  result.reversedOf = title();
+  button("Back to the list").click();
+
+  // An Open answered after leaving the sub-page and coming back.
+  await waitForSchemaList();
+  openButton("note").click();
+  await waitForHeld(1);
+  await clickSubLink("board", "/config/board");
+  await clickSubLink("relics", "/config/relics");
+  await waitForSchemaList();
+  await release("/api/schemas/note");
+  result.returned = Boolean(document.querySelector("[data-schema-list]"));
+  result.returnedEditor = Boolean(document.querySelector("[data-schema-editor]"));
+  return result;
+})()`}, &result)
+	if result.Typed != "{\"typed\": true}" || result.TypedHeading != "New schema" {
+		t.Errorf("a late Open after New schema left %q under %q", result.Typed, result.TypedHeading)
+	}
+	if result.SecondTitle != "Schema for spec" || result.Second != fakeSpecText {
+		t.Errorf("two Opens, the first answered last, left %q under %q", result.Second, result.SecondTitle)
+	}
+	if result.ReversedOf != "Schema for note" || result.Reversed != "{\n  \"title\": \"two\"\n}\n" {
+		t.Errorf("two Opens, the second answered last, left %q under %q", result.Reversed, result.ReversedOf)
+	}
+	if !result.Returned || result.ReturnedEditor {
+		t.Errorf("a late Open after coming back drew the list %t and the editor %t", result.Returned, result.ReturnedEditor)
+	}
+}
