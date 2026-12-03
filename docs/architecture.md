@@ -837,8 +837,13 @@ local commit, and the current one is the body at the commit replayed onto. Any
 other shape, which only a writer that skipped the command's `--base` check can
 produce, is a `body` conflict with reason `unmergeable`. A save the local fold
 had already ignored, and the fetched side ignores too, changed nothing and is no
-conflict. The replayed commit records the local pack byte for byte except the
-logical clock, the merge operations appended (one for each merged part, in part ID
+conflict. A save whose base names the local commit's parent's body, where that
+body is the same blob under the same label as the one that stands under another
+version, started from the text that stands: its `base` is rewritten to the
+standing version and it replays as an ordinary save, with no merge. This is
+what follows a skipped save both sides made alike. The replayed commit records
+the local pack byte for byte except the logical clock, the bases so rebased, the
+merge operations appended (one for each merged part, in part ID
 order) and the minimum reader. The stale save and its merge are in one commit, so
 they apply together or not at all. A merged text equal to the one that stands
 records no merge.

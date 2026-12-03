@@ -336,6 +336,46 @@ func TestReplayTreatsIdenticalBodiesAsAgreement(t *testing.T) {
 	assertReplayedHistory(t, repo, config, root.Record.State.RelicID, outcome.Next)
 }
 
+// TestASaveOnAnIdenticalSaveReplaysAsAnOrdinarySave has both sides save the
+// same text to one part, and the local side save again on top of its own
+// save before it synchronizes. The second save started from the text that
+// stands, so it replays as an ordinary save rebased onto origin's version: no
+// conflict and no merge.
+func TestASaveOnAnIdenticalSaveReplaysAsAnOrdinarySave(t *testing.T) {
+	t.Parallel()
+	repo, config := relicRepository(t, testrepo.FormatSHA1)
+	p := relicTestPartNumbered(1).withBody("md", []byte("shared text\n"))
+	root := writeRelicRoot(t, repo, config, p)
+	relicID := root.Record.State.RelicID
+	same, after := []byte("the same new text\n"), []byte("the same new text\nand a line saved after it\n")
+	local := relicHistoryFrom(t, repo, config, root,
+		relicOps(relicBodySet(101, p.id, p.id, same)).withBody(p.id, same),
+		relicOps(relicBodySet(102, p.id, relicTestID(101), after)).withBody(p.id, after))
+	remote := relicHistoryFrom(t, repo, config, root, relicOps(relicBodySet(201, p.id, p.id, same)).withBody(p.id, same))
+
+	outcome := replayDivergedSnapshots(t, repo, config, local, remote)
+	requireReplayed(t, outcome)
+	if outcome.Conflict != nil || outcome.ParkedHead != "" || outcome.Skipped != 1 || outcome.Replayed != 1 || len(outcome.Warnings) != 0 {
+		t.Fatalf("outcome = %+v, want no conflict, the identical save skipped, the second save replayed and no warning", outcome)
+	}
+	next := relicCommitAt(t, repo, config, relicID, outcome.Next)
+	if len(next.Operation.Operations) != 1 {
+		t.Fatalf("replayed pack = %+v, want the second save alone and no merge", next.Operation)
+	}
+	save := next.Operation.Operations[0]
+	if save.ID != relicTestID(102) || save.Type != core.RelicOperationPartBodySet || save.Body.Base != relicTestID(201) {
+		t.Fatalf("replayed save = %+v, want %s rebased onto origin's version %s", save, relicTestID(102), relicTestID(201))
+	}
+	part, _ := next.Record.State.Relic.Part(p.id)
+	if part.Body == nil || part.Body.Version != relicTestID(102) {
+		t.Fatalf("body at the next tip = %+v, want the second save's version %s", part.Body, relicTestID(102))
+	}
+	if got := string(relicBlob(t, repo, outcome.Next+":parts/"+p.id+"/body")); got != string(after) {
+		t.Fatalf("body at the next tip = %q, want %q", got, after)
+	}
+	assertReplayedHistory(t, repo, config, relicID, outcome.Next)
+}
+
 func TestReplayStopsAtTheFirstConflictAndKeepsEarlierPacks(t *testing.T) {
 	t.Parallel()
 	repo, config := relicRepository(t, testrepo.FormatSHA1)

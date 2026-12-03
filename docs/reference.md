@@ -3416,6 +3416,12 @@ publishes the result. It reports the relic `reconciled` and one warning,
 `relic-body-merged`, for each part merged. The warning is in `warnings` under
 `--json`. Another clone reads the stored text, and never runs the merge itself.
 
+A save that started from the text that already stands is no stale save, even
+when the version it names is another. When both clones saved the same text and
+bob then saved again on top of his own save, his first save replays as nothing,
+and his second is an ordinary save onto alice's version of that text: no merge,
+no warning. Its `base` is recorded as alice's version, the one it replays onto.
+
 #### How lines are merged
 
 The three texts are the **ancestor** (the version both saves started from), the

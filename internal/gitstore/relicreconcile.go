@@ -18,6 +18,7 @@ import (
 //	        l1 - l2          l1' - l2'   Next
 //
 // l1' records l1's operations byte for byte except the logical clock, the
+// base of a save rebased onto a version holding the text it started from, the
 // merge operations appended and the minimum reader, in a commit of its own
 // whose parent is r2. A pack origin already holds, or that would change
 // nothing, is not written.
@@ -358,10 +359,15 @@ func (r *Repository) replayRelic(
 		pack.HistoryGeneration = parent.Record.State.History.Generation
 		step, err := core.PlanRelicReplay(parent.Record, pack, core.RelicReplayInput{
 			Held: held, SameBody: sameRelicBodies(parent, source, pack),
-			Source: &source.Record, SourceParent: &sourceParent.Record,
+			SameBase: sameRelicBodies(parent, sourceParent, pack),
+			Source:   &source.Record, SourceParent: &sourceParent.Record,
 		})
 		if err != nil {
 			return fail(err)
+		}
+		if len(step.Pack.Operations) > 0 {
+			// A save from a version whose text stands is rebased onto it.
+			pack = step.Pack
 		}
 		replay := pack
 		replay.LogicalClock = parent.Record.State.LogicalClock + 1
@@ -443,8 +449,10 @@ func relicUnappliedOperations(stopped []RelicCommit, named string, held map[stri
 }
 
 // sameRelicBodies says, for each part the pack saves a body for, whether the
-// body the local commit stores for it is the one parent stores: the same blob
-// under the same stored format label.
+// body the local commit (source) stores for it is the one parent stores: the
+// same blob under the same stored format label. Given the local commit's
+// parent as source, it says whether each save started from the text that
+// stands.
 func sameRelicBodies(parent, source RelicCommit, pack core.RelicOperationPack) map[string]bool {
 	same := map[string]bool{}
 	for _, operation := range pack.Operations {

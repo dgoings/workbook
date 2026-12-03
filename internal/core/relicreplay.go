@@ -15,9 +15,14 @@ import (
 // commit the pack was first recorded in, and SourceParent the state of that
 // commit's parent: a stale body save is merged from them (rule 4). Without
 // both, a stale save is a body conflict that cannot be merged.
+// SameBase[partID] is true when the source parent's body for the part equals
+// the parent's, by blob and stored format label: a save from the source
+// parent's version then started from the text that stands, and is rebased
+// onto it (rule 4).
 type RelicReplayInput struct {
 	Held                 map[string]RelicOperation
 	SameBody             map[string]bool
+	SameBase             map[string]bool
 	Source, SourceParent *RelicRecord
 }
 
@@ -39,14 +44,17 @@ type RelicBodyMergeNeed struct {
 // is the ID of the pack's operation that Conflict names. Merges is set,
 // sorted by part, when the pack's stale body saves have to be merged before it
 // is written; Conflict, Skip and Record are then zero, and the caller reads the
-// texts, merges them with MergeRelicBody and folds the pack with
-// AppendRelicBodyMerges.
+// texts, merges them with MergeRelicBody and folds Pack with
+// AppendRelicBodyMerges. Pack, set with Record or Merges, is the pack to
+// write: the local pack with any save rebased under rule 4, at the local
+// pack's clock.
 type RelicReplayStep struct {
 	Skip              bool
 	Conflict          *RelicConflict
 	ConflictOperation string
 	Record            RelicRecord
 	Merges            []RelicBodyMergeNeed
+	Pack              RelicOperationPack
 }
 
 // PlanRelicReplay decides what replaying one local pack onto parent does. It
@@ -66,7 +74,10 @@ type RelicReplayStep struct {
 //     part gone, so it replays as the no-op the fold makes it.
 //  4. A body save the local fold took but the fold onto parent would not is
 //     stale. When the saved body equals the parent's, the two sides agree and
-//     the fold ignores it. Otherwise, given Source and SourceParent, the
+//     the fold ignores it. When instead the body it started from, the source
+//     parent's, equals the parent's (SameBase), it started from the text that
+//     stands: its base is rebased onto the parent's version, and it replays
+//     as an ordinary save, as after a save both sides made alike was skipped. Otherwise, given Source and SourceParent, the
 //     part's body is merged (Merges) when every save of the part the local
 //     fold took is stale onto parent and every one it ignored is ignored
 //     there too. Any other shape, which no honest writer makes, stops on a
@@ -105,6 +116,10 @@ func PlanRelicReplay(parent RelicRecord, pack RelicOperationPack, input RelicRep
 		}, nil
 	}
 
+	original := pack
+	if input.Source != nil && input.SourceParent != nil {
+		pack = rebaseRelicBodySaves(parent.State.Relic, input.SourceParent.State.Relic, pack, input.SameBody, input.SameBase)
+	}
 	child := pack
 	child.LogicalClock = parent.State.LogicalClock + 1
 	record, err := ApplyRelic(&parent, child)
@@ -119,9 +134,9 @@ func PlanRelicReplay(parent RelicRecord, pack RelicOperationPack, input RelicRep
 		if stale != nil {
 			return unmergeableRelicBody(relicID, stale.Part, stale.ID), nil
 		}
-		return RelicReplayStep{Record: record}, nil
+		return RelicReplayStep{Record: record, Pack: pack}, nil
 	}
-	needs, unmergeable, err := planRelicBodyMerges(parent.State.Relic, *input.SourceParent, *input.Source, pack, input.SameBody)
+	needs, unmergeable, err := planRelicBodyMerges(parent.State.Relic, *input.SourceParent, *input.Source, original, pack, input.SameBody)
 	if err != nil {
 		return RelicReplayStep{}, relicReplayError(relicID, err)
 	}
@@ -129,9 +144,42 @@ func PlanRelicReplay(parent RelicRecord, pack RelicOperationPack, input RelicRep
 		return unmergeableRelicBody(relicID, unmergeable.Part, unmergeable.ID), nil
 	}
 	if len(needs) > 0 {
-		return RelicReplayStep{Merges: needs}, nil
+		return RelicReplayStep{Merges: needs, Pack: pack}, nil
 	}
-	return RelicReplayStep{Record: record}, nil
+	return RelicReplayStep{Record: record, Pack: pack}, nil
+}
+
+// rebaseRelicBodySaves is the rebase of rule 4: each part.body.set or
+// part.body.merge whose base is the source parent's version of its part,
+// where that body is the parent's text (sameBase) under another version and
+// the save's own body is not (sameBody), gets the parent's version as its
+// base. The save started from the text that stands, so the fold onto parent
+// takes it as the local fold did. The caller's pack is left as it was.
+func rebaseRelicBodySaves(parent, sourceParent RelicData, pack RelicOperationPack, sameBody, sameBase map[string]bool) RelicOperationPack {
+	var operations []RelicOperation
+	for index, operation := range pack.Operations {
+		if operation.Type != RelicOperationPartBodySet && operation.Type != RelicOperationPartBodyMerge {
+			continue
+		}
+		if !sameBase[operation.Part] || sameBody[operation.Part] {
+			continue
+		}
+		local, standing := relicPartBodyOf(sourceParent, operation.Part), relicPartBodyOf(parent, operation.Part)
+		if local.Version == "" || standing.Version == "" || local.Version == standing.Version || operation.Body.Base != local.Version {
+			continue
+		}
+		if operations == nil {
+			operations = append([]RelicOperation(nil), pack.Operations...)
+		}
+		body := *operation.Body
+		body.Base = standing.Version
+		operations[index].Body = &body
+	}
+	if operations == nil {
+		return pack
+	}
+	pack.Operations = operations
+	return pack
 }
 
 // unmergeableRelicBody is the step that stops on a body conflict no merge can
@@ -157,18 +205,20 @@ func unmergeableRelicBody(relicID, part, operation string) RelicReplayStep {
 //
 // The merge takes the source parent's body as the ancestor, parent's as the
 // current one and the source's as the other, so OtherOperation, the last save
-// the local fold took, is the source's body version.
+// the local fold took, is the source's body version. original is the pack as
+// the local fold took it and pack as it replays, with any save rebased; the
+// two differ only in bases.
 func planRelicBodyMerges(
 	parent RelicData,
 	sourceParent, source RelicRecord,
-	pack RelicOperationPack,
+	original, pack RelicOperationPack,
 	sameBody map[string]bool,
 ) ([]RelicBodyMergeNeed, *RelicOperation, error) {
 	onParent, err := relicBodySavesTaken(parent, pack)
 	if err != nil {
 		return nil, nil, err
 	}
-	locally, err := relicBodySavesTaken(sourceParent.State.Relic, pack)
+	locally, err := relicBodySavesTaken(sourceParent.State.Relic, original)
 	if err != nil {
 		return nil, nil, err
 	}

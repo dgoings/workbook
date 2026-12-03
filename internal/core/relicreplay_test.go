@@ -968,6 +968,41 @@ func relicMergeReplayInput(t *testing.T, sourceParent RelicRecord, pack RelicOpe
 	return RelicReplayInput{Source: &source, SourceParent: &sourceParent}
 }
 
+func TestPlanReplayRebasesASaveFromTheTextThatStands(t *testing.T) {
+	golden := goldenRelicRecord(t)
+	mine, theirs, next := relicTestID(410), relicTestID(411), relicTestID(412)
+	// Both sides saved the same text; this clone then saved again from its
+	// own version of it.
+	sourceParent := mustApplyRelic(t, golden, relicFoldPack(2, relicSaveOp(mine, relicDocPartA, relicDocPartA, 20)))
+	parent := mustApplyRelic(t, golden, relicFoldPack(2, relicSaveOp(theirs, relicDocPartA, relicDocPartA, 20)))
+	pack := relicFoldPack(3, relicSaveOp(next, relicDocPartA, mine, 30))
+
+	input := relicMergeReplayInput(t, sourceParent, pack)
+	input.SameBase = map[string]bool{relicDocPartA: true}
+	step := replayStepFor(t, parent, pack, input)
+	requireReplayApplied(t, "a save from the text that stands", parent, step)
+	if step.Merges != nil {
+		t.Fatalf("merges = %#v, want none", step.Merges)
+	}
+	if got := step.Pack.Operations[0].Body.Base; got != theirs {
+		t.Fatalf("replayed base = %s, want the standing version %s", got, theirs)
+	}
+	if pack.Operations[0].Body.Base != mine {
+		t.Fatalf("the caller's pack was changed: base %s", pack.Operations[0].Body.Base)
+	}
+	part, _ := step.Record.State.Relic.Part(relicDocPartA)
+	if part.Body == nil || part.Body.Version != next {
+		t.Fatalf("body = %+v, want version %s", part.Body, next)
+	}
+
+	t.Run("a base whose text does not stand still merges", func(t *testing.T) {
+		step := replayStepFor(t, parent, pack, relicMergeReplayInput(t, sourceParent, pack))
+		if len(step.Merges) != 1 || step.Pack.Operations[0].Body.Base != mine {
+			t.Fatalf("step = %#v, want one merge and the base kept", step)
+		}
+	})
+}
+
 func TestPlanReplayAsksToMergeAStaleSave(t *testing.T) {
 	golden := goldenRelicRecord(t)
 	theirs, ours := relicTestID(400), relicTestID(401)
