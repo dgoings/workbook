@@ -821,3 +821,32 @@ func TestACacheWithoutDescriptionMergesIsDiscarded(t *testing.T) {
 		assertHistoryEqualsGit(t, store, repository, config, created.ID, after)
 	})
 }
+
+// TaskHistoryAt reads the chain through the head it is given, the head a
+// show just read, even after another writer moved the task's ref.
+func TestTaskHistoryAtEndsAtTheHeadItIsGiven(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repository, config := initializeWorkbook(t)
+	created := createTask(t, repository, config, "Initial title")
+	store, err := openForTest(t, ctx, repository, config)
+	if err != nil {
+		t.Fatalf("Open() error = %v", err)
+	}
+	snapshot, err := store.Get(ctx, config, created.ID)
+	if err != nil {
+		t.Fatalf("Get() error = %v", err)
+	}
+	advanceTaskTitle(t, repository, config, created.ID, "Second title", 0)
+
+	history, err := store.TaskHistoryAt(ctx, config, created.ID, snapshot.Head)
+	if err != nil {
+		t.Fatalf("TaskHistoryAt() error = %v", err)
+	}
+	if len(history.Entries) != 1 {
+		t.Fatalf("history = %d entries, want the create alone", len(history.Entries))
+	}
+	if got := titleAt(t, config, history); got != "Initial title" {
+		t.Fatalf("replayed title = %q, want %q", got, "Initial title")
+	}
+}

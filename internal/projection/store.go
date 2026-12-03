@@ -487,6 +487,36 @@ func (s *Store) TaskHistory(ctx context.Context, config core.ProjectConfig, task
 	return history, err
 }
 
+// TaskHistoryAt returns one task's recorded operation packs through head, a
+// head this store has just answered for the task, without inspecting the
+// task's ref again: a caller that read the task a moment ago, as workbook show
+// does, wants the history of the task it holds, which ends at that head even
+// when another writer has moved the ref since.
+func (s *Store) TaskHistoryAt(ctx context.Context, config core.ProjectConfig, taskID, head string) (core.TaskHistory, error) {
+	if err := s.validateConfig(config); err != nil {
+		return core.TaskHistory{}, err
+	}
+	if err := core.ValidateTaskIDShape(taskID); err != nil {
+		return core.TaskHistory{}, core.Wrap(core.CategoryValidation, "task ID is invalid", err)
+	}
+	var history core.TaskHistory
+	err := s.withActiveDatabase(ctx, func(ctx context.Context) error {
+		projected, found, err := s.readProjectedHistory(ctx, taskID, head)
+		if err != nil {
+			return err
+		}
+		if !found {
+			projected, err = s.gitHistory(ctx, taskID, head)
+			if err != nil {
+				return err
+			}
+		}
+		history = projected
+		return nil
+	})
+	return history, err
+}
+
 // CommitHistory returns the chain ending at one named commit object.
 //
 // The fallback to Git is gated per commit as well as per task. The projection

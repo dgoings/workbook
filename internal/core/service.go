@@ -728,7 +728,7 @@ func (s Service) ShowDetail(ctx context.Context, idOrPrefix string, options Show
 	// rather than refusing a plain read.
 	var trace CommentTrace
 	if s.History != nil {
-		history, err := s.History.TaskHistory(ctx, s.Config, detail.ID)
+		history, err := s.taskHistoryOf(ctx, snapshot)
 		if err != nil {
 			return TaskDetail{}, err
 		}
@@ -751,6 +751,15 @@ func (s Service) ShowDetail(ctx context.Context, idOrPrefix string, options Show
 		detail.Comparison = &comparison
 	}
 	return detail, nil
+}
+
+// taskHistoryOf reads the chain of the task snapshot holds, through the head
+// it was read at when the source can, so a show inspects the task's ref once.
+func (s Service) taskHistoryOf(ctx context.Context, snapshot Snapshot) (TaskHistory, error) {
+	if at, ok := s.History.(TaskHistoryAtSource); ok && snapshot.Head != "" {
+		return at.TaskHistoryAt(ctx, s.Config, snapshot.State.TaskID, snapshot.Head)
+	}
+	return s.History.TaskHistory(ctx, s.Config, snapshot.State.TaskID)
 }
 
 // compare diffs the two named commits in the order given, the way git diff

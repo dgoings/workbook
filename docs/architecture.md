@@ -2415,8 +2415,13 @@ is repaired.
 Only relic reads, `workbook show <task>` and `workbook rebuild` read relic
 refs. `workbook show` is the one task command that does: it runs the relic
 pass to list the relics that link to the task, which costs every `show`, in
-every repository, a listing of the relic refs even when there are none, and
-a second task-ref listing; it never fails because of a relic. `list`, `next`,
+every repository, one listing of the relic refs, even when there are none:
+reading the refs is the only way to know a checkout holds no relic, since
+Workbook never reads refs as files. The show reads the task's history through
+the head it has just read instead of inspecting the task's ref again, so a
+warm `show` in a repository with no relics starts the same nine Git processes
+0.7.0, the last release before relics, started, a count a test pins. It never
+fails because of a relic. `list`, `next`,
 the board and the other task paths read none; the web API's
 `GET /api/tasks/<id>` does not list relic links. Neither does the automatic
 rebuild a missing or outdated cache triggers: after a cache loss the

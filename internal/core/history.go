@@ -55,6 +55,13 @@ type TaskHistorySource interface {
 	CommitHistory(context.Context, ProjectConfig, string, string) (TaskHistory, error)
 }
 
+// TaskHistoryAtSource is a TaskHistorySource that can read a task's chain
+// through a head the caller has just read, without looking at the task's ref
+// again.
+type TaskHistoryAtSource interface {
+	TaskHistoryAt(ctx context.Context, config ProjectConfig, taskID, head string) (TaskHistory, error)
+}
+
 // ChangeKind names how one field moved.
 type ChangeKind string
 
