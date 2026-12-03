@@ -646,8 +646,8 @@ func TestMergeLinesApproximateIsTooManyChanges(t *testing.T) {
 	}
 }
 
-// LineDiff searches with no work budget, so story 10's hunks are unchanged,
-// and a budget large enough for the search gives the same edit script.
+// A work budget large enough for the search gives the same edit script as
+// none, so LineDiff's hunks are unchanged wherever its search fits the budget.
 func TestLineDiffUnchangedByBudget(t *testing.T) {
 	base := numberedLines(30, "%d\n")
 	for _, test := range []struct {

@@ -17,10 +17,10 @@ const (
 	LineMergeTooLarge LineMergeReason = "too-large"
 )
 
-// maxLineMergeWork bounds each of a merge's two diffs: the Myers diagonal
-// visits plus snake comparisons it may make. It is a count, not a clock, so
-// the same texts give the same answer on every machine. It may be raised,
-// never lowered.
+// maxLineMergeWork bounds each of a merge's two diffs, and the line diff
+// LineDiff shows: the Myers diagonal visits plus snake comparisons it may
+// make. It is a count, not a clock, so the same texts give the same answer on
+// every machine. It may be raised, never lowered.
 const maxLineMergeWork = 1 << 26
 
 // LineMergeLimits bounds a merge. EditLines is the inserted plus deleted

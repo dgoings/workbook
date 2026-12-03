@@ -796,7 +796,9 @@ save's text is stored only when a [merge](#merged-bodies) took it in. Nothing
 derived is stored: no diff, no cached text, no index table. The two versions a diff compares are read from Git by commit, and
 only the part objects whose IDs differ between them are opened, so equal
 `fields.json` or `body` object IDs cost no read. A line diff is computed on each
-run and bounded; see [History and diffs](reference.md#history-and-diffs).
+run and bounded by changed lines and by the merge's step budget, a count that
+keeps a body of repeated short lines from taking seconds; see [History and
+diffs](reference.md#history-and-diffs).
 
 #### Merged bodies
 

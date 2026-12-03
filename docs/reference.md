@@ -1741,10 +1741,14 @@ side-by-side view. Anything else, a larger number included, is `invocation`
 (exit `2`): `relic diff --context must be a whole number or "all"`.
 
 The line search is bounded at 2,000 inserted plus deleted lines, counted after
-the lines the two bodies share at the start and end are set aside. Past that,
-what differs is one run of deleted lines and one of inserted lines, and the body
+the lines the two bodies share at the start and end are set aside, and at a work
+budget of 67,108,864 steps (2^26), the one a [merge](#merged-bodies) uses. Text
+of many repeated short lines can pass the budget with few changed lines, because
+the search then compares far more lines than it changes. Past either bound, what
+differs is one run of deleted lines and one of inserted lines, and the body
 carries `approximate`, which only JSON reports. The hunks still rebuild both
-texts.
+texts. The budget is a count of steps, not a time limit, so the same two bodies
+give the same diff on every machine.
 
 In text output, each body line keeps its spaces, tabs and indentation, and every
 other control character, escape sequences included, becomes a space, as `relic
