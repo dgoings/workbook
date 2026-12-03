@@ -818,10 +818,12 @@ when it has no body.
 belong to it until the next group starts. `--title`, `--set`, `--set-json` and
 `--clear` always act on the relic, wherever they are typed, even between a
 group's options: `--part P --field a=b --clear old` clears the relic's
-property `old`, and `--clear-field old` is what clears a field of the part. `--part` takes a part ID, a prefix, or a whole part address
-of the relic being changed. Every other part option (`--move-part`,
-`--remove-part`, `--restore-part`, `--before` and `--after`) takes a part ID
-or a prefix, not an address.
+property `old`, and `--clear-field old` is what clears a field of the part. Every option that
+names a part (`--part`, `--move-part`, `--remove-part`, `--restore-part`,
+`--before` and `--after`) takes a part ID, a prefix, or a whole part address
+`<relic>#<part>`, as `relic show` prints it, of the relic being changed. An
+address that names another relic is `validation` (exit `5`), and nothing is
+recorded.
 
 **All or nothing.** The changes apply in the order given, and each one sees
 the ones before it. They are recorded together as one commit, or, when any one
