@@ -38,6 +38,14 @@ func writeRelicMutation(stdout io.Writer, command string, result core.RelicMutat
 		}
 		fmt.Fprintf(stdout, "part\t%s\t%s\t%s\n", part.ID, singleLine(part.Type), version)
 	}
+	for _, link := range result.Links {
+		from := link.From
+		if from == "" {
+			from = "relic"
+		}
+		fmt.Fprintf(stdout, "link\t%s\t%s\t%s\t%s\n",
+			singleLine(link.ID), singleLine(from), singleLine(link.Rel), singleLine(link.To.Address()))
+	}
 }
 
 // writeRelicList prints one line per relic. A retired relic, which only relic

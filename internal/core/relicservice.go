@@ -83,10 +83,14 @@ type RelicSummary struct {
 // holds the parts the command added or edited, in command order, without
 // body text.
 type RelicMutationResult struct {
-	Relic    RelicSummary        `json:"relic"`
-	Parts    []RelicDocumentPart `json:"parts"`
-	Changed  bool                `json:"changed"`
-	Warnings []Warning           `json:"warnings,omitempty"`
+	Relic RelicSummary        `json:"relic"`
+	Parts []RelicDocumentPart `json:"parts"`
+	// Links holds each link a relic update added, in the order added, so the
+	// new link's ID can be read without a relic show. It is absent when the
+	// command added none.
+	Links    []RelicLink `json:"links,omitempty"`
+	Changed  bool        `json:"changed"`
+	Warnings []Warning   `json:"warnings,omitempty"`
 }
 
 // RelicBodyInput is a body to save: its format label and its exact bytes.

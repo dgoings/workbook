@@ -152,7 +152,11 @@ func (u *relicUpdate) addLink(ctx context.Context, edit RelicEdit) error {
 			return err
 		}
 	}
-	return u.record(RelicOperation{Type: RelicOperationLinkAdd, Link: &change})
+	if err := u.record(RelicOperation{Type: RelicOperationLinkAdd, Link: &change}); err != nil {
+		return err
+	}
+	u.addedLinks = append(u.addedLinks, u.operations[len(u.operations)-1].ID)
+	return nil
 }
 
 // linkTarget resolves what an add-link points at, and for a relic target the

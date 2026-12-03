@@ -811,7 +811,8 @@ Sync:	completed
 
 After the relic's line, the output has one `part` line for each part the
 command added or edited: the part's ID, its type, and its body version, or `-`
-when it has no body.
+when it has no body. Then it has one `link` line for each
+[link](#links) the command added.
 
 **Groups.** `--add-part`, `--part`, `--move-part`, `--remove-part` and
 `--restore-part` each start a group, and the part options typed after one
@@ -3962,6 +3963,8 @@ workbook relic show WB-R-01M87F0S
 WB-01M87F2JJT7ERPBSGFX8XTZ4NW	backlog	medium	Bundle the old history
 Sync:	completed
 WB-R-01M87F0SQYHP3HCR4QEN3RTVEX	spec	Task archive compaction, second draft
+link	01M87F2KNMJKQA2AYXXF2ZQ5C4	relic	implemented-by	WB-01M87F19RB1PVEE87F7PS1D1FJ
+link	01M87F2KR522KBJ4CWWSRHRY4G	01M87F0T8ZDXPZV8WNS006CBKV	implemented-by	WB-01M87F2JJT7ERPBSGFX8XTZ4NW
 Sync:	completed
 WB-R-01M87F0SQYHP3HCR4QEN3RTVEX	spec	Task archive compaction, second draft
 Author:	alice@example.com
@@ -3984,6 +3987,13 @@ Links:
 	01M87F2KR522KBJ4CWWSRHRY4G	01M87F0T8ZDXPZV8WNS006CBKV	implemented-by	WB-01M87F2JJT7ERPBSGFX8XTZ4NW
 ```
 
+The update prints a `link` line for each link it added, after any `part`
+lines: the link's ID, the part it is from or `relic`, its relationship and its
+target. In JSON the same links are in `data.links`, each as `relic show`
+gives it, with `id`, `from` when it is from a part, `to`, `rel`, `seen` on a
+link to a relic, and `pointer` when it has one. A command that added no link
+has no `link` line and no `links` member.
+
 Linking what is already linked records nothing and says `No change`, so a
 retried command is safe. "Already linked" means a live link from the same part,
 or the whole relic, to the same target with the same relationship and the same
@@ -3999,6 +4009,7 @@ workbook relic update WB-R-01M87F0Y --link WB-01M87F19RB1 --rel relates-to
 No change: WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
 Sync:	completed
 WB-R-01M87F0YHZ1852KPS55KCDPXG2	plan	Release checklist
+link	01M87F2PV71CCDX34JPK969NYV	relic	relates-to	WB-01M87F19RB1PVEE87F7PS1D1FJ
 Sync:	completed
 ```
 
@@ -4161,6 +4172,8 @@ workbook relic show WB-R-01M8FN85STWE68X6WXYBK12G6S
 
 ```text
 WB-R-01M8FN85STWE68X6WXYBK12G6S	decision	Compaction decisions
+link	01M8FN87W70YSQJZZ1W3QWZFP3	01M8FN868BEYH85QMKCDZSHEF9	decided-at	WB-R-01M8FN84TVRA8YFQ4FENFPRMGQ#01M8FN858Z0EF1171XEDKQWXSD
+link	01M8FN87YBDVCRJT1GRCRP84BJ	01M8FN868BEYH85QMKCDZSHEF9	modifies	WB-R-01M8FN86RAKFKPJDR4T3Q7BGGJ#01M8FN8772W3QXG36RN5GEVFYS
 Sync:	completed
 WB-R-01M8FN85STWE68X6WXYBK12G6S	decision	Compaction decisions
 Author:	alice@example.com
@@ -4461,6 +4474,7 @@ workbook relic update WB-R-01M8FN85STWE68X6WXYBK12G6S --link 'WB-R-01M8FN8DSNNHC
 
 ```text
 WB-R-01M8FN85STWE68X6WXYBK12G6S	decision	Compaction decisions
+link	01M8FN8EJ9QX4F3MEMV3WRS7DB	01M8FN868BEYH85QMKCDZSHEF9	decided-at	WB-R-01M8FN8DSNNHC6QHS5BAHS1BFB#01M8FN8E1HRAB6EHHY20AY8F4D
 Sync:	completed
 WB-R-01M8FN85STWE68X6WXYBK12G6S	decision	Compaction decisions
 Author:	alice@example.com
@@ -4542,8 +4556,8 @@ read and changed, and any link can be removed.
 `--unlink <link>` removes one link, named by its ID or an unambiguous prefix of
 it, by recording a `link.remove` that names the ID. The
 link is no longer in `links.json`; its `link.add` stays in the history.
-`relic update --json` reports the relic as any update does, with no link
-member, so read a new link's ID from `relic show`. A full-length link ID the
+`relic update --json` reports each link it added in `links`, so a new link's
+ID needs no `relic show`. A full-length link ID the
 relic does not hold records nothing, so a retry after the link is gone is
 safe, and so is a mistyped full-length ID, which is not reported. A shorter
 prefix that matches no link is `not-found` (exit `4`), and one that matches
@@ -4564,7 +4578,7 @@ WB-R-01M87F0SQYHP3HCR4QEN3RTVEX	spec	Task archive compaction, second draft
 Sync:	completed
 [{"id":"01M87F2Z6246AY8E00388DH9SS","type":"link.remove","linkId":"01M87F2KNMJKQA2AYXXF2ZQ5C4"}]
 {"format":"workbook.relic-links","version":1,"links":[{"id":"01M87F2KR522KBJ4CWWSRHRY4G","from":"01M87F0T8ZDXPZV8WNS006CBKV","to":{"task":"WB-01M87F2JJT7ERPBSGFX8XTZ4NW"},"rel":"implemented-by"}]}
-{"relic":{"id":"WB-R-01M87F0SQYHP3HCR4QEN3RTVEX","head":"ecab03238f99a74eb0366e7dbd69e889028f623a","title":"Task archive compaction, second draft","type":"spec","schema":{"type":"spec","id":"workbook:spec:1","builtIn":true},"author":"alice@example.com","retired":false,"deleted":false,"compacted":null,"createdAt":"2026-11-24T19:02:45.75869Z","updatedAt":"2026-11-24T19:03:58.380464Z","parts":2},"parts":[],"changed":true}
+{"relic":{"id":"WB-R-01M87F0SQYHP3HCR4QEN3RTVEX","head":"ecab03238f99a74eb0366e7dbd69e889028f623a","title":"Task archive compaction, second draft","type":"spec","schema":{"type":"spec","id":"workbook:spec:1","builtIn":true},"author":"alice@example.com","retired":false,"deleted":false,"compacted":null,"createdAt":"2026-11-24T19:02:45.75869Z","updatedAt":"2026-11-24T19:03:58.380464Z","parts":2},"parts":[],"links":[{"id":"01M87F30NCBXBZXB7160GW3MB7","to":{"task":"WB-01M87F19RB1PVEE87F7PS1D1FJ"},"rel":"implemented-by"}],"changed":true}
 No change: WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
 Sync:	completed
 workbook: relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX has no link "01M0000"
@@ -4622,12 +4636,14 @@ contacts a remote or reports a `sync`.
 `relic create`, `relic update`, `relic migrate`, `relic delete`,
 `relic restore`, `relic retire` and `relic unretire` report the same three
 members, as in the `--add-part` result under
-[Part order](#part-order):
+[Part order](#part-order), and `relic update` a fourth, `links`, when it added
+a link:
 
 | Member | Value |
 | --- | --- |
 | `relic` | The relic after the command, with the members `relic list --json` gives, never `behind`. `conformance` and `schemaProblem` are given by `create` and `migrate` only; see [Conformance](#conformance). |
 | `parts` | The parts the command added or edited, in the order it first changed them, each with `id`, `type`, `position`, `fields`, and `body` without its content. A part that was only moved, removed or restored is not listed. Always present, and empty when there is none. |
+| `links` | `relic update` only: each link the command added, in the order given, with the members a link has in `relic show --json` (`id`, `from` when it is from a part, `to`, `rel`, `seen` on a link to a relic, and `pointer` when it has one). Absent when the command added no link, including a `--link` that matched a link already there. See [Links](#links). |
 | `changed` | `false` when the command recorded nothing. |
 
 Those seven commands also report, in the envelope's `sync` member, the fetch

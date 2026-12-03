@@ -272,6 +272,12 @@ func (s RelicService) Update(ctx context.Context, idOrPrefix string, edits []Rel
 		part, _ := written.Record.State.Relic.Part(partID)
 		result.Parts = append(result.Parts, newRelicDocumentPart(part, RelicPartContent{Fields: fields[partID]}))
 	}
+	// A link a later --unlink in the same command took away is not reported.
+	for _, linkID := range update.addedLinks {
+		if link, live := update.links.Link(linkID); live {
+			result.Links = append(result.Links, link)
+		}
+	}
 	return result, nil
 }
 
@@ -506,6 +512,8 @@ type relicUpdate struct {
 	// changed lists the parts an edit added or edited, in the order first
 	// changed.
 	changed []string
+	// addedLinks lists the ID of each link an edit added, in order.
+	addedLinks []string
 	// heads and targets are what add-link edits read of other relics: the
 	// relic heads, listed once, and each relic linked to, read once.
 	heads   []RelicHead
