@@ -94,21 +94,14 @@ func (r *Repository) ReadTaskOperations(
 		return results, nil
 	}
 
-	graph, err := r.parentGraphFor(ctx, requests, walkable)
+	chains, boundaries, err := r.walkRequestedChains(ctx, requests, walkable)
 	if err != nil {
 		return nil, err
 	}
-
-	chains := make([][]historyCandidate, len(requests))
 	var heads []TaskHead
 	for _, index := range walkable {
-		chain, boundaryReached, err := walkCommitChain(graph, requests[index], index)
-		if err != nil {
-			return nil, err
-		}
-		chains[index] = chain
-		results[index].BoundaryReached = boundaryReached
-		for _, candidate := range chain {
+		results[index].BoundaryReached = boundaries[index]
+		for _, candidate := range chains[index] {
 			heads = append(heads, TaskHead{TaskID: requests[index].Head.TaskID, ObjectID: candidate.objectID})
 		}
 	}
@@ -243,14 +236,22 @@ func (r *Repository) presentCommits(ctx context.Context, requests []TaskHistoryR
 	return present, nil
 }
 
+// parentGraphFor lists the parents of the commits in the requested histories.
+// A bounded listing ends each history at its StopAt: Git lists only the
+// commits that no StopAt reaches, so the graph is not whole, and only a walk
+// that stays inside it may use it. An unbounded listing is checked whole.
 func (r *Repository) parentGraphFor(
 	ctx context.Context,
 	requests []TaskHistoryRequest,
 	indexes []int,
+	bounded bool,
 ) (map[string][]string, error) {
 	var input bytes.Buffer
 	for _, index := range indexes {
 		fmt.Fprintln(&input, requests[index].Head.ObjectID)
+		if bounded && requests[index].StopAt != "" {
+			fmt.Fprintln(&input, "^"+requests[index].StopAt)
+		}
 	}
 	output, err := r.Git(ctx, input.Bytes(), "rev-list", "--reverse", "--topo-order", "--parents", "--stdin")
 	if err != nil {
@@ -269,6 +270,9 @@ func (r *Repository) parentGraphFor(
 				return nil, core.Wrap(core.CategoryCorruptData, "Git returned an invalid history graph object ID", err)
 			}
 		}
+	}
+	if bounded {
+		return graph, nil
 	}
 	if err := validateCompleteParentGraph(graph); err != nil {
 		return nil, err

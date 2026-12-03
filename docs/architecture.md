@@ -2207,6 +2207,29 @@ operation rows and reprojects the returned chain instead. Refresh and rebuild
 therefore scale with operation count rather than task count, as the
 projection-refresh benchmark family measures.
 
+To find those commits Git is asked for the parents of each changed task's new
+commits only: the listing names the new head and excludes, with `^`, the head
+the projection holds, so one new commit is one commit listed however long the
+history is. The walk then follows first parents from the new head. If it
+reaches a commit the listing left out before it reaches the projected head or
+a root, the new head does not descend from the projected one, as after a
+replay, and that task is listed and walked again over its whole history. A
+compacted task's checkpoint has no parent, so its bounded walk already reaches
+the root. Git refuses the bounded listing when the projected head is no longer
+in the repository, and the whole listing is made instead. A first index, which
+holds no head, lists the whole history, as before. `workbook validate` resumes
+from its last valid commit the same way. The relic pass below lists a changed
+relic's history the same way, ending at the commit its rows end at.
+
+```text
+indexed:  c1 <- c2 <- ... <- c1000            (rows end at c1000)
+advance:  ... <- c1000 <- c1001               rev-list c1001 ^c1000  -> c1001
+replay:   ... <- c999 <- c1000'               rev-list c1000' ^c1000 -> c1000'
+          (c999 is outside the listing: list c1000' whole and replace the rows)
+merge:    M(first parent c1000', second c1000) is walked along first parents,
+          so it is the replay case; M(first c1000, second x) stops at c1000.
+```
+
 Several readers refresh one cache at once: the requests a board is answering
 together, a command-line user beside it, a board in another worktree, and a
 background synchronization. A refresh reads the rows it holds, lists the task
@@ -2596,6 +2619,45 @@ changes this today, and no change is decided.
    a released Workbook wrote. Every row that measures a limit met its budget, the 1 MiB
    body and 2,000-part relic among them, and the 16 MiB live-body limit was
    written, read and edited with medians under 400 ms.
+
+### Long histories
+
+Two scenarios of the default run measure one change to a record whose
+history is long, and report what Git was asked to list for it. They share one
+repository: a task of 1,000 commits, written by the fixture's fast import, and
+a relic of 1,000 commits, created and then retitled 999 times through the
+relic service, both indexed once before the first sample.
+
+- `task-change-long-history` appends one operation to the task outside the
+  timing and times the `workbook list --json` that indexes it.
+- `relic-change-long-history` retitles the relic outside the timing and times
+  the `workbook relic list --json` that indexes it.
+
+```sh
+scripts/benchmark.sh --scenario task-change-long-history --scenario relic-change-long-history
+```
+
+After the timed samples each scenario makes one more change and indexes it
+with `git` on `PATH` replaced by a wrapper that records, for every `rev-list`
+the command starts, the tips and the `^` exclusions it was given and the
+commits it printed. The report's "Long histories" table totals them. The
+record has more than 1,000 commits by then, one for each sample.
+
+Before and after the index ended its listing at the last indexed commit, with
+`--samples 5` on a shared machine whose load average was about 20 during the
+first run and 3 to 12 during the second, at the commits that measured and made
+the change:
+
+| Scenario | Commits listed, before | after | Median, before | after |
+| --- | ---: | ---: | ---: | ---: |
+| `relic-change-long-history` | 1,006 | 1 | 206 ms | 188 ms |
+| `task-change-long-history` | 1,007 | 2 | 153 ms | 175 ms |
+
+The task's second listing is a check that the new head descends from the
+projected one, which was already bounded. The medians are within the noise of
+that machine: listing 1,000 commits costs Git a few milliseconds, and what the
+change removes is the growth with the history, not time a run of this size can
+see. A quiet run replaces these figures.
 
 ## Bootstrap and portability
 
