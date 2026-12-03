@@ -386,15 +386,16 @@ func (r *Repository) moveTasks(ctx context.Context, config core.ProjectConfig, o
 			})
 		}
 	}
-	if len(carried.conflicts) > 0 {
-		return result, setAsideRefusal(from, to.Name, carried.conflicts)
-	}
 	// A relic whose local changes could not be replayed, onto the old place's
 	// history or the new place's, had its local tip parked in this checkout.
 	// The run is verified, and it reports them as a sync does, so a person
-	// looks at them before --clean-up runs.
+	// looks at them before --clean-up runs. A run that also set task edits
+	// aside names them in that refusal, which is all a command prints.
 	for _, run := range []SyncRunResult{result.Copy, result.Recopy} {
 		relicConflicts = append(relicConflicts, run.Fetch.RelicConflicts...)
+	}
+	if len(carried.conflicts) > 0 {
+		return result, setAsideRefusal(from, to.Name, carried.conflicts, relicConflicts)
 	}
 	if len(relicConflicts) > 0 {
 		return result, core.RelicConflictError(relicConflicts)
@@ -416,8 +417,9 @@ type moveConflict struct {
 // setAsideRefusal is the exit-8 report of a run that set edits aside: which
 // tasks, why each could not be applied, where its text is kept and what the
 // person does about it. The old place's edits are the ones that could not
-// apply, and the new place's history is what they met.
-func setAsideRefusal(from, to string, conflicts []moveConflict) error {
+// apply, and the new place's history is what they met. Each relic whose
+// replay the run stopped is named after them, one line apiece.
+func setAsideRefusal(from, to string, conflicts []moveConflict, relicConflicts []core.RelicConflict) error {
 	lines := make([]string, 0, len(conflicts))
 	refs := make([]string, 0, len(conflicts))
 	atDestination := 0
@@ -436,12 +438,20 @@ func setAsideRefusal(from, to string, conflicts []moveConflict) error {
 		lead = fmt.Sprintf("edits to %d task(s) could not be applied, "+
 			"because each conflicts with what happened to its task at the other place", len(conflicts))
 	}
+	relics := ""
+	if len(relicConflicts) > 0 {
+		details := make([]string, 0, len(relicConflicts))
+		for _, conflict := range relicConflicts {
+			details = append(details, core.RelicConflictDetail(conflict))
+		}
+		relics = fmt.Sprintf(". The run also stopped replaying %d relic(s): %s", len(relicConflicts), strings.Join(details, "; "))
+	}
 	return core.Errorf(core.CategoryConflict,
 		"the move is finished, but %s: %s. "+
 			"They are set aside, not lost: each one's text is kept in this clone under %s, "+
 			"and workbook serve run from this clone shows it on its task as a set-aside edit; "+
-			"apply what you want of it by hand. Running workbook move-tasks again from this clone does not report them again",
-		lead, strings.Join(lines, "; "), strings.Join(refs, ", "))
+			"apply what you want of it by hand. Running workbook move-tasks again from this clone does not report them again%s",
+		lead, strings.Join(lines, "; "), strings.Join(refs, ", "), relics)
 }
 
 // destinationConflictReason says why an edit made at the place the tasks
