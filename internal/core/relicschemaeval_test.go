@@ -216,9 +216,38 @@ func TestRelicSchemaSummary(t *testing.T) {
 			{Type: "note", Body: "optional"},
 			{Type: "section", Description: "A heading.", RequiredFields: []string{"heading"}, Body: "required", BodyFormats: []string{"md"}},
 		},
+		OtherParts: RelicSchemaOthersRefused, OtherProperties: RelicSchemaOthersAllowed,
 	}
 	if got := schema.Summary(); !reflect.DeepEqual(got, want) {
 		t.Errorf("summary =\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// A rule with additionalProperties false allows only the names it lists, and
+// a rule it refers to that is closed too narrows them further.
+func TestRelicSchemaSummarySaysWhetherOthersAreAllowed(t *testing.T) {
+	cases := []struct {
+		label, source     string
+		parts, properties RelicSchemaOthers
+		optional          []string
+	}{
+		{"nothing said", `{}`, RelicSchemaOthersAllowed, RelicSchemaOthersAllowed, nil},
+		{"open properties", `{"properties":{"required":["a"],"properties":{"b":{}}}}`, RelicSchemaOthersAllowed, RelicSchemaOthersAllowed, nil},
+		{"closed properties", `{"properties":{"required":["a"],"additionalProperties":false,"properties":{"a":{},"c":{},"b":{}}}}`,
+			RelicSchemaOthersAllowed, RelicSchemaOthersRefused, []string{"b", "c"}},
+		{"closed with no others", `{"properties":{"additionalProperties":false}}`, RelicSchemaOthersAllowed, RelicSchemaOthersRefused, nil},
+		{"closed through a ref", `{"properties":{"$ref":"#/$defs/base","additionalProperties":false,"properties":{"a":{},"b":{}}},
+			"$defs":{"base":{"additionalProperties":false,"properties":{"b":{},"c":{}}}}}`,
+			RelicSchemaOthersAllowed, RelicSchemaOthersRefused, []string{"b"}},
+		{"parts listed", `{"parts":{"note":{}}}`, RelicSchemaOthersRefused, RelicSchemaOthersAllowed, nil},
+		{"no parts at all", `{"parts":{}}`, RelicSchemaOthersRefused, RelicSchemaOthersAllowed, nil},
+	}
+	for _, c := range cases {
+		summary := mustCompileSchema(t, "spec", c.source).Summary()
+		if summary.OtherParts != c.parts || summary.OtherProperties != c.properties || !reflect.DeepEqual(summary.Optional, c.optional) {
+			t.Errorf("%s: parts %q, properties %q, optional %v; want %q, %q, %v", c.label,
+				summary.OtherParts, summary.OtherProperties, summary.Optional, c.parts, c.properties, c.optional)
+		}
 	}
 }
 

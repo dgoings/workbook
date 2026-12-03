@@ -937,10 +937,13 @@ const defaultRelicTypesBlock = "### This project's relic types\n\n" +
 	"  - Part `note`: body optional\n" +
 	"  - Part `step`: required fields `done`, `title`; body required (`md`, `txt`)\n" +
 	"  - Part `tag`: no body\n" +
+	"  - Beyond those listed: part types no others; properties others allowed\n" +
 	"- `spec`, version 3\n" +
 	"  - Title: Spec\n" +
 	"  - Description: A design for one feature.\n" +
-	"  - Required properties: `owner`, `status` (one of `draft`, `approved`, JSON `3`; set a JSON value with `--set-json`)\n"
+	"  - Required properties: `owner`, `status` (one of `draft`, `approved`, JSON `3`; set a JSON value with `--set-json`)\n" +
+	"  - Optional properties: `extra`\n" +
+	"  - Beyond those listed: part types others allowed; properties no others\n"
 
 func TestGuidelinesListRelicTypes(t *testing.T) {
 	guidelines := renderWithRelicTypes([]RelicTypeRules{
@@ -949,7 +952,7 @@ func TestGuidelinesListRelicTypes(t *testing.T) {
 			"note":{},
 			"tag":{"body":"none"}}}`),
 		compiledRules(t, "spec", 3, `{"title":"Spec","description":"A design for one feature.",
-			"properties":{"type":"object","required":["status","owner"],
+			"properties":{"type":"object","required":["status","owner"],"additionalProperties":false,
 				"properties":{"status":{"enum":["draft","approved",3]},"owner":{"type":"string"},"extra":{"type":"string"}}}}`),
 	})
 
@@ -1015,13 +1018,15 @@ const builtInTypesBlock = "### This project's relic types\n\n" +
 	"  - Required properties: `status` (one of `draft`, `approved`, `in-progress`, `done`)\n" +
 	"  - Part `section`: required fields `title`; body optional\n" +
 	"  - Part `step`: required fields `title`; body optional\n" +
+	"  - Beyond those listed: part types no others; properties others allowed\n" +
 	"- `spec`, built-in `workbook:spec:1`\n" +
 	"  - Title: Spec\n" +
 	"  - Description: A design for one feature or change: titled sections, the decisions it makes and the questions it leaves open.\n" +
 	"  - Required properties: `status` (one of `draft`, `approved`, `superseded`)\n" +
 	"  - Part `decision`: required fields `title`; body optional\n" +
 	"  - Part `open-question`: required fields `title`; body optional\n" +
-	"  - Part `section`: required fields `title`; body optional\n"
+	"  - Part `section`: required fields `title`; body optional\n" +
+	"  - Beyond those listed: part types no others; properties others allowed\n"
 
 func TestGuidelinesListBuiltInTypes(t *testing.T) {
 	guidelines := renderWithRelicTypes(builtInRules(t))

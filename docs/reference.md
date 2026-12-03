@@ -4634,7 +4634,11 @@ The generated guidelines, `.workbook/guidelines.md`, have a `Relics` section. It
 holds a table of the [relationship names](#relationship-names); the commands that
 write a `spec` and a `plan`, for each of the two types whose newest version is the
 built-in; and each type with a schema, the built-ins included, with its newest
-version, required properties and part types. An allowed value of a required
+version, required properties and part types. A type whose properties rule has
+`additionalProperties` set to `false` also lists the optional properties it
+allows. A last line says, for part types and for properties, whether the type
+allows others beyond those listed (`others allowed`) or not (`no others`). An
+allowed value of a required
 property that is not text is listed after the text values as its JSON, marked
 `JSON`, with a note that `--set-json` sets it, so the number `1` and the text
 `1` differ. The Workbook skill has the same

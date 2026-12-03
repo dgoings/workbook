@@ -897,13 +897,28 @@ func (n *schemaNode) refDepth() int {
 
 // RelicSchemaSummary is what the agent guidelines say about a type: its
 // title and description, its required properties with their allowed values
-// when an enum lists them, and its part types.
+// when an enum lists them, the other properties a closed rule allows, its part
+// types, and whether part types and properties beyond those are allowed.
 type RelicSchemaSummary struct {
 	Title       string
 	Description string
 	Required    []RelicSchemaPropertySummary
-	Parts       []RelicSchemaPartSummary
+	// Optional names the properties beyond Required that the type allows
+	// when OtherProperties is RelicSchemaOthersRefused, and is nil otherwise.
+	Optional        []string
+	Parts           []RelicSchemaPartSummary
+	OtherParts      RelicSchemaOthers
+	OtherProperties RelicSchemaOthers
 }
+
+// RelicSchemaOthers says whether a type allows part types or properties
+// beyond those its summary lists. The zero value says nothing.
+type RelicSchemaOthers string
+
+const (
+	RelicSchemaOthersAllowed RelicSchemaOthers = "allowed"
+	RelicSchemaOthersRefused RelicSchemaOthers = "refused"
+)
 
 // RelicSchemaPropertySummary is one required property. Allowed holds the
 // text values an enum lists, and AllowedJSON the JSON of its other values, so
@@ -924,9 +939,24 @@ type RelicSchemaPartSummary struct {
 
 // Summary describes the schema for people and agents.
 func (s *RelicSchema) Summary() RelicSchemaSummary {
-	summary := RelicSchemaSummary{Title: s.title, Description: s.description}
+	summary := RelicSchemaSummary{
+		Title: s.title, Description: s.description,
+		OtherParts: RelicSchemaOthersRefused, OtherProperties: RelicSchemaOthersAllowed,
+	}
+	if s.parts == nil {
+		summary.OtherParts = RelicSchemaOthersAllowed
+	}
 	if s.properties != nil {
 		chain := s.properties.chain()
+		if allowed, closed := closedPropertyNames(chain); closed {
+			summary.OtherProperties = RelicSchemaOthersRefused
+			required := requiredNames(chain)
+			for _, name := range allowed {
+				if !containsString(required, name) {
+					summary.Optional = append(summary.Optional, name)
+				}
+			}
+		}
 		for _, name := range requiredNames(chain) {
 			property := RelicSchemaPropertySummary{Name: name}
 			for _, node := range chain {
@@ -954,6 +984,35 @@ func (s *RelicSchema) Summary() RelicSchemaSummary {
 		summary.Parts = append(summary.Parts, part)
 	}
 	return summary
+}
+
+// closedPropertyNames returns the names every rule in the chain with
+// additionalProperties false allows, sorted, and false when no rule in the
+// chain closes the object.
+func closedPropertyNames(chain []*schemaNode) ([]string, bool) {
+	var names []string
+	closed := false
+	for _, node := range chain {
+		if !node.additionalFalse {
+			continue
+		}
+		if !closed {
+			closed = true
+			for name := range node.properties {
+				names = append(names, name)
+			}
+			continue
+		}
+		kept := names[:0]
+		for _, name := range names {
+			if _, ok := node.properties[name]; ok {
+				kept = append(kept, name)
+			}
+		}
+		names = kept
+	}
+	sort.Strings(names)
+	return names, closed
 }
 
 func requiredNames(chain []*schemaNode) []string {

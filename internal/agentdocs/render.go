@@ -485,12 +485,18 @@ func relicTypeGuidelines(relicTypes []RelicTypeRules) string {
 			}
 			builder.WriteString("  - Required properties: " + strings.Join(properties, ", ") + "\n")
 		}
+		if len(rules.Summary.Optional) > 0 {
+			builder.WriteString("  - Optional properties: " + schemaNames(rules.Summary.Optional) + "\n")
+		}
 		for _, part := range rules.Summary.Parts {
 			builder.WriteString("  - Part " + schemaName(part.Type) + ": ")
 			if len(part.RequiredFields) > 0 {
 				builder.WriteString("required fields " + schemaNames(part.RequiredFields) + "; ")
 			}
 			builder.WriteString(partBodyRule(part) + "\n")
+		}
+		if beyond := othersRule(rules.Summary); beyond != "" {
+			builder.WriteString("  - Beyond those listed: " + beyond + "\n")
 		}
 	}
 	builder.WriteString("\n")
@@ -516,6 +522,25 @@ func allowedRule(property core.RelicSchemaPropertySummary) string {
 		note = "; set a JSON value with `--set-json`"
 	}
 	return " (one of " + strings.Join(values, ", ") + note + ")"
+}
+
+// othersRule says whether a type allows part types and properties beyond
+// those listed, for each the summary carries, and is empty when it carries
+// neither.
+func othersRule(summary core.RelicSchemaSummary) string {
+	var rules []string
+	for _, others := range []struct {
+		noun  string
+		value core.RelicSchemaOthers
+	}{{"part types", summary.OtherParts}, {"properties", summary.OtherProperties}} {
+		switch others.value {
+		case core.RelicSchemaOthersAllowed:
+			rules = append(rules, others.noun+" others allowed")
+		case core.RelicSchemaOthersRefused:
+			rules = append(rules, others.noun+" no others")
+		}
+	}
+	return strings.Join(rules, "; ")
 }
 
 // partBodyRule says whether a part of a type takes a body, and in which
