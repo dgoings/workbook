@@ -3904,7 +3904,9 @@ it, and a relic or a part by any unambiguous prefix of its ID, written
 `<relic>#<part>`. A `<KEY>-R` start means a relic: a task ID never has one.
 Links stay within one project: a relic ID under a key that is not one of the
 project's is refused as being in another project. The target relic must be in
-this clone when the link is added.
+this clone when the link is added. One update resolves and reads each task
+and each relic it links to once, however many `--link` groups name it, so its
+cost grows with the targets it names rather than with its links.
 
 `relic show` lists the links under `Links:`, one per line: the link's ID,
 `relic` or the part it is from, the relationship, the target and, when it has

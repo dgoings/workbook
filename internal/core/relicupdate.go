@@ -518,6 +518,11 @@ type relicUpdate struct {
 	// relic heads, listed once, and each relic linked to, read once.
 	heads   []RelicHead
 	targets map[string]RelicSnapshot
+	// resolved and tasks are what add-link edits read of tasks: the task
+	// each typed target resolved to, and for each task the refusal of a new
+	// link to it, nil when it may be linked to. Each is read once per update.
+	resolved map[string]string
+	tasks    map[string]error
 }
 
 func (u *relicUpdate) apply(ctx context.Context, edit RelicEdit) error {

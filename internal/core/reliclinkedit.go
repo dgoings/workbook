@@ -83,23 +83,40 @@ func typedRelicAddress(typed string) bool {
 
 // linkTask resolves the task an add-link points at, and gives the refusal of
 // a new link to one that is deleted, as workbook depend refuses a deleted
-// dependency, separately: a link that already exists is not refused.
-func (s RelicService) linkTask(ctx context.Context, typed string) (string, error, error) {
+// dependency, separately: a link that already exists is not refused. Each
+// target typed is resolved, and each task read, once per update, however many
+// links name it.
+func (u *relicUpdate) linkTask(ctx context.Context, typed string) (string, error, error) {
+	s := u.service
 	if s.Tasks == nil {
 		return "", nil, errNoTaskReader()
 	}
-	taskID, err := s.Tasks.Resolve(ctx, s.Config, typed)
-	if err != nil {
-		return "", nil, namedDamagedTask(err)
+	taskID, resolved := u.resolved[typed]
+	if !resolved {
+		var err error
+		if taskID, err = s.Tasks.Resolve(ctx, s.Config, typed); err != nil {
+			return "", nil, namedDamagedTask(err)
+		}
+		if u.resolved == nil {
+			u.resolved = map[string]string{}
+		}
+		u.resolved[typed] = taskID
 	}
-	task, err := s.Tasks.Get(ctx, s.Config, taskID)
-	if err != nil {
-		return "", nil, namedDamagedTask(err)
+	gone, read := u.tasks[taskID]
+	if !read {
+		task, err := s.Tasks.Get(ctx, s.Config, taskID)
+		if err != nil {
+			return "", nil, namedDamagedTask(err)
+		}
+		if task.State.Task.Deleted {
+			gone = Errorf(CategoryValidation, "task %s is deleted; restore it first", taskID)
+		}
+		if u.tasks == nil {
+			u.tasks = map[string]error{}
+		}
+		u.tasks[taskID] = gone
 	}
-	if task.State.Task.Deleted {
-		return taskID, Errorf(CategoryValidation, "task %s is deleted; restore it first", taskID), nil
-	}
-	return taskID, nil, nil
+	return taskID, gone, nil
 }
 
 // relicTypedInMessage quotes something typed for a refusal, so nothing in it
@@ -185,7 +202,7 @@ func (u *relicUpdate) addLink(ctx context.Context, edit RelicEdit) error {
 // only when the link does not exist already.
 func (u *relicUpdate) linkTarget(ctx context.Context, typed string) (target RelicLinkTarget, seen string, gone, err error) {
 	if !typedRelicAddress(typed) {
-		taskID, gone, err := u.service.linkTask(ctx, typed)
+		taskID, gone, err := u.linkTask(ctx, typed)
 		return RelicLinkTarget{Task: taskID}, "", gone, err
 	}
 	relicPrefix, partPrefix, hasPart, err := ParsePartAddress(typed)
