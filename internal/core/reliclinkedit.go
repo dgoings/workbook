@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -51,6 +52,21 @@ func errNoTaskReader() error {
 	return Errorf(CategoryOperational, "relic service has no task reader")
 }
 
+// namedDamagedTask rewords a failure to read the tasks that one damaged task
+// caused, for a command that reads every task on the way to the one it was
+// given: it names the damaged task and the command that says what is wrong.
+// The category, and so the exit code, stays the failure's own.
+func namedDamagedTask(err error) error {
+	var damaged *DamagedTaskError
+	var typed *Error
+	if !errors.As(err, &damaged) || !errors.As(err, &typed) || typed.Category != CategoryCorruptData {
+		return err
+	}
+	return &Error{Category: CategoryCorruptData, Message: fmt.Sprintf(
+		"cannot read the tasks: task %s is damaged (%s); run \"workbook validate\" to see what is wrong",
+		damaged.TaskID, typed.Message)}
+}
+
 // IsRelicAddress reports whether what a command was given to link to, or to
 // look links up for, names a relic or a part of one rather than a task.
 func IsRelicAddress(typed string) bool {
@@ -74,11 +90,11 @@ func (s RelicService) linkTask(ctx context.Context, typed string) (string, error
 	}
 	taskID, err := s.Tasks.Resolve(ctx, s.Config, typed)
 	if err != nil {
-		return "", nil, err
+		return "", nil, namedDamagedTask(err)
 	}
 	task, err := s.Tasks.Get(ctx, s.Config, taskID)
 	if err != nil {
-		return "", nil, err
+		return "", nil, namedDamagedTask(err)
 	}
 	if task.State.Task.Deleted {
 		return taskID, Errorf(CategoryValidation, "task %s is deleted; restore it first", taskID), nil

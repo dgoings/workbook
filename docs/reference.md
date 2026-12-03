@@ -4151,6 +4151,15 @@ listed without `targetRemoved` or `targetState`, and a
 `relic-link-targets-unread` warning says that links to removed tasks are not
 marked.
 
+`relic list --linked-to <task>` and `relic update --link <task>` read every
+task to find the one named, as a task command does, so one damaged task stops
+them with `corrupt-data` (exit `7`), even when the task named is healthy. The
+message names the damaged task and says to run `workbook validate`:
+
+```text
+workbook: cannot read the tasks: task WB-01M87F2Q3W1EM9RSFJ5V6DKQ7B is damaged (requested task object "90db16de6c0119c0c924c80d206b1e80bc3d2331^{tree}" is missing); run "workbook validate" to see what is wrong
+```
+
 **Retired relics.** `workbook show <task>` lists the links of retired relics and
 marks the relic or part `(retired)`; deleted relics are left out. In
 `data.relics` such an entry has `retired: true`, and other entries have no

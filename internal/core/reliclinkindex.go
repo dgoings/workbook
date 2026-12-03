@@ -189,7 +189,7 @@ func (s RelicService) LinkedTo(ctx context.Context, target string, filter RelicL
 	}
 	taskID, err := s.Tasks.Resolve(ctx, s.Config, target)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, namedDamagedTask(err)
 	}
 	return s.LinkedToTask(ctx, taskID, filter)
 }
