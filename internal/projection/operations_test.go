@@ -773,13 +773,10 @@ func TestHistoryFromIndexEqualsGitForAMergedDescription(t *testing.T) {
 	})
 }
 
-func TestSchemaVersionIsFifteen(t *testing.T) {
+func TestACacheWithoutDescriptionMergesIsDiscarded(t *testing.T) {
 	t.Parallel()
 	// Mutation caught: leaving the stamp at 14, which trusts an index an older
 	// build wrote, whose merge rows have lost their merge member.
-	if schemaVersion != "15" {
-		t.Fatalf("schemaVersion = %q, want \"15\"; keeping the description merge moved it there", schemaVersion)
-	}
 	forBothRelicIndexFormats(t, func(t *testing.T, repository *gitstore.Repository, config core.ProjectConfig) {
 		ctx := context.Background()
 		created, _, after := writeMergedDescription(t, repository, config)
@@ -818,8 +815,8 @@ func TestSchemaVersionIsFifteen(t *testing.T) {
 		if err := store.db.QueryRowContext(ctx, `SELECT value FROM projection_meta WHERE key = 'schema_version'`).Scan(&version); err != nil {
 			t.Fatal(err)
 		}
-		if version != "15" {
-			t.Fatalf("schema version = %s, want 15", version)
+		if version != schemaVersion {
+			t.Fatalf("schema version = %s, want %s", version, schemaVersion)
 		}
 		assertHistoryEqualsGit(t, store, repository, config, created.ID, after)
 	})

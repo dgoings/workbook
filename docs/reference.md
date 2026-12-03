@@ -1494,7 +1494,7 @@ The members of `data`:
 | `relic` | The relic now, with the members `relic list --json` gives, except `behind`: its `schema` has the `version` a project version is listed under, and `conformance` and `schemaProblem` say how it stands, as `relic show --json` gives them. |
 | `part` | The part ID, for a part address only. |
 | `total`, `showing` | How many changes there are, and how many `changes` lists. |
-| `changes` | The window, oldest first. Each has `commit`, `actor`, `wallTime`, `logicalClock`, `summary` and `operations`. |
+| `changes` | The window, oldest first. Each has `commit`, `actor`, `wallTime`, `logicalClock`, `summary` and `operations`. Absent when the history is `truncated` before any change could be listed. |
 | `bodyVersions` | For a part with a saved body: each has `version`, `base` (absent for a first body), `format` (absent without a label), `bytes`, `actor`, `wallTime`, `commit` and, on the last, `current`. A version a [merge](#merged-bodies) made also has `merge`, with `ancestor`, `other` and `method`. The version a compaction kept also has `compacted: true`; see [After a compaction](#after-a-compaction). |
 | `compacted` | Present for a compacted relic only: the checkpoint the history starts at. See [After a compaction](#after-a-compaction). |
 | `truncated` | Present when the listing stopped early: `commit`, `message` and, for a change a newer Workbook wrote, `category` `newer-writer`. |
@@ -1537,7 +1537,9 @@ Body versions:
 A history that meets a change a newer Workbook wrote ends before it, and one that
 meets a change that cannot be read ends there too; both say so, in `truncated`
 and in a line of text. When Git is missing a commit of the history, no change is
-listed.
+listed: the text says `History is incomplete: no change is listed.` in place of
+the count, the JSON leaves out `changes`, and the board says the same, so the
+history never reads as one with no changes.
 
 These are refused as `invocation` (exit `2`) before anything is read:
 `--limit` or `--all` without `--history`, `--limit` with `--all`, `--history`

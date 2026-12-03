@@ -1,6 +1,13 @@
 package projection
 
-// schemaVersion is bumped to 15 because an operation row now keeps the merge a
+// schemaVersion is bumped to 16 because a relic row now records when Git
+// could not follow the relic's history: history_truncation holds the
+// truncation as JSON, NULL for a history read whole, and the operation rows
+// hold the chain below it. A version 15 cache dropped every row of such a
+// relic and recorded nothing, so a reader could not tell a history cut short
+// from one never indexed; it is discarded and Git read again.
+//
+// Version 15 was bumped because an operation row now keeps the merge a
 // description.merge records. A version 14 cache can hold such a row without
 // it, which would replay as a corrupt merge, so it is discarded and Git read
 // again.
@@ -89,7 +96,7 @@ package projection
 // checkpoint and every recorded pack, where a missing column reads as
 // generation zero — a claim rather than an absence, and the one claim that must
 // never be made wrongly.
-const schemaVersion = "15"
+const schemaVersion = "16"
 
 const schema = `
 CREATE TABLE projection_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -134,7 +141,8 @@ CREATE TABLE relics (
   deleted INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
   part_count INTEGER NOT NULL, link_count INTEGER NOT NULL,
   conformance TEXT NOT NULL, schema_problem TEXT NOT NULL,
-  compacted_run TEXT, compacted_at TEXT, compacted_boundary TEXT, compacted_since TEXT
+  compacted_run TEXT, compacted_at TEXT, compacted_boundary TEXT, compacted_since TEXT,
+  history_truncation TEXT
 );
 CREATE INDEX relics_by_type ON relics (type, relic_id);
 CREATE TABLE relic_properties (

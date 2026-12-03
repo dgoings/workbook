@@ -2,7 +2,9 @@ package projection
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -199,4 +201,53 @@ func TestRelicChainAnswersFromGitWhenRowsAreIncomplete(t *testing.T) {
 			}
 		})
 	}
+}
+
+// loseCommit removes a loose commit object from the repository, as a partial
+// copy of a history would lack it.
+func loseCommit(t *testing.T, repository *gitstore.Repository, objectID string) {
+	t.Helper()
+	gitDir := relicIndexGit(t, repository, nil, "rev-parse", "--absolute-git-dir")
+	if err := os.Remove(filepath.Join(gitDir, "objects", objectID[:2], objectID[2:])); err != nil {
+		t.Fatalf("remove commit %s: %v", objectID, err)
+	}
+}
+
+// A relic whose history Git cannot follow is marked in the index as cut short,
+// and its chain is answered from the index as Git answers it: the truncation
+// and nothing below it, with no read of Git.
+func TestRelicIndexMarksAHistoryCutShortByAMissingCommit(t *testing.T) {
+	t.Parallel()
+	forBothRelicIndexFormats(t, func(t *testing.T, repository *gitstore.Repository, config core.ProjectConfig) {
+		service := relicServiceForIndex(repository, config, 1000)
+		sound := createIndexRelic(t, service, "Sound", 1)
+		cut := createIndexRelic(t, service, "Cut short", 1)
+		updateIndexRelicTitle(t, service, cut, "Cut short, two")
+		updateIndexRelicTitle(t, service, cut, "Cut short, three")
+		loseCommit(t, repository, relicIndexGit(t, repository, nil, "rev-list", "--max-parents=0", relicRefOf(cut)))
+
+		source := newCountingRelicSource(repository)
+		store := openRelicStore(t, source, config, filepath.Join(t.TempDir(), "cache.sqlite"))
+		runRelicPass(t, store)
+		var mark sql.NullString
+		if err := store.db.QueryRow(`SELECT history_truncation FROM relics WHERE relic_id = ?`, cut).Scan(&mark); err != nil {
+			t.Fatal(err)
+		}
+		var truncation core.HistoryTruncation
+		if !mark.Valid || json.Unmarshal([]byte(mark.String), &truncation) != nil || truncation.Commit == "" || truncation.Message == "" {
+			t.Fatalf("history_truncation of the relic cut short = %+v, want the truncation", mark)
+		}
+		if got := countRows(t, store, `SELECT COUNT(*) FROM relics WHERE relic_id = ? AND history_truncation IS NULL`, sound); got != 1 {
+			t.Fatal("the sound relic is marked as cut short")
+		}
+		assertIndexChainsEqualGit(t, "cut short", store, source, repository, config, true)
+
+		// A change above the gap keeps the mark: the history still cannot
+		// be followed.
+		updateIndexRelicTitle(t, service, cut, "Cut short, four")
+		assertIndexChainsEqualGit(t, "changed", store, source, repository, config, false)
+		if got := countRows(t, store, `SELECT COUNT(*) FROM relics WHERE relic_id = ? AND history_truncation IS NOT NULL`, cut); got != 1 {
+			t.Fatal("the mark was lost when the relic changed")
+		}
+	})
 }

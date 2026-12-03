@@ -684,3 +684,23 @@ func TestBrowserRelicHistoryFitsPhone(t *testing.T) {
 		})
 	}
 }
+
+// A history cut short before any change says it is incomplete rather than
+// listing no changes.
+func TestBrowserRelicHistoryCutShortSaysItIsIncomplete(t *testing.T) {
+	t.Parallel()
+	history := historyOf(0)
+	history.Changes = []core.RelicChange{}
+	history.Truncated = &core.HistoryTruncation{Commit: "commit-000", Message: "a commit is missing from Git"}
+	fake := &historyFake{history: history}
+	var result struct{ Text string }
+	openInBrowser(t, fake.handler(t), browserPage{Width: 1440, Height: 900, Path: "/relics/" + pageRelicID + "/history", Script: relicPageHelpers + `
+(async () => {
+  await waitForRelicState("ready");
+  return { text: relicView().textContent };
+})()`}, &result)
+	if !strings.Contains(result.Text, "History is incomplete: no change is listed.") || strings.Contains(result.Text, "Showing 0") ||
+		strings.Contains(result.Text, "No changes are recorded") || !strings.Contains(result.Text, "History stops at commit commit-000") {
+		t.Fatalf("page text = %q, want it to say the history is incomplete and list nothing", result.Text)
+	}
+}

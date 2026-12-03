@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -118,6 +119,20 @@ type RelicHistory struct {
 	BodyVersions []RelicHistoryBodyVersion `json:"bodyVersions,omitempty"`
 	Compacted    *RelicHistoryCompaction   `json:"compacted,omitempty"`
 	Truncated    *HistoryTruncation        `json:"truncated,omitempty"`
+}
+
+// MarshalJSON leaves out changes when the history was cut short before any
+// change could be listed: an empty list would read as a relic with no
+// history, where truncated says it is incomplete.
+func (history RelicHistory) MarshalJSON() ([]byte, error) {
+	type plain RelicHistory
+	if history.Truncated == nil || len(history.Changes) > 0 {
+		return json.Marshal(plain(history))
+	}
+	return json.Marshal(struct {
+		plain
+		Changes []RelicChange `json:"changes,omitempty"`
+	}{plain: plain(history)})
 }
 
 // RelicPoint is one point of a relic's history: the state after a whole commit.

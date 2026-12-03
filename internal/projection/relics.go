@@ -108,7 +108,7 @@ func (s repositorySource) ReadRelicBodies(
 // relicSchemaChecks name every column of every relic table, for
 // requiredSchemaExists.
 var relicSchemaChecks = [4]string{
-	`SELECT relic_id, head, project_id, state_version, min_reader, history_generation, compacted_from, logical_clock, title, type, schema, author, retired, deleted, created_at, updated_at, part_count, link_count, conformance, schema_problem, compacted_run, compacted_at, compacted_boundary, compacted_since FROM relics LIMIT 0`,
+	`SELECT relic_id, head, project_id, state_version, min_reader, history_generation, compacted_from, logical_clock, title, type, schema, author, retired, deleted, created_at, updated_at, part_count, link_count, conformance, schema_problem, compacted_run, compacted_at, compacted_boundary, compacted_since, history_truncation FROM relics LIMIT 0`,
 	`SELECT relic_id, name, value FROM relic_properties LIMIT 0`,
 	`SELECT relic_id, part_id, ordinal, type, position, removed, fields_object, fields, body_object, body_format, body_version, body_bytes, dropped_removed_at, dropped_at FROM relic_parts LIMIT 0`,
 	`SELECT relic_id, commit_id, chain_index, pack_index, operation_id, logical_clock, history_generation, min_reader, actor, wall_time, type, part, payload FROM relic_operations LIMIT 0`,
@@ -622,8 +622,9 @@ func prepareRelicWriter(ctx context.Context, transaction *sql.Tx) (*relicWriter,
 		{&writer.insertRelic, `INSERT INTO relics (
 			relic_id, head, project_id, state_version, min_reader, history_generation, compacted_from,
 			logical_clock, title, type, schema, author, retired, deleted, created_at, updated_at, part_count, link_count,
-			conformance, schema_problem, compacted_run, compacted_at, compacted_boundary, compacted_since
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`},
+			conformance, schema_problem, compacted_run, compacted_at, compacted_boundary, compacted_since,
+			history_truncation
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`},
 		{&writer.insertLink, `INSERT INTO relic_links (
 			relic_id, link_id, from_part, to_kind, to_id, to_part, rel, seen, pointer
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`},
@@ -684,10 +685,8 @@ func (w *relicWriter) deleteRelic(ctx context.Context, relicID string) error {
 	return nil
 }
 
-// writeRelic replaces one relic's rows with relic, and brings its operation
-// rows to chain: appended from where they end when the chain was read from
-// there, replaced when the chain restarted at the root, and removed when the
-// chain could not be read whole.
+// writeRelic replaces one relic's rows with relic, brings its operation rows to
+// chain, as writeOperations does, and records where the chain was cut short.
 func (w *relicWriter) writeRelic(ctx context.Context, relic gitstore.IndexedRelic, chain gitstore.RelicOperationsResult) error {
 	state := relic.Snapshot.Record.State
 	relicID := state.RelicID
@@ -717,11 +716,28 @@ func (w *relicWriter) writeRelic(ctx context.Context, relic gitstore.IndexedReli
 		compactedBoundary = sql.NullString{String: compaction.Boundary, Valid: true}
 		compactedSince = sql.NullString{String: formatTime(compaction.Since), Valid: true}
 	}
+	// A history Git could not follow whole is recorded as the truncation the
+	// chain read reports, so a reader can say the history is incomplete
+	// rather than that it is empty. It is recorded only beside the rows below
+	// the cut: rows the index had to drop say nothing.
+	placed, err := w.writeOperations(ctx, relicID, chain)
+	if err != nil {
+		return err
+	}
+	var historyTruncation sql.NullString
+	if chain.Truncated != nil && placed {
+		encoded, err := json.Marshal(gitstore.RelicChainTruncation(chain.Truncated))
+		if err != nil {
+			return core.Wrap(core.CategoryCorruptData, "cannot index relic history truncation", err)
+		}
+		historyTruncation = sql.NullString{String: string(encoded), Valid: true}
+	}
 	if _, err := w.insertRelic.ExecContext(ctx,
 		relicID, relic.Snapshot.Head, state.ProjectID, state.Version, state.MinReader, state.History.Generation, compactedFrom,
 		int64(state.LogicalClock), data.Title, data.Type, data.Schema, data.Author, sqlBool(data.Retired), sqlBool(data.Deleted),
 		formatTime(data.CreatedAt), formatTime(data.UpdatedAt), len(data.Parts), len(relic.Snapshot.Record.Links.Links),
 		conformance.State, conformance.Problem, compactedRun, compactedAt, compactedBoundary, compactedSince,
+		historyTruncation,
 	); err != nil {
 		return cacheError("index relic", err)
 	}
@@ -769,28 +785,32 @@ func (w *relicWriter) writeRelic(ctx context.Context, relic gitstore.IndexedReli
 			return cacheError("index relic part", err)
 		}
 	}
+	return nil
+}
 
-	switch {
-	case chain.Truncated != nil:
-		// A chain that stops short of the head would read as a whole one.
-		return w.dropOperations(ctx, relicID)
-	case !chain.BoundaryReached:
+// writeOperations brings a relic's operation rows to chain: appended from
+// where they end when the chain was read from there, and replaced when the
+// chain restarted at the root. A chain cut short keeps the commits below the
+// cut, as a read from Git does. placed is false when the rows were dropped
+// instead, because the chain could not be placed after them.
+func (w *relicWriter) writeOperations(ctx context.Context, relicID string, chain gitstore.RelicOperationsResult) (placed bool, err error) {
+	if !chain.BoundaryReached {
 		if err := w.dropOperations(ctx, relicID); err != nil {
-			return err
+			return false, err
 		}
-		return w.insertOperations(ctx, relicID, 0, chain.Commits)
+		return true, w.insertOperations(ctx, relicID, 0, chain.Commits)
 	}
 	// The chain was read from the head the row had. The rows are extended
 	// only where they still end at that head; anything else is a chain the
 	// index cannot place, so its rows are dropped rather than left with a hole.
 	tail, index, found, err := w.operationTail(ctx, relicID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !found || len(chain.Commits) > 0 && tail != chain.Commits[0].Parent {
-		return w.dropOperations(ctx, relicID)
+		return false, w.dropOperations(ctx, relicID)
 	}
-	return w.insertOperations(ctx, relicID, index+1, chain.Commits)
+	return true, w.insertOperations(ctx, relicID, index+1, chain.Commits)
 }
 
 func (w *relicWriter) dropOperations(ctx context.Context, relicID string) error {

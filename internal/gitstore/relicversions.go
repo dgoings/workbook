@@ -32,14 +32,23 @@ func (r *Repository) RelicChain(ctx context.Context, config core.ProjectConfig, 
 			Commit: commit.ObjectID, Parent: commit.Parent, Operation: commit.Operation,
 		})
 	}
-	if failure := result.Truncated; failure != nil {
-		truncation := &core.HistoryTruncation{Commit: failure.Commit, Message: failure.Err.Error()}
-		if core.CategoryOf(failure.Err) == core.CategoryNewerWriter {
-			truncation.Category = core.CategoryNewerWriter
-		}
-		chain.Truncated = truncation
-	}
+	chain.Truncated = RelicChainTruncation(result.Truncated)
 	return chain, nil
+}
+
+// RelicChainTruncation is the truncation a relic chain carries for a read that
+// stopped at failure, nil for none. It keeps the failure's category only when
+// a newer Workbook wrote the pack. The index stores the same value, so a chain
+// rebuilt from it is the one Git gives.
+func RelicChainTruncation(failure *HistoryFailure) *core.HistoryTruncation {
+	if failure == nil {
+		return nil
+	}
+	truncation := &core.HistoryTruncation{Commit: failure.Commit, Message: failure.Err.Error()}
+	if core.CategoryOf(failure.Err) == core.CategoryNewerWriter {
+		truncation.Category = core.CategoryNewerWriter
+	}
+	return truncation
 }
 
 // ReadRelicVersions reads the relic's commits for a comparison, in the order
