@@ -729,6 +729,21 @@ bd840f6 Alice update relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
 5654d72 Bob update relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
 ```
 
+A fetch replays every diverged relic in one pass whose Git processes do not
+grow with the number of relics. Workbook hashes each replayed commit's blobs,
+trees and commit itself, in the repository's object format, as the bytes
+`git mktree` and `git commit-tree` would write, with the author and committer
+`git var` reports. It keeps them until every relic is replayed, then writes
+every blob with one `git hash-object`, every tree with a second and every
+commit with a third, and stops the pass if Git computes any object ID
+differently. The texts a merge needs are read through one `git cat-file`
+process for the pass, which takes an object the pass has not yet written
+from memory. Nothing names these objects until the one ref transaction that
+moves the relics, so an interrupted pass leaves only unreferenced objects. A
+repository whose commits Git writes with an encoding header, as
+`i18n.commitEncoding` asks, has each object written by a Git process of its
+own instead.
+
 The fold ignores a `part.body.set` whose `base` is not the part's current
 version, so replay decides before it writes. A body save over a version that
 is no longer current is [merged](#merged-bodies), and stops the replay when it
