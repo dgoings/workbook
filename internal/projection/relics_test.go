@@ -965,7 +965,7 @@ func TestRebuildWithRelicsCountsBothKinds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RebuildWithRelics() error = %v", err)
 	}
-	if counts != (RebuildCounts{Tasks: 2, Relics: 3}) {
+	if counts.Tasks != 2 || counts.Relics != 3 || len(counts.Unindexed) != 0 {
 		t.Fatalf("RebuildWithRelics() = %+v, want 2 tasks and 3 relics", counts)
 	}
 	incremental := openRelicStore(t, repositorySource{repository: repository}, config, filepath.Join(t.TempDir(), "cache.sqlite"))

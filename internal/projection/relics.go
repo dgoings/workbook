@@ -130,11 +130,20 @@ type relicPass struct {
 // RebuildCounts is what RebuildWithRelics indexed.
 type RebuildCounts struct {
 	Tasks, Relics int
+	// Unindexed is each relic the index refused, in relic ID order, with why.
+	Unindexed []UnindexedRelic
+}
+
+// UnindexedRelic is a relic a rebuild left out of the cache, and the refusal
+// that left it out. Reads answer it from Git instead.
+type UnindexedRelic struct {
+	ID  string
+	Err error
 }
 
 // RebuildWithRelics is Rebuild with every relic indexed into the same new
 // cache before it is installed. Relics counts the relics indexed, not the ones
-// the index refused.
+// the index refused; Unindexed lists those.
 func (s *Store) RebuildWithRelics(ctx context.Context) (RebuildCounts, error) {
 	s.rebuildMu.Lock()
 	defer s.rebuildMu.Unlock()
@@ -151,14 +160,22 @@ func (s *Store) RebuildWithRelics(ctx context.Context) (RebuildCounts, error) {
 	// The cache in place may be one another process installed instead, which
 	// can hold no relics yet. A pass brings it to the refs; on this build's own
 	// cache it only lists them.
-	if _, err := s.indexRelics(ctx, s.db, true); err != nil {
+	// A refused relic leaves no row, so this pass reads it again and holds
+	// the refusal.
+	pass, err := s.indexRelics(ctx, s.db, true)
+	if err != nil {
 		return RebuildCounts{}, err
 	}
 	var relics int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM relics`).Scan(&relics); err != nil {
 		return RebuildCounts{}, s.databaseError("count indexed relics", err)
 	}
-	return RebuildCounts{Tasks: tasks, Relics: relics}, nil
+	counts := RebuildCounts{Tasks: tasks, Relics: relics}
+	for relicID, refusal := range pass.failed {
+		counts.Unindexed = append(counts.Unindexed, UnindexedRelic{ID: relicID, Err: refusal})
+	}
+	sort.Slice(counts.Unindexed, func(a, b int) bool { return counts.Unindexed[a].ID < counts.Unindexed[b].ID })
+	return counts, nil
 }
 
 // refreshRelicsActive brings the active cache's relic rows up to the relic

@@ -3822,7 +3822,27 @@ workbook rebuild | sed "s|$PWD/||"
 Rebuilt 1 task(s) and 3 relic(s) at .git/workbook/cache.sqlite.
 ```
 
-With `--json` the result has `relicCount` beside `taskCount` and `cachePath`.
+With `--json` the result has `relicCount` beside `taskCount` and `cachePath`,
+and `unindexedRelics`.
+
+`relicCount` counts only the relics indexed. A relic the cache cannot hold, one
+that is damaged or was written by a newer Workbook, is left out and read from
+Git on every read instead. The rebuild still exits `0`, and after its count
+line says how many relics it left out and lists each with why, one per line:
+
+```text
+Rebuilt 1 task(s) and 2 relic(s) at .git/workbook/cache.sqlite.
+2 relic(s) were not indexed and are read from Git instead:
+	WB-R-01M87F0YHZ1852KPS55KCDPXG2	was written by a newer workbook; upgrade workbook to check its history
+	WB-R-01M87F17QTWKQKT6MZWX54HFY8	requested object "91aa4efa4a89a736eaf1ac263a0e776c44fc0c84" is missing
+```
+
+`unindexedRelics` lists the same relics in relic ID order, each with `id`,
+`category`, the [error category](#machine-readable-output-and-exit-codes) of why it was left out, such as
+`newer-writer` or `corrupt-data`, and `reason`, the message without the relic's
+ID. It is `[]` when every relic was indexed.
+[`workbook validate`](#semantic-history-validation) checks a damaged relic's
+whole history and names the commit.
 The cache can be deleted at any time. The next relic read builds it again from
 the refs and answers as before:
 

@@ -2343,7 +2343,8 @@ the board and the other task paths read none; the web API's
 rebuild a missing or outdated cache triggers: after a cache loss the
 relic tables stay empty until the first relic read, which finds every relic
 changed and indexes them all. `workbook rebuild` indexes every relic into the
-new cache before installing it and reports the count as `relicCount`. On a
+new cache before installing it and reports the count as `relicCount`, and the
+relics it could not index, with why, as `unindexedRelics`. On a
 fresh clone of 1,000 relics that first pass took 1,487 ms; see
 [Relic benchmarks](#relic-benchmarks).
 

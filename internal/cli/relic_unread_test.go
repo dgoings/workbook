@@ -104,3 +104,76 @@ func TestRelicListKeepsTheUnreadWarningShort(t *testing.T) {
 		t.Fatalf("relic list warned %q, want %q", stderr, want)
 	}
 }
+
+// forgeRelicWithMissingParent moves tip's relic ref to a copy of tip whose
+// parent is a commit Git does not have, as a lost object leaves it.
+func (f relicFixture) forgeRelicWithMissingParent(t *testing.T, tip core.RelicSnapshot) string {
+	t.Helper()
+	parent := tip.Record.State.RelicID // any text: only its hash is used
+	missing := gitInput(t, f.path, []byte(parent+" parent this repository never stored\n"), "hash-object", "--stdin")
+	lines := strings.Split(gitOutput(t, f.path, "cat-file", "commit", tip.Head), "\n")
+	replaced := false
+	for index, line := range lines {
+		if strings.HasPrefix(line, "parent ") {
+			lines[index], replaced = "parent "+missing, true
+		}
+	}
+	if !replaced {
+		t.Fatalf("relic commit %s has no parent to replace", tip.Head)
+	}
+	forged := gitInput(t, f.path, []byte(strings.Join(lines, "\n")+"\n"), "hash-object", "-t", "commit", "-w", "--stdin")
+	gitInput(t, f.path, nil, "update-ref", relicRef(tip.Operation.RelicID), forged, tip.Head)
+	return forged
+}
+
+// A rebuild that cannot index a relic says how many it left out, which, and
+// why, in text and in JSON.
+func TestRebuildReportsTheRelicsItCouldNotIndex(t *testing.T) {
+	t.Parallel()
+	repository := initializedRepository(t)
+	if code, _, stderr := run(t, repository, "create", "A task", "--no-sync"); code != 0 {
+		t.Fatalf("create = %d; stderr = %q", code, stderr)
+	}
+	fixture := openRelicFixture(t, repository)
+	fixture.createRelic(t, 1, []byte("one\n"))
+	newer := fixture.createRelic(t, 2, []byte("two\n"))
+	fixture.forgeNewerRelicCommit(t, newer, 700001)
+	orphan := fixture.threeCommitRelic(t, 3)
+	fixture.forgeRelicWithMissingParent(t, orphan)
+	fixture.createRelic(t, 4, []byte("four\n"))
+	newerID, orphanID := newer.Operation.RelicID, orphan.Operation.RelicID
+
+	code, stdout, stderr := run(t, repository, "rebuild", "--json")
+	if code != 0 || stderr != "" {
+		t.Fatalf("rebuild --json = (%d, %q, %q)", code, stdout, stderr)
+	}
+	var rebuilt rebuildResult
+	if err := json.Unmarshal(assertJSONResult(t, stdout, "rebuild").Data, &rebuilt); err != nil {
+		t.Fatal(err)
+	}
+	if rebuilt.TaskCount != 1 || rebuilt.RelicCount != 2 || len(rebuilt.UnindexedRelics) != 2 {
+		t.Fatalf("rebuild --json = %+v, want 1 task, 2 relics and 2 relics not indexed", rebuilt)
+	}
+	left := rebuilt.UnindexedRelics
+	if left[0].ID != newerID || left[0].Category != core.CategoryNewerWriter || !strings.Contains(left[0].Reason, "newer") ||
+		left[1].ID != orphanID || left[1].Category != core.CategoryCorruptData || left[1].Reason == "" {
+		t.Fatalf("rebuild --json unindexedRelics = %+v, want %s as newer-writer and %s as corrupt-data", left, newerID, orphanID)
+	}
+	for _, relic := range left {
+		if strings.HasPrefix(relic.Reason, "relic ") || strings.Contains(relic.Reason, "\n") {
+			t.Fatalf("reason %q repeats the relic or spans lines", relic.Reason)
+		}
+	}
+
+	code, stdout, stderr = run(t, repository, "rebuild")
+	if code != 0 || stderr != "" {
+		t.Fatalf("rebuild = (%d, %q, %q)", code, stdout, stderr)
+	}
+	want := fmt.Sprintf("Rebuilt 1 task(s) and 2 relic(s) at %s.\n", rebuilt.CachePath) +
+		"2 relic(s) were not indexed and are read from Git instead:\n" +
+		"\t" + newerID + "\t" + left[0].Reason + "\n" +
+		"\t" + orphanID + "\t" + left[1].Reason + "\n"
+	if stdout != want {
+		t.Fatalf("rebuild printed\n%s\nwant\n%s", stdout, want)
+	}
+}

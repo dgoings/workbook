@@ -41,6 +41,17 @@ type rebuildResult struct {
 	TaskCount  int    `json:"taskCount"`
 	RelicCount int    `json:"relicCount"`
 	CachePath  string `json:"cachePath"`
+	// UnindexedRelics is each relic the rebuild could not index, in relic ID
+	// order; it is empty, never absent, when every relic was indexed.
+	UnindexedRelics []unindexedRelic `json:"unindexedRelics"`
+}
+
+// unindexedRelic is a relic rebuild left out of the cache: its ID, the error
+// category, and the reason, without the relic's ID repeated.
+type unindexedRelic struct {
+	ID       string        `json:"id"`
+	Category core.Category `json:"category"`
+	Reason   string        `json:"reason"`
 }
 
 type helpRequest struct {
@@ -1795,11 +1806,27 @@ func runRebuild(ctx context.Context, args []string, cwd string, stdout, stderr i
 	if err != nil {
 		return err
 	}
-	result := rebuildResult{TaskCount: counts.Tasks, RelicCount: counts.Relics, CachePath: store.CachePath()}
+	result := rebuildResult{
+		TaskCount: counts.Tasks, RelicCount: counts.Relics, CachePath: store.CachePath(),
+		UnindexedRelics: []unindexedRelic{},
+	}
+	for _, relic := range counts.Unindexed {
+		// Each refusal names the relic first, which its line already does.
+		reason := strings.TrimPrefix(relic.Err.Error(), "relic "+relic.ID+": ")
+		reason = singleLine(strings.TrimPrefix(reason, "relic "+relic.ID+" "))
+		result.UnindexedRelics = append(result.UnindexedRelics,
+			unindexedRelic{ID: relic.ID, Category: core.CategoryOf(relic.Err), Reason: reason})
+	}
 	if *jsonMode {
 		writeResult(stdout, "rebuild", result)
-	} else {
-		fmt.Fprintf(stdout, "Rebuilt %d task(s) and %d relic(s) at %s.\n", result.TaskCount, result.RelicCount, result.CachePath)
+		return nil
+	}
+	fmt.Fprintf(stdout, "Rebuilt %d task(s) and %d relic(s) at %s.\n", result.TaskCount, result.RelicCount, result.CachePath)
+	if len(result.UnindexedRelics) > 0 {
+		fmt.Fprintf(stdout, "%d relic(s) were not indexed and are read from Git instead:\n", len(result.UnindexedRelics))
+		for _, relic := range result.UnindexedRelics {
+			fmt.Fprintf(stdout, "\t%s\t%s\n", singleLine(relic.ID), relic.Reason)
+		}
 	}
 	return nil
 }
