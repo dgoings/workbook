@@ -536,7 +536,7 @@ func TestARelicRefThatMovedDuringTheSyncSaysToRunTheCommandAgain(t *testing.T) {
 	first, second, config := syncRepositories(t)
 	a := sharedRelic(t, first, second, config, 1)
 	b := sharedRelic(t, first, second, config, 2)
-	editedA := writeRelicChild(t, first, config, a, nil, relicTitleSet(700001, "A changed"))
+	writeRelicChild(t, first, config, a, nil, relicTitleSet(700001, "A changed"))
 	editedB := writeRelicChild(t, first, config, b, nil, relicTitleSet(700002, "B changed"))
 	task := createSyncTask(t, first, config, "Task beside moving relics")
 	publishRelicRefs(t, first)
@@ -548,8 +548,10 @@ func TestARelicRefThatMovedDuringTheSyncSaysToRunTheCommandAgain(t *testing.T) {
 			return
 		}
 		moved = true
-		// Somebody else moves relic A just before the transaction runs.
-		syncGit(t, second.Root, "update-ref", relicRef(a.Operation.RelicID), editedA.Head)
+		// A local edit moves relic A just before the transaction runs. A move
+		// to origin's tip, the one this fetch planned, would be another fetch
+		// in the folder, which the fetch accepts (fetchrace_test.go).
+		writeRelicChild(t, second, config, a, nil, relicTitleSet(700003, "A changed here"))
 	}
 	result, err := second.Fetch(context.Background(), config)
 	second.commandObserver = nil

@@ -5839,6 +5839,16 @@ project's relic IDs is skipped and reported on an `Ignored:` line like a task
 ref's. Text output and JSON list each relic a phase changed; see
 [Sharing relics](#sharing-relics) and [Relic JSON results](#relic-json-results).
 
+Two fetches in one checkout, such as the board's background synchronization in
+`workbook serve` and a `workbook fetch` run in the same folder, plan the same
+moves, and the second to commit finds its task or relic transaction refused.
+Nothing in a refused transaction was applied, so the fetch reads the refs again:
+a ref already at the tip the fetch was going to write was moved there by the
+other writer and is left alone, one still at the tip the fetch read is tried
+again, and the transaction is tried at most three times in all. A ref that
+moved anywhere else, such as a local edit saved meanwhile, still fails the
+fetch with exit `6`, and nothing in its transaction moves.
+
 `refs/workbook/tasks/*` on `origin` is writable by everyone with push access and
 is not covered by branch protection on typical hosts, so a name Workbook does
 not recognize there is not treated as corruption. `fetch`, `push`, and `sync`

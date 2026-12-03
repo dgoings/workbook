@@ -1034,7 +1034,7 @@ func (r *Repository) fetch(
 		}
 	}
 
-	if err := r.updateCanonicalRefsFromValidated(ctx, config, canonicalRefs, updates); err != nil {
+	if err := r.moveFetchedTaskRefs(ctx, config, canonicalRefs, updates); err != nil {
 		result.Tasks = sortedSyncOutcomes(state.Outcomes)
 		result, err = failedSyncPhase(result, "fetch failed before completion", err)
 		return state, result, err

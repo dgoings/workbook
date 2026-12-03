@@ -591,6 +591,18 @@ clone's commits onto them. The one ref it may move other than forward is a
 refs, so a relic can never roll back a task; a sync stopped between the two
 leaves the relics one sync behind, which the next sync repairs.
 
+**Two fetches in one checkout take the same steps.** A board's background
+synchronization and a fetch command in the same folder read the same tracking
+refs and plan the same creates and fast-forwards, so the second to commit has
+its task or relic compare-and-swap refused. A refused transaction applies
+nothing, and the fetch sorts each planned move by where its ref now points:
+still at the tip it read, the move is tried again; already at the tip it was
+going to write, the other writer made the same move and nothing is left to do;
+anywhere else, something the fetch did not plan wrote the ref, and the fetch
+fails with `stale-write` as before. The transaction is tried at most three
+times. The fetches do not take turns, so a fetch never waits on a board or
+watcher, and one that is not running changes nothing.
+
 **A task command moves no relic ref.** The synchronization a task command
 such as `create`, `update` or `next` runs before and after its change fetches
 with the three refspecs a fetch named before relics existed and pushes only
