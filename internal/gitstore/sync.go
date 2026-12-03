@@ -128,6 +128,8 @@ type fetchState struct {
 	Withheld map[string]struct{}
 	Identity *SyncIdentityResult
 	Config   *SyncConfigResult
+	// Relics is the relic stage's view, for the push phase.
+	Relics relicFetchState
 }
 
 // Push publishes validated local Workbook task refs to origin without deletion
@@ -136,6 +138,10 @@ type fetchState struct {
 // (compactionLease). One
 // non-atomic publication preserves per-ref outcomes so a rejection does not
 // prevent unrelated tasks from publishing.
+//
+// Relic refs go out after the task refs, in a push of their own, each plain:
+// the one listing of origin also names its relic refs, and every local relic
+// whose tip origin does not hold is checked and published.
 func (r *Repository) Push(ctx context.Context, config core.ProjectConfig) (SyncResult, error) {
 	result := SyncResult{Remote: r.remote(), Tasks: []SyncTaskResult{}}
 	if err := r.verifyIdentity(ctx); err != nil {
@@ -152,7 +158,11 @@ func (r *Repository) Push(ctx context.Context, config core.ProjectConfig) (SyncR
 		return failedSyncPhase(result, "push failed before completion", err)
 	}
 	sort.Slice(refs, func(i, j int) bool { return refs[i].taskID < refs[j].taskID })
-	if len(refs) == 0 {
+	relicRecords, err := r.relicRefRecords(ctx, relicRefPrefix)
+	if err != nil {
+		return failedSyncPhase(result, "push failed before completion", err)
+	}
+	if len(refs) == 0 && len(relicRecords) == 0 {
 		// A project with no task refs can still hold a configuration ledger.
 		// Returning here published nothing, which made `workbook push` the one
 		// publication path that could silently keep a vocabulary local — and
@@ -186,7 +196,7 @@ func (r *Repository) Push(ctx context.Context, config core.ProjectConfig) (SyncR
 	// Both singleton refs ride the listing Push already makes, so establishing
 	// that origin is this project, and whether it holds this project's
 	// configuration, costs no round trip of its own.
-	remoteOutput, err := r.Git(ctx, nil, "ls-remote", "--refs", r.remote(), taskRefPrefix+"*", identityRef, configRef)
+	remoteOutput, err := r.Git(ctx, nil, "ls-remote", "--refs", r.remote(), taskRefPrefix+"*", relicRefPrefix+"*", identityRef, configRef)
 	if err != nil {
 		return failedPushTransport(result, refs, items, invalid, "push failed before completion", err)
 	}
@@ -227,6 +237,12 @@ func (r *Repository) Push(ctx context.Context, config core.ProjectConfig) (SyncR
 		return failedPushTransport(result, refs, items, invalid, "push failed before completion", err)
 	}
 	result.Ignored = ignored
+	remoteRelics, err := parseRemoteRelicHeads(remoteOutput)
+	if err != nil {
+		return failedPushTransport(result, refs, items, invalid, "push failed before completion", err)
+	}
+	// A relic ref this clone cannot name stops the relics, not the tasks.
+	relicCandidates, relicListErr := localRelicPushCandidates(keys, relicRecords, remoteRelics)
 	candidates := make([]pushCandidate, 0, len(valid))
 	for _, ref := range refs {
 		snapshot, ok := valid[ref.taskID]
@@ -282,20 +298,118 @@ func (r *Repository) Push(ctx context.Context, config core.ProjectConfig) (SyncR
 		}
 		result.Tasks = append(result.Tasks, items[ref.taskID])
 	}
-	result.Status = SyncPhaseCompleted
 	if stranded != nil {
+		result.Status = SyncPhaseCompleted
 		return result, stranded
 	}
-	if invalid > 0 {
-		return result, core.Errorf(core.CategoryCorruptData, "%d local task ref(s) failed validation", invalid)
+	// Relics go out after the task refs, in a push of their own, so nothing
+	// origin does with a relic can change a task's outcome. Every relic tip is
+	// checked here: no fetch in this command read them.
+	var relics relicPublication
+	var relicPushErr error
+	if relicListErr == nil {
+		relicPushErr = func() error {
+			kept, withheld, err := r.withholdRelicsOriginAlreadyJudged(ctx, config, relicCandidates, remoteRelics)
+			if err != nil {
+				return err
+			}
+			unchecked := make(map[string]bool, len(kept))
+			for _, candidate := range kept {
+				unchecked[candidate.RelicID] = true
+			}
+			if relics, err = r.publishRelics(ctx, config, kept, unchecked, nil); err != nil {
+				return err
+			}
+			for _, outcome := range withheld {
+				relics.Results = append(relics.Results, outcome)
+				relics.Invalid = append(relics.Invalid, outcome.Detail)
+			}
+			sort.Slice(relics.Results, func(i, j int) bool { return relics.Results[i].RelicID < relics.Results[j].RelicID })
+			result.Relics = relics.Results
+			return nil
+		}()
 	}
-	if len(rejected) > 0 {
-		return result, r.rejectedByRemote(rejected)
+	result.Status = SyncPhaseCompleted
+	return relicPushFailed(result, relicPushErr, func() error {
+		if relics.Stranded != nil {
+			return relics.Stranded
+		}
+		if invalid > 0 {
+			return core.Errorf(core.CategoryCorruptData, "%d local task ref(s) failed validation", invalid)
+		}
+		if relicListErr != nil {
+			return relicListErr
+		}
+		if err := relics.invalidError(); err != nil {
+			return err
+		}
+		if len(rejected) > 0 {
+			return r.rejectedByRemote(rejected)
+		}
+		if err := relics.rejectedError(r.remote()); err != nil {
+			return err
+		}
+		if changed > 0 {
+			return core.Errorf(core.CategoryStaleWrite, "%d local task ref(s) changed during push", changed)
+		}
+		return nil
+	}())
+}
+
+// relicPushFailedDetail opens the report of a relic push that could not run.
+const relicPushFailedDetail = "push failed before publishing relics"
+
+// relicPushFailed finishes a push phase whose task refs went out, given the
+// error the relic push failed with, if it did, and the error the rest of the
+// phase ends with. The relic push runs after the task push, so its failure
+// changes nothing the task push did: the phase stays completed, says the
+// relics were not published in its detail, and returns the relic failure
+// after every task error, in the one error, so neither hides the other. The
+// error keeps the category, and so the exit code, of the first error it
+// names, and its message names the relic failure's reason in every category.
+func relicPushFailed(result SyncResult, relicErr, err error) (SyncResult, error) {
+	if relicErr == nil {
+		return result, err
 	}
-	if changed > 0 {
-		return result, core.Errorf(core.CategoryStaleWrite, "%d local task ref(s) changed during push", changed)
+	result.Detail = relicPushFailedDetail + ": " + relicErr.Error()
+	if err == nil {
+		return result, core.Wrap(core.CategoryOf(relicErr), relicPushFailedDetail, relicErr)
 	}
-	return result, nil
+	category := core.CategoryOf(err)
+	if category == "" {
+		category = core.CategoryOperational
+	}
+	return result, &relicPushError{
+		head:  &core.Error{Category: category, Message: err.Error() + "; " + result.Detail},
+		relic: relicErr,
+	}
+}
+
+// relicPushError is a task error and the relic push failure of the same run.
+// Its text names both. It reads as the task error's category to errors.As,
+// so it exits with the task error's code, and it unwraps to the relic failure,
+// so anything that failure carries, a tasks-remote refusal included, is still
+// found. A core.Error wrapping the relic failure could not do both: its
+// message is all a caller prints for a category other than operational, and
+// putting the reason in the message as well would print it twice wherever the
+// whole error is printed.
+type relicPushError struct {
+	head  *core.Error
+	relic error
+}
+
+func (e *relicPushError) Error() string { return e.head.Message }
+
+func (e *relicPushError) Unwrap() error { return e.relic }
+
+// As answers a request for a *core.Error with the task error's category and
+// the whole text, before errors.As reaches the relic failure's own.
+func (e *relicPushError) As(target any) bool {
+	typed, ok := target.(**core.Error)
+	if ok {
+		*typed = e.head
+	}
+	return ok
 }
 
 // publishedSyncStatus reports an outcome in which origin now holds the tip the
@@ -493,6 +607,18 @@ type SyncResult struct {
 	// status; merging them would give every consumer of one a member that can
 	// never be populated for it.
 	ConfigConflicts []core.ConfigConflict `json:"-"`
+	// Relics lists the relics this phase changed or could not change. A
+	// relic that did not change is not listed, so a phase that changed none
+	// emits the JSON it emitted before relics were synchronized.
+	Relics []SyncRelicResult `json:"relics,omitempty"`
+	// RelicConflicts and RelicWarnings travel like Conflicts: callers lift
+	// them to the result envelope.
+	RelicConflicts []core.RelicConflict `json:"-"`
+	RelicWarnings  []core.Warning       `json:"-"`
+	// TaskWarnings travels like Conflicts too: one description-merged
+	// warning for each description merge a replay in this phase recorded
+	// and landed, in task ID order. Callers lift it to the result envelope.
+	TaskWarnings []core.Warning `json:"-"`
 }
 
 // Sync fetches and validates origin's Workbook refs, replays any divergent
@@ -512,7 +638,7 @@ func (r *Repository) Sync(ctx context.Context, config core.ProjectConfig) (SyncR
 		Push:   r.skippedSyncPhase("push not run"),
 	}
 
-	state, fetched, fetchErr := r.fetch(ctx, config, true, true)
+	state, fetched, fetchErr := r.fetch(ctx, config, true, true, true)
 	result.Fetch = fetched
 	result.Identity = state.Identity
 	result.Config = state.Config
@@ -555,15 +681,29 @@ func failedSyncPhase(result SyncResult, detail string, err error) (SyncResult, e
 // It runs the identity stage but never publishes: a download is not the moment
 // to write to origin. Sync, which already has a publication phase, is.
 func (r *Repository) Fetch(ctx context.Context, config core.ProjectConfig) (SyncResult, error) {
-	_, result, err := r.fetch(ctx, config, false, false)
+	_, result, err := r.fetch(ctx, config, false, false, true)
 	return result, err
 }
 
+// FetchTasks is Fetch without the relics, for the synchronization a task
+// command runs before its change. It names the refspecs a fetch named before
+// relics existed, so its Git work does not grow with the number of relics
+// origin or this checkout holds: it fetches no relic ref, moves none, parks
+// none, and reports no relic. The relic commands, fetch, sync and setup carry
+// relics instead.
+func (r *Repository) FetchTasks(ctx context.Context, config core.ProjectConfig) (SyncResult, error) {
+	_, result, err := r.fetch(ctx, config, false, false, false)
+	return result, err
+}
+
+// fetch runs the fetch phase. relics adds the relic refspec to the one
+// `git fetch` and runs the relic stage after the task refs have moved.
 func (r *Repository) fetch(
 	ctx context.Context,
 	config core.ProjectConfig,
 	publishIdentity bool,
 	announceIdentity bool,
+	relics bool,
 ) (fetchState, SyncResult, error) {
 	state := fetchState{
 		Canonical: make(map[string]core.Snapshot),
@@ -586,17 +726,23 @@ func (r *Repository) fetch(
 		return state, result, err
 	}
 
-	// One fetch carries all three namespaces. Each of the two singleton refs is
-	// worth nothing if learning it costs a round trip of its own on every
-	// synchronization, and a separate fetch could also observe a different
-	// moment than the tasks it is supposed to describe. Both singleton refspecs
-	// are globs, because Git fails a whole fetch when an explicitly named source
-	// ref is missing and most origins have neither ref yet.
-	if _, err := r.Git(ctx, nil, "fetch", "--no-tags", "--prune", "--no-auto-maintenance", r.remote(),
-		"+"+taskRefPrefix+"*:"+r.remoteTaskRefPrefix()+"*",
+	// One fetch carries all four namespaces, or the first three for a task
+	// command. Each of the two singleton refs is worth nothing if learning it
+	// costs a round trip of its own on every synchronization, and a separate
+	// fetch could also observe a different moment than the tasks it is supposed
+	// to describe. Both singleton refspecs are globs, because Git fails a whole
+	// fetch when an explicitly named source ref is missing and most origins
+	// have neither ref yet. --prune applies only to the refspecs named, so a
+	// fetch without the relic refspec leaves the relic tracking refs alone.
+	fetchArgs := []string{"fetch", "--no-tags", "--prune", "--no-auto-maintenance", r.remote(),
+		"+" + taskRefPrefix + "*:" + r.remoteTaskRefPrefix() + "*",
 		r.identityFetchRefspec(),
 		r.configFetchRefspec(),
-	); err != nil {
+	}
+	if relics {
+		fetchArgs = append(fetchArgs, relicFetchRefspecFor(r.remote()))
+	}
+	if _, err := r.Git(ctx, nil, fetchArgs...); err != nil {
 		result, err = failedSyncPhase(result, "fetch failed before completion", err)
 		return state, result, err
 	}
@@ -831,6 +977,8 @@ func (r *Repository) fetch(
 		return state, result, err
 	}
 	invalidReconciled := 0
+	// notReplayed is each such history's task ID and why, for the error.
+	var notReplayed []string
 	newerReconciled := 0
 	for _, outcome := range compactedOutcomes {
 		if outcome.Update != nil {
@@ -851,6 +999,7 @@ func (r *Repository) fetch(
 			delete(state.Tracking, outcome.TaskID)
 		case compactedNotReplayed:
 			invalidReconciled++
+			notReplayed = append(notReplayed, outcome.TaskID+": "+outcome.Result.Detail)
 		case compactedNewerWriter:
 			newerReconciled++
 		}
@@ -863,6 +1012,7 @@ func (r *Repository) fetch(
 				newerReconciled++
 			} else {
 				invalidReconciled++
+				notReplayed = append(notReplayed, outcome.TaskID+": "+outcome.Err.Error())
 			}
 			state.Outcomes[outcome.TaskID] = SyncTaskResult{
 				TaskID: outcome.TaskID,
@@ -897,6 +1047,7 @@ func (r *Repository) fetch(
 			state.Canonical[outcome.TaskID] = outcome.Snapshot
 		}
 	}
+	result.TaskWarnings = r.descriptionMergedWarnings(reconciled, compactedOutcomes)
 	for _, outcome := range compactedOutcomes {
 		if outcome.Update == nil {
 			continue
@@ -914,6 +1065,24 @@ func (r *Repository) fetch(
 	}
 	result.Tasks = sortedSyncOutcomes(state.Outcomes)
 	result.Status = SyncPhaseCompleted
+
+	// Relics come after every task ref has moved, in a transaction of their
+	// own, so nothing a relic does can change a task's outcome. Whatever the
+	// stage reports, the phase stays completed. A fetch without relics runs no
+	// stage, and the zero stage reports nothing.
+	var relicStage relicStage
+	if relics {
+		state.Relics, relicStage = r.syncFetchedRelics(ctx, config)
+	}
+	result.Relics = relicStage.Results
+	result.RelicConflicts = relicStage.Conflicts
+	result.RelicWarnings = relicStage.Warnings
+	if len(relicStage.Ignored) > 0 {
+		result.Ignored = append(result.Ignored, relicStage.Ignored...)
+		sort.Slice(result.Ignored, func(i, j int) bool { return result.Ignored[i].Ref < result.Ignored[j].Ref })
+	}
+
+	// Each relic error comes directly after the task error of its category.
 	if invalidCanonical > 0 {
 		return state, result, core.Errorf(core.CategoryCorruptData, "%d local task ref(s) failed validation", invalidCanonical)
 	}
@@ -921,7 +1090,15 @@ func (r *Repository) fetch(
 		return state, result, core.Errorf(core.CategoryCorruptData, "%d fetched task ref(s) failed validation", invalidTracking)
 	}
 	if invalidReconciled > 0 {
-		return state, result, core.Errorf(core.CategoryCorruptData, "%d divergent task history(s) could not be replayed", invalidReconciled)
+		// Each task's reason is in the error as well as in its result, since
+		// a command that stops on this error, such as move-tasks, prints no
+		// result.
+		sort.Strings(notReplayed)
+		return state, result, core.Errorf(core.CategoryCorruptData, "%d divergent task history(s) could not be replayed: %s",
+			invalidReconciled, strings.Join(notReplayed, "; "))
+	}
+	if err := relicStage.corruptError(); err != nil {
+		return state, result, err
 	}
 	// Reported after corruption and before conflicts, which is the order of how
 	// much they say about the repository. Every other task in this run fetched,
@@ -933,8 +1110,19 @@ func (r *Repository) fetch(
 				"upgrade workbook to replay the local changes onto them",
 			newerReconciled)
 	}
+	if err := relicStage.newerWriterError(); err != nil {
+		return state, result, err
+	}
 	if len(result.Conflicts) > 0 {
 		return state, result, core.ConflictError(result.Conflicts)
+	}
+	if err := relicStage.conflictError(); err != nil {
+		return state, result, err
+	}
+	// A relic ref that moved while the stage ran has no task error of its
+	// category: a task transaction that fails ends the fetch before this.
+	if err := relicStage.otherError(); err != nil {
+		return state, result, err
 	}
 	// The configuration stage's failure is reported last, after every task has
 	// been fetched, replayed and recorded. That ordering is the decision: the
@@ -945,6 +1133,35 @@ func (r *Repository) fetch(
 		return state, result, configOutcome.Deferred
 	}
 	return state, result, nil
+}
+
+// descriptionMergedWarnings reports every description merge the replays of a
+// fetch landed, once the ref transaction moved the refs onto them: one
+// warning per merge, in task ID order and, within a task, oldest first.
+func (r *Repository) descriptionMergedWarnings(reconciled []reconcileOutcome, compacted []compactedOutcome) []core.Warning {
+	type landed struct {
+		taskID string
+		merges int
+	}
+	var tasks []landed
+	for _, outcome := range reconciled {
+		if outcome.Err == nil && len(outcome.Merges) > 0 {
+			tasks = append(tasks, landed{outcome.TaskID, len(outcome.Merges)})
+		}
+	}
+	for _, outcome := range compacted {
+		if outcome.Update != nil && len(outcome.Merges) > 0 {
+			tasks = append(tasks, landed{outcome.TaskID, len(outcome.Merges)})
+		}
+	}
+	sort.SliceStable(tasks, func(i, j int) bool { return tasks[i].taskID < tasks[j].taskID })
+	var warnings []core.Warning
+	for _, task := range tasks {
+		for range task.merges {
+			warnings = append(warnings, core.DescriptionMergedWarning(task.taskID, r.remote()))
+		}
+	}
+	return warnings
 }
 
 func reconciledSyncOutcome(outcome reconcileOutcome) SyncTaskResult {
@@ -1120,21 +1337,39 @@ func (r *Repository) publishFetched(ctx context.Context, config core.ProjectConf
 		}
 		result.Tasks = append(result.Tasks, items[taskID])
 	}
-	result.Status = SyncPhaseCompleted
 	if stranded != nil {
+		result.Status = SyncPhaseCompleted
 		return result, stranded
 	}
-	if duplicated > 0 {
-		return result, core.Errorf(core.CategoryCorruptData,
-			"%d local task ref(s) record an operation twice and were not published", duplicated)
-	}
-	if len(rejected) > 0 {
-		return result, r.rejectedByRemote(rejected)
-	}
-	if changed > 0 {
-		return result, core.Errorf(core.CategoryStaleWrite, "%d local task ref(s) changed during push", changed)
-	}
-	return result, nil
+	// Relics go out after the task refs, in a push of their own. Fetch read
+	// every relic origin holds that changed; only a relic origin does not hold
+	// is checked here.
+	relicCandidates, unchecked := fetchedRelicPushCandidates(state.Relics)
+	relics, relicPushErr := r.publishRelics(ctx, config, relicCandidates, unchecked, state.Relics.Tracking)
+	result.Relics = relics.Results
+	result.Status = SyncPhaseCompleted
+	return relicPushFailed(result, relicPushErr, func() error {
+		if relics.Stranded != nil {
+			return relics.Stranded
+		}
+		if duplicated > 0 {
+			return core.Errorf(core.CategoryCorruptData,
+				"%d local task ref(s) record an operation twice and were not published", duplicated)
+		}
+		if err := relics.invalidError(); err != nil {
+			return err
+		}
+		if len(rejected) > 0 {
+			return r.rejectedByRemote(rejected)
+		}
+		if err := relics.rejectedError(r.remote()); err != nil {
+			return err
+		}
+		if changed > 0 {
+			return core.Errorf(core.CategoryStaleWrite, "%d local task ref(s) changed during push", changed)
+		}
+		return nil
+	}())
 }
 
 // rejectedByRemote is the error for a push origin refused some task refs of.

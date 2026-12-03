@@ -332,12 +332,17 @@ func runSetup(ctx context.Context, args []string, cwd string, stdin io.Reader, s
 	if err != nil {
 		return err
 	}
+	relicTypes, err := guidelinesRelicTypes(ctx, repository, config, state.Schemas)
+	if err != nil {
+		return err
+	}
 	docsOptions := agentdocs.Options{
 		Root:       repository.Root,
 		Project:    config,
 		Vocabulary: state.Vocabulary,
 		Priorities: state.Priorities,
 		Keys:       state.Keys,
+		RelicTypes: relicTypes,
 		User:       user,
 		Generator:  release.Version,
 		Force:      *force,
@@ -363,9 +368,12 @@ func runSetup(ctx context.Context, args []string, cwd string, stdin io.Reader, s
 	}
 	var conflicts []core.Conflict
 	var configConflicts []core.ConfigConflict
+	var relicConflicts []core.RelicConflict
+	var relicWarnings []core.Warning
 	if result.Sync.Result != nil {
 		conflicts = result.Sync.Result.Fetch.Conflicts
 		configConflicts = result.Sync.Result.Fetch.ConfigConflicts
+		relicConflicts, relicWarnings = relicReport(ctx, repository, result.Sync.Result.Fetch)
 	}
 	if result.Docs != nil {
 		if err := refreshFetchedGuidelines(ctx, repository, config, docsOptions, state.Head, result.Docs); err != nil {
@@ -391,7 +399,8 @@ func runSetup(ctx context.Context, args []string, cwd string, stdin io.Reader, s
 	result.Key = post.Keys.Current()
 
 	if *jsonMode {
-		writeSyncPhaseResultWithConfig(stdout, "setup", result, conflicts, configConflicts, nil, true, func(io.Writer) {})
+		writeSyncPhaseResultWithConfig(stdout, "setup", result, conflicts, configConflicts, relicConflicts, relicWarnings, true,
+			func(io.Writer) {})
 		return syncErr
 	}
 	fmt.Fprintf(stdout, "Repository:\t%s\n", result.Repository)
@@ -468,6 +477,12 @@ func runSetup(ctx context.Context, args []string, cwd string, stdin io.Reader, s
 	}
 	writeConflicts(stdout, conflicts)
 	writeConfigConflicts(stdout, configConflicts)
+	writeRelicConflicts(stdout, relicConflicts)
+	// Setup has no standard error of its own: everything it has to say about
+	// the synchronization is a line of its report.
+	for _, warning := range relicWarnings {
+		fmt.Fprintf(stdout, "Warning:\t%s\n", singleLine(warning.Message))
+	}
 	return syncErr
 }
 
@@ -638,6 +653,11 @@ func refreshFetchedGuidelines(
 	// this half behind would document the founding key over the one new tasks
 	// actually mint under.
 	options.Keys = state.Keys
+	// And the relic types, whose schemas the fetch may have delivered.
+	options.RelicTypes, err = guidelinesRelicTypes(ctx, repository, config, state.Schemas)
+	if err != nil {
+		return err
+	}
 	refreshed, err := agentdocs.ApplyGuidelines(options)
 	if err != nil {
 		return err
@@ -668,6 +688,7 @@ func setupSync(
 		return setupSyncResult{Status: "skipped", Detail: "no " + repository.TasksRemoteName() + " remote configured"}, nil
 	}
 	run, err := repository.Sync(ctx, config)
+	repository.PackMovedRelicRefs(ctx)
 	// Re-running setup on a clone that already has a projection can adopt a
 	// teammate's compaction like any sync. Setup reports one detail and no
 	// warnings, so a cache that could not take the move is said there.
@@ -744,12 +765,18 @@ func runDocs(ctx context.Context, args []string, cwd string, stdout, stderr io.W
 		return err
 	}
 
+	relicTypes, err := guidelinesRelicTypes(ctx, repository, config, state.Schemas)
+	if err != nil {
+		return err
+	}
+
 	options := agentdocs.Options{
 		Root:       repository.Root,
 		Project:    config,
 		Vocabulary: state.Vocabulary,
 		Priorities: state.Priorities,
 		Keys:       state.Keys,
+		RelicTypes: relicTypes,
 		User:       user,
 		Generator:  release.Version,
 		Create:     create.values,

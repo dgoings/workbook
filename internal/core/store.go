@@ -159,6 +159,65 @@ const WarningNextHeldByOthers = "next-held-by-others"
 // travels beside it as the result's `reresolved` member.
 const WarningStatusRenameReresolves = "status-rename-reresolves"
 
+// WarningRelicEditOnRemovedPart reports that a synchronization joined a
+// change that removed a part of a relic with a change, made apart from it,
+// that edited the same part.
+//
+// It is a warning rather than a conflict because nothing is lost and nothing
+// has to be decided: the part stays removed and holds the edit, and restoring
+// the part shows it. The person who made the edit has to be told, because a
+// removed part is not shown and the edit would otherwise seem to have gone.
+const WarningRelicEditOnRemovedPart = "relic-edit-on-removed-part"
+
+// WarningRelicBodyMerged reports that a synchronization met a body saved
+// here from a version another clone had already replaced, and merged the two
+// edits, which changed different lines, into a new version recorded as a
+// part.body.merge.
+//
+// It is a warning rather than a conflict because nothing has to be decided
+// and nothing is lost: both edits stand, and the other side's text is kept
+// beside the merge. The person who saved here is told because the text they
+// saved is no longer the text that stands, and a clean line merge can still
+// be wrong in meaning; `workbook relic diff` shows what the merge did.
+const WarningRelicBodyMerged = "relic-body-merged"
+
+// WarningDescriptionMerged reports that a synchronization met a task
+// description changed both here and on the tasks remote, and merged the two
+// edits, which changed different lines, recording the result as a
+// description.merge.
+//
+// It is a warning rather than a conflict for WarningRelicBodyMerged's reason:
+// both edits stand, and nothing has to be decided. The person who edited here
+// is told because the text they wrote is no longer the text that stands, and
+// a clean line merge can still be wrong in meaning; `workbook show --history`
+// shows what the merge did.
+const WarningDescriptionMerged = "description-merged"
+
+// WarningRelicContentDropped says that a restored relic came back without the
+// content its compaction dropped.
+const WarningRelicContentDropped = "relic-content-dropped"
+
+// WarningRelicCompactionDropped says that a synchronization dropped this
+// clone's unpublished relic compaction in favor of origin's history.
+const WarningRelicCompactionDropped = "relic-compaction-dropped"
+
+// WarningRelicOverLimit reports that a synchronization joined two changes
+// that together take a relic past a count or a total: its live parts, its
+// parts counting removed ones, the bodies of its live parts together, all of
+// its properties together or all of one part's fields together.
+//
+// It is a warning rather than a refusal because each change was within the
+// limit when it was saved, and refusing one of them here would drop work that
+// was accepted. Both are kept; the next change that would make the relic
+// larger still is refused when it is saved.
+const WarningRelicOverLimit = "relic-over-limit"
+
+// WarningRelicSchemaRenumbered reports that a synchronization replayed a
+// schema version saved here after one a teammate saved for the same type
+// first, so the version saved here has a higher number than it had. Its ID,
+// which relics name, is unchanged, so no relic changes the version it names.
+const WarningRelicSchemaRenumbered = "relic-schema-renumbered"
+
 type Warning struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`

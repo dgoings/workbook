@@ -94,6 +94,1055 @@ commands working on different tasks update different refs. Future concurrent edi
 to the same task can form branches in that task's operation DAG and will require
 the proposed domain reconciliation rules.
 
+### Relic refs
+
+A relic is a second kind of record, stored beside tasks and by the same means.
+Each relic owns one ref, named by its ID. These are the three relics
+[the reference](reference.md#relics) builds, and every example in this
+section is from that same repository:
+
+```text
+3e680ce8bdf534b0a12ddb4002e693c3894a9369 commit	refs/workbook/relics/WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
+00fc4f61eb62c288c79d3c9cef8ba71d3416340a commit	refs/workbook/relics/WB-R-01M87F0YHZ1852KPS55KCDPXG2
+a112b0c1b8059dfafa88aefc65ad45d447da7426 commit	refs/workbook/relics/WB-R-01M87F17QTWKQKT6MZWX54HFY8
+```
+
+The ref points to a commit, and a relic's history is a chain of them. The
+chain's first commit has no parent: it creates the relic or, once the relic is
+[compacted](#compacted-relics), is its checkpoint. Every later commit has exactly
+one parent, and a relic commit is never a Git merge commit, even when it records
+a [merged body](#merged-bodies). No command changes a relic
+commit, and deleting a relic is a tombstone operation that leaves the ref in
+place.
+
+Every commit's tree holds the operations the commit records and the whole
+relic as they leave it:
+
+```text
+operation.json                workbook.relic-operation-pack   the operations this commit records
+state.json                    workbook.relic-state            the relic after them, without part content
+links.json                    workbook.relic-links            the relic's live links
+parts/<part-id>/fields.json   workbook.relic-part-fields      one part's fields
+parts/<part-id>/body          raw bytes, exactly as given     one part's body
+merges/<operation-id>         raw bytes, exactly as given     the text one merge took in
+```
+
+`parts/` is there exactly when the relic has at least one part. It holds one
+subtree for each part the state lists, live or removed, named by the part's
+ID. A subtree always holds `fields.json`, even when the part has no fields,
+and holds `body` only when the part has a body. `merges/` is there only in a
+commit whose pack holds a [merge](#merged-bodies). This is the second commit of
+the first relic, the one that added its first two parts:
+
+```sh
+git cat-file -p 46d0f2366693b7b2c12931251a6f5ccf8baaf254
+git ls-tree -r -t 46d0f2366693b7b2c12931251a6f5ccf8baaf254
+```
+
+```text
+tree aa9cacbfa79f0b0df65954bfe848e2082256d02b
+parent 2583738ff456c357a6e355cfdd2100a17ff705ff
+author Alice <alice@example.com> 1795546966 -0500
+committer Alice <alice@example.com> 1795546966 -0500
+
+update relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
+100644 blob 6dff43c5f530676ca8e2b2af7abd0a5313114242	links.json
+100644 blob e2a8753c19ef8bec82721be1e125d90398e5dfda	operation.json
+040000 tree 86cec1d053a9538dd05920695cad813c99fcebc0	parts
+040000 tree 2a01530cc10dfba07644e3695b3e2c55e9e66bde	parts/01M87F0T8ZACFWH3F27EK4CYVH
+100644 blob 16d81d64d9b6b65c667cb090454484b0f0607e4d	parts/01M87F0T8ZACFWH3F27EK4CYVH/body
+100644 blob a6810f4c2c65f39a46e613b576342477923289e3	parts/01M87F0T8ZACFWH3F27EK4CYVH/fields.json
+040000 tree 56523e1fc6cd3fce09bd6cde24fe776a124c5a63	parts/01M87F0T8ZDXPZV8WNS006CBKV
+100644 blob 434192cf2e5b563c3f91be8b2d479e83a9d2f77c	parts/01M87F0T8ZDXPZV8WNS006CBKV/fields.json
+100644 blob 47fe6ed186d6346917b301bf7c2f6ad889888523	state.json
+```
+
+**The four documents.** Each names its format and `"version": 1`, and is
+stored as one line: the output of Go's `json.Marshal` and one newline, with
+the members in the order shown here. A stored document that is not byte for
+byte what this build writes for the same content is `corrupt-data`. No relic
+document records a Git object ID, so the format is the same in SHA-1 and
+SHA-256 repositories. `wallTime`, `createdAt` and `updatedAt` are display
+metadata. Workbook writes them in UTC with a `Z`, but a reader accepts any
+RFC 3339 offset, so a project or a tool built on Workbook may store them in a
+zone of its own. The offset is kept: Go reads such a time and writes it back in
+the same bytes, so folding, replay, the index and JSON output all carry it
+unchanged, and two clones holding the same commits agree. A zero offset has one
+form, `Z`. Go writes `+00:00` and `-00:00` back as `Z`, so a document holding
+either is not its own re-encoding, and a reader refuses it as `corrupt-data`.
+
+`operation.json` of that commit, stored as one line and shown here through
+`jq .`:
+
+```json
+{
+  "format": "workbook.relic-operation-pack",
+  "version": 1,
+  "minReader": 6,
+  "projectId": "01M87F0RVXDCDBV34NDN8Z3Y5E",
+  "relicId": "WB-R-01M87F0SQYHP3HCR4QEN3RTVEX",
+  "historyGeneration": "01M87F0SQY2QS322FBM9041WZG",
+  "actor": {
+    "id": "alice@example.com"
+  },
+  "logicalClock": 2,
+  "wallTime": "2026-11-24T19:02:46.30335Z",
+  "operations": [
+    {
+      "id": "01M87F0T8ZZF0EYEQ24M0ZWM2Z",
+      "type": "property.set",
+      "name": "status",
+      "value": "draft"
+    },
+    {
+      "id": "01M87F0T8ZACFWH3F27EK4CYVH",
+      "type": "part.add",
+      "partType": "section",
+      "position": "1/1",
+      "body": {
+        "format": "md",
+        "bytes": 102
+      }
+    },
+    {
+      "id": "01M87F0T8ZDXPZV8WNS006CBKV",
+      "type": "part.add",
+      "partType": "decision",
+      "position": "2/1"
+    }
+  ]
+}
+```
+
+`historyGeneration` is a ULID minted when the relic is created, and every pack
+of the relic repeats it. `logicalClock` is `1` in the creating commit and one
+more in each commit after it. A later commit saved a new body over the first
+part's, and its `operation.json` is, as stored:
+
+```json
+{"format":"workbook.relic-operation-pack","version":1,"minReader":6,"projectId":"01M87F0RVXDCDBV34NDN8Z3Y5E","relicId":"WB-R-01M87F0SQYHP3HCR4QEN3RTVEX","historyGeneration":"01M87F0SQY2QS322FBM9041WZG","actor":{"id":"alice@example.com"},"logicalClock":4,"wallTime":"2026-11-24T19:02:51.757371Z","operations":[{"id":"01M87F0ZKD0X1MC06E1JCG5QBY","type":"part.body.set","part":"01M87F0T8ZACFWH3F27EK4CYVH","body":{"format":"md","bytes":146,"base":"01M87F0T8ZACFWH3F27EK4CYVH"}}]}
+```
+
+An operation's members are always written in one order, `id`, `type`,
+`relic`, `title`, `name`, `value`, `part`, `partType`, `position`, `body`, `link`,
+`linkId`, `relicType`, `schema`, `checkpoint`, `merge`, and an operation has only the
+ones its type takes:
+
+| Operation type | Members after `id` and `type`, in stored order |
+| --- | --- |
+| `relic.create` | `relic`: `title`, `type`, `schema` when the relic names a [schema version](#relic-schemas), `createdAt` |
+| `title.set` | `title` |
+| `relic.tombstone`, `relic.restore`, `relic.retire`, `relic.unretire` | none |
+| `property.set` | `name`, `value` |
+| `property.clear` | `name` |
+| `part.add` | `partType`, `position`, and `body` when the part is added with one: `format` when it has a label, then `bytes`. The operation's `id` is the new part's ID. |
+| `part.field.set` | `name`, `value`, `part` |
+| `part.field.clear` | `name`, `part` |
+| `part.body.set` | `part`, and `body`: `format` when it has a label, then `bytes`, then `base`, the body version the save started from, left out when the part had no body |
+| `part.body.merge` | `part`, `body`: `format` when it has a label, then `bytes`, then `base`, the version the merge is applied onto; and `merge`: `ancestor`, `other`, `method`. See [Merged bodies](#merged-bodies). |
+| `part.move` | `part`, `position` |
+| `part.remove`, `part.restore` | `part` |
+| `link.add` | `link`: `from` when the link is from a part, `to` (`{"task": "<task-id>"}`, or `{"relic": "<relic-id>"}` with `part` after `relic` for a link to a part), then `rel`, then `seen` for a link to a relic, then `pointer` when there is one. The operation's `id` is the new link's ID. |
+| `link.remove` | `linkId`, the ID of the link it removes |
+| `relic.migrate` | `relicType`, then `schema`, the version the relic moves to, left out when it becomes open |
+| `history.checkpoint` | `checkpoint`: `runId`, `compactedFrom`, `previousGeneration`, `boundary`, `since`, `compactedCommits`, `firstWallTime`, `lastWallTime`, `compactedOperations` |
+
+An operation that carries any other member, lacks one of its own, or writes
+them in another order is `corrupt-data`. A `value` is a JSON value in
+canonical form: what `json.Marshal` writes after decoding with numbers kept as
+text, so object members are sorted and `<`, `>` and `&` inside a string are
+`\u003c`, `\u003e` and `\u0026`. It nests arrays and objects at
+most 32 levels deep, and it is at most 65,536 bytes as a property's value and
+16,384 bytes as a field's. A `name` is 1 to 100 bytes of valid UTF-8 with no
+`=`, no control character (Unicode category Cc), no format character
+(category Cf), and no white space (Unicode `White_Space`) at either end. Names are not normalized, and are compared byte
+for byte. `part.add`, `part.body.set` and `part.body.merge` carry a body's label
+and size and never its content, and a new part's fields are not in the pack either: both
+are in the commit's tree. An operation pack therefore does not grow with the
+content it records.
+
+`state.json` of the same commit as the first pack, through `jq .`:
+
+```json
+{
+  "format": "workbook.relic-state",
+  "version": 1,
+  "minReader": 6,
+  "projectId": "01M87F0RVXDCDBV34NDN8Z3Y5E",
+  "relicId": "WB-R-01M87F0SQYHP3HCR4QEN3RTVEX",
+  "history": {
+    "generation": "01M87F0SQY2QS322FBM9041WZG",
+    "compactedFrom": null
+  },
+  "logicalClock": 2,
+  "relic": {
+    "title": "Task archive compaction",
+    "type": "spec",
+    "schema": null,
+    "author": "alice@example.com",
+    "retired": false,
+    "deleted": false,
+    "createdAt": "2026-11-24T19:02:45.75869Z",
+    "updatedAt": "2026-11-24T19:02:46.30335Z",
+    "properties": {
+      "status": "draft"
+    },
+    "parts": [
+      {
+        "id": "01M87F0T8ZACFWH3F27EK4CYVH",
+        "type": "section",
+        "position": "1/1",
+        "body": {
+          "format": "md",
+          "version": "01M87F0T8ZACFWH3F27EK4CYVH",
+          "bytes": 102
+        }
+      },
+      {
+        "id": "01M87F0T8ZDXPZV8WNS006CBKV",
+        "type": "decision",
+        "position": "2/1"
+      }
+    ]
+  }
+}
+```
+
+`parts` is ordered by position, then by part ID. A part has `removed` only
+when it is `true`, and a body has `format` only when it has a label. A body's
+`version` is the ID of the operation that saved it: the `part.add` for a
+part's first body, which is why it equals the part's ID above, and a
+`part.body.set` or a `part.body.merge` after that. `author` is the actor of the creating commit, and
+`updatedAt` is the `wallTime` of this one. `schema` is `null` for a relic that
+names no [schema version](#relic-schemas), and otherwise the version's ID, a
+string; `relic.create` sets it and `relic.migrate` sets it with `type`.
+`retired` is `true` after a `relic.retire` and `false` again after a
+`relic.unretire`. `history.compactedFrom` is `null` until the relic is
+[compacted](#compacted-relics).
+
+Compaction adds two members, each written only when present, so a state without
+them keeps the bytes it had before they existed:
+
+- `relic.compacted`, after `deleted`: `{"runId", "at", "boundary", "since"}`,
+  the run, when it wrote the checkpoint, `retired` or `deleted`, and when the
+  relic last became retired or deleted, by boundary. Every state after a
+  checkpoint carries it, and it is present exactly when `history.compactedFrom`
+  is.
+- `dropped`, after `removed` on a part: `{"removedAt", "droppedAt"}`. It marks a
+  **stub**, a removed part with no `body` whose content a checkpoint dropped.
+  A stub exists only in a compacted relic.
+
+`links.json` holds the relic's live links, ordered by ID, and is these 57
+bytes in every commit of a relic that has none:
+
+```json
+{"format":"workbook.relic-links","version":1,"links":[]}
+```
+
+A link is added by a `link.add` and removed by a `link.remove` that names its
+ID, and `links.json` is what folding them gives. A removed link is gone from
+`links.json` and lives on only in the history. In the reference's session,
+the relic linked to two tasks, and then the link to the first was removed:
+
+```text
+refs/workbook/relics/WB-R-01M87F0SQYHP3HCR4QEN3RTVEX ──> C2 (parent C1)
+  C2 operation.json  [link.remove linkId 01M87F2KNMJKQA2AYXXF2ZQ5C4]
+     links.json      [01M87F2KR522KBJ4CWWSRHRY4G]
+  C1 operation.json  [link.add 01M87F2KNMJKQA2AYXXF2ZQ5C4  to WB-01M87F19RB1PVEE87F7PS1D1FJ  implemented-by,
+                      link.add 01M87F2KR522KBJ4CWWSRHRY4G  from part 01M87F0T8ZDXPZV8WNS006CBKV
+                                                           to WB-01M87F2JJT7ERPBSGFX8XTZ4NW  implemented-by]
+     links.json      [01M87F2KNMJKQA2AYXXF2ZQ5C4, 01M87F2KR522KBJ4CWWSRHRY4G]
+```
+
+with C2's `links.json`, as stored:
+
+```json
+{"format":"workbook.relic-links","version":1,"links":[{"id":"01M87F2KR522KBJ4CWWSRHRY4G","from":"01M87F0T8ZDXPZV8WNS006CBKV","to":{"task":"WB-01M87F2JJT7ERPBSGFX8XTZ4NW"},"rel":"implemented-by"}]}
+```
+
+A link has `id`, `from` only when it is from a part, `to`, `rel`, `seen` only
+when it points at a relic, and `pointer` only when it has one. `rel` is 1 to
+100 bytes of lowercase letters and digits with single hyphens between words.
+
+| Member | Stored form |
+| --- | --- |
+| `to` | An object with exactly one of `task` (a task ID) or `relic` (`to.relic`, a relic ID), and, only with `relic`, optionally `part` (`to.part`, a part ID). |
+| `seen` | Required with `to.relic` and absent otherwise: the ID of the last operation in the target relic's newest change when the link was added, or, for a link to the relic itself, in its newest change before the one that adds the link. |
+| `pointer` | Optional on any target: one JSON object in the canonical form of a value (see above), at most 512 bytes in that form, nesting at most 32 levels. A reader refuses one that is not canonical, not an object or too large. |
+
+Any other member is `corrupt-data` on read, and the same checks are made when a
+link is saved. A `link.add` is `corrupt-data` when its ID
+is already a live link's, a part's or a current body version's, or when its
+`from` names a part the relic does not have. A `link.remove` that names no
+live link changes nothing: the link was removed in another clone, or the
+remove was delivered twice. A link stays when its task is deleted, and a link
+from a removed part stays in `links.json`; readers hide it wherever they hide
+the part. No task commit records anything about a link.
+
+**Links to relics and parts.** A link is stored once, on the relic it starts
+from, and nothing is written on the target, whether it is a task, a relic or a
+part: one relic's ref is the only thing a link changes, so adding one never
+conflicts with an edit to its target. The decision relic of the
+[reference's second session](reference.md#links-to-relics-and-parts) after one
+command that added two links:
+
+```text
+refs/workbook/relics/WB-R-01M8FNC4Y9… (decisions)  →  commit D3 (parent D2)
+  tree: operation.json  [link.add 01M8FNC6ZR… → WB-R-01M8FNC40G…#01M8FNC4E4…,
+                         link.add 01M8FNC725… → WB-R-01M8FNC5V9…#01M8FNC69Q…]
+        links.json      [01M8FNC6ZR…, 01M8FNC725…]
+        state.json      (new logical clock and update time; the parts are unchanged)
+        parts/…         (unchanged)
+refs/workbook/relics/WB-R-01M8FNC40G… (transcript)  →  unchanged
+refs/workbook/relics/WB-R-01M8FNC5V9… (spec)        →  unchanged
+```
+
+D3's `links.json`, as stored:
+
+```json
+{"format":"workbook.relic-links","version":1,"links":[{"id":"01M8FNC6ZRCDBFDN2Y8MMKD43C","from":"01M8FNC5BNK2SV4A47G38AB5Y2","to":{"relic":"WB-R-01M8FNC40GNSPEJF1YEZQMV7MF","part":"01M8FNC4E4EZFGME2ZNF9NAM80"},"rel":"decided-at","seen":"01M8FNC4E48J13Q44GQD4NR2BD","pointer":{"at":"00:14:32","quote":"by hand"}},{"id":"01M8FNC7256KH6HRKR57JKYA3D","from":"01M8FNC5BNK2SV4A47G38AB5Y2","to":{"relic":"WB-R-01M8FNC5V9NMQTZ105DPV173BC","part":"01M8FNC69QHEMTG2FA0F80KBKR"},"rel":"modifies","seen":"01M8FNC69QHEMTG2FA0F80KBKR"}]}
+```
+
+The fold and every read treat a target as data they never resolve, so a link to
+a relic this clone lacks, to a deleted relic or to a removed part folds like any
+other, and so do a link to the relic itself and links that close a cycle. Only
+`relic update` checks that a target exists, and a read says how it stands (see
+[When a target is removed](reference.md#when-a-target-is-removed)). At most
+2,000 live links with 512-byte pointers make `links.json` about 1.7 MiB, under
+the 4,194,304-byte limit on one object.
+
+**Concurrent links.** Each `link.add` mints its own ID, so every add either
+clone makes survives a replay, and a `link.remove` removes only the ID it
+names. These are guarantees. An add in one clone and a removal of an older
+link with the same `from`, `to` and `rel` in another leave the new link; two
+removals of one link fold to one; two clones adding the same link at once
+leave two links with two IDs, both listed, until somebody unlinks one. A
+command adding a link that is already live (the same `from`, `to`, `rel` and
+pointer bytes) records nothing, so only clones that had not seen each other's add
+can make that pair. A link to a relic or part follows the same observed-remove
+rules. A link added in one clone and the target part's removal or the target
+relic's deletion in another change two different refs, so both apply, and the
+link reads as pointing at something removed. A link change stops a
+replay only as any edit does: a link added onto a relic the other clone
+deleted is a `tombstone` conflict. A link added from a part the other clone removed is
+kept with the `relic-edit-on-removed-part` warning, and links that together
+pass the 2,000-link limit are kept with `relic-over-limit`.
+
+`parts/<part-id>/fields.json`, for the second part above:
+
+```json
+{"format":"workbook.relic-part-fields","version":1,"fields":{"accepted":true,"heading":"Keep a backup bundle"}}
+```
+
+**Generations.** A relic pack declares what its operations need, the largest
+writer-format generation among them: `relic.retire`, `relic.unretire` and
+`history.checkpoint` need generation 7, `part.body.merge` needs 9, and the
+operation types of the first relic stories need 6; see
+[Mixed Workbook versions](#mixed-workbook-versions). A state declares the larger
+of its parent's and its pack's, so every state after a retirement or a
+checkpoint stays at 7 or higher, an `unretire` included, and every state after a
+merge stays at 9. A
+relic pack that declares less than its operations need, or a state that is
+retired or compacted and declares less than 7, is `corrupt-data`. One that
+declares a generation above what this build folds was written by a newer
+Workbook: it is read as far as it can be, shown, and neither changed nor judged
+by the rules below.
+
+Links to relics and pointers added members at generation 6 without raising it,
+because no release that reads relics has shipped; releases from before relics
+never fetch relic refs. The cost falls on an unreleased build of this format from
+before relic links. It reads a relic holding a link to a relic, or any link with
+a pointer, as `corrupt-data`: `relic show` and `relic update` refuse that relic,
+`relic list` fails, and `workbook validate` reports it invalid. Its task
+commands still run, and `workbook show` warns that it cannot read the relic.
+Nothing is lost or rewritten, and a current build reads the relic. A links
+document that holds only task links without pointers is byte for byte what such
+a build writes.
+
+**The fold.** `state.json` is what folding the commit's operations onto its
+parent's state computes. A checkpoint is the exception: it carries no content,
+and is judged by the [checkpoint's own rules](#compacted-relics). Some operations fold to no change and stay in the
+history: a `part.body.set` or `part.body.merge` whose `base` is not the part's
+current body version, an operation that names a part the relic does not have or a stub,
+removing a removed part, restoring a live one, retiring a retired relic,
+unretiring one that is not, and clearing a name that is not set.
+Deletion is stricter, as it is for tasks: `relic.restore` needs a deleted
+relic and comes first in its pack, and any other operation on a deleted relic
+is `corrupt-data`. The commands are stricter than the fold. `relic update`
+refuses a body save from a stale base instead of recording one the fold would
+ignore, and refuses a change to a stub, other than removing it again, which
+records nothing.
+
+**An operation ID is used once in a relic's history.** A part's ID is the ID
+of the `part.add` that made it, and a body's version is the ID of the
+operation that saved it, so an ID used twice would name two things. The fold
+refuses the reuse the parent's state shows, as `corrupt-data`: a `part.add`
+whose ID is the ID of a part the relic already has or the current body version
+of one, and a `part.body.set` or `part.body.merge` whose ID is a part's ID. A
+second `part.add`
+for a part is therefore not ignored. Any other reuse leaves no trace in the
+state, and only a walk over the whole history sees it.
+
+**What makes a relic commit valid.** For a commit with pack P, its parent
+commit (none for the first) and its stored state and links:
+
+1. The stored state and links are what folding P onto the parent's computes,
+   byte for byte.
+2. The tree holds `operation.json`, `state.json` and `links.json` as regular
+   blobs, the tree `parts` exactly when the state lists a part, the tree
+   `merges` exactly when the pack holds a `part.body.merge`, and nothing else. The first commit has no parent and its pack opens with
+   `relic.create` or, for a compacted relic, is one `history.checkpoint`; every
+   other commit has exactly one parent.
+3. `parts/` holds one subtree for each part the state lists, named by part ID.
+   Each holds `fields.json`, `body` exactly when the state records a body, and
+   nothing else.
+4. A `fields.json` is at most 4,194,304 bytes, the limit for any one stored
+   object, and each value in it is at most 16,384 bytes. A `body` is at most
+   1,048,576 bytes, and is the size the state records.
+5. A part that P does not name has the same subtree object as in the parent.
+6. A part's `body` differs from the parent's only when this commit saved it:
+   the state's body version for the part is the ID of an operation in P, and
+   the part is new in this commit or that version is not the one in the
+   parent's state. A repeated `part.body.set`, which the fold ignores,
+   therefore cannot bring new content with it.
+7. A part's `fields.json` is the parent's with P's `part.field.set` and
+   `part.field.clear` operations for that part applied in order. For a part P
+   adds, it is a canonical fields document that agrees with any field
+   operations P carries for it.
+
+A commit whose pack holds a merge also follows **R-merges**: `merges/` holds
+one regular blob for each `part.body.merge` of P, named by that operation's ID,
+and nothing else, and each blob is the size the save `merge.other` names records
+in `body.bytes`. `workbook validate` also requires each to be UTF-8 text. A
+checkpoint holds no merge, so it has no `merges/`.
+
+A stub's subtree never changes after its checkpoint, named by the pack or not,
+so a commit after the checkpoint holds the stub to its parent's subtree and
+applies none of P's field operations to it. A checkpoint commit has no parent to
+follow from, so rules 1, 5, 6 and 7 give way to the
+[checkpoint's own rules](#compacted-relics).
+
+Rules 1 to 6 and R-merges are judged from object IDs and sizes: the `parts` tree,
+each part's subtree and the `merges` tree are read, but no `fields.json`, `body`
+or `merges` blob is opened. The
+exception is the limit on one field value, which takes reading the
+`fields.json` that holds it. One case of rule 7 is also judged from object IDs:
+a part that P names without setting or clearing a field keeps the `fields.json`
+object it had. The rest of rule 7 reads the `fields.json` of the parts P names.
+
+No rule limits how large one relic's properties are together, or one part's
+fields, or how many parts a relic has. Those are totals. The commands refuse a
+change that leaves one over its limit and larger than it was, and nothing
+checks one when a relic is read, so a relic over a total still reads. See
+[What a relic may hold](reference.md#what-a-relic-may-hold).
+
+- A **write** computes the state by folding and refuses to store a record
+  that is not the fold's. A part the pack does not name keeps its subtree
+  object, so a commit stores only what it changed.
+- **`relic show`, `export`, `update`, `migrate`, `delete`, `restore`, `retire`
+  and `unretire`** check the
+  relic's newest commit against its parent by rules 1 to 6, R-merges and the
+  case of rule 7 that needs no read, and check the limit on one field value for the
+  parts whose fields they read.
+- **`relic list`** reads each relic's newest commit alone: rule 2, and that
+  the three documents are the bytes this build writes.
+- **`workbook validate`** checks every commit of every relic, first to
+  newest, by all seven rules and R-merges (a checkpoint by its own), and caches nothing. It
+  also refuses a relic in which one operation ID is recorded by two commits of
+  that relic's own history, or by a later commit and the checkpoint's list. It
+  compares nothing across relics.
+
+**Writes are compare-and-swap.** Nothing is visible until the ref moves, and
+the ref moves only if it still points at the commit the change started from.
+Of two writers that started from the same commit, exactly one lands and the
+other is refused as `stale-write`, told that another change was saved first
+and to run the command again. Nothing retries it. A write interrupted before
+the ref moves leaves unreferenced objects and changes nothing.
+
+**Relic refs are shared with the task refs.** The one `git fetch` of a relic
+command, `workbook fetch`, `sync`, `setup` or a watcher's round carries a
+fourth refspec beside the task, identity and settings refspecs:
+
+```text
++refs/workbook/relics/*:refs/workbook/remotes/<remote>/relics/*
+```
+
+so each relic at the tasks remote lands on a tracking ref under
+`refs/workbook/remotes/<remote>/relics/`, written only by `git fetch`, and the
+relic's own ref is then moved to it by compare-and-swap. In the second clone of
+the reference's session, right after setup, each relic's ref and its tracking
+ref name the same commit:
+
+```text
+3e680ce8bdf534b0a12ddb4002e693c3894a9369 commit	refs/workbook/relics/WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
+00fc4f61eb62c288c79d3c9cef8ba71d3416340a commit	refs/workbook/relics/WB-R-01M87F0YHZ1852KPS55KCDPXG2
+a112b0c1b8059dfafa88aefc65ad45d447da7426 commit	refs/workbook/relics/WB-R-01M87F17QTWKQKT6MZWX54HFY8
+3e680ce8bdf534b0a12ddb4002e693c3894a9369 commit	refs/workbook/remotes/origin/relics/WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
+00fc4f61eb62c288c79d3c9cef8ba71d3416340a commit	refs/workbook/remotes/origin/relics/WB-R-01M87F0YHZ1852KPS55KCDPXG2
+a112b0c1b8059dfafa88aefc65ad45d447da7426 commit	refs/workbook/remotes/origin/relics/WB-R-01M87F17QTWKQKT6MZWX54HFY8
+```
+
+Relic refs go out in a `git push` of their own, after the task push and only
+when a relic changed. It deletes no ref and forces none unconditionally, so a
+remote that holds newer commits refuses it, and the next fetch replays this
+clone's commits onto them. The one ref it may move other than forward is a
+[compacted relic's](#compacted-relics), under a lease. Relic refs move in their own transaction after the task
+refs, so a relic can never roll back a task; a sync stopped between the two
+leaves the relics one sync behind, which the next sync repairs.
+
+**A task command moves no relic ref.** The synchronization a task command
+such as `create`, `update` or `next` runs before and after its change fetches
+with the three refspecs a fetch named before relics existed and pushes only
+what it changed, so it fetches, replays, parks and pushes no relic, and the
+refs Workbook names to Git do not grow with the number of relics. A relic
+reaches a checkout with the next relic command that changes a relic, `workbook fetch` or
+`workbook sync` there, and `workbook show <task>` lists the linked relics the
+checkout holds until then. A task command handed to a watcher waits only for
+the watcher to receive the request, never for the round that carries relics.
+
+**Relic refs are packed in the checkout.** A task command names no relic to
+Git, but its `git fetch` still reads every ref the checkout holds, and with
+the files ref backend Git keeps each new or moved ref as a file of its own
+until something packs it. A thousand loose relic refs and their thousand
+tracking refs made `workbook next` and `update` measurably slower than with
+no relics. So a run that moved a relic ref in this checkout packs Workbook's relic
+namespaces, and nothing else, once at its end:
+
+```text
+git pack-refs --include refs/workbook/relics/* \
+              --include refs/workbook/reconciled-relics/* \
+              --include refs/workbook/remotes/<remote>/relics/*
+```
+
+The last pattern is given once for each remote whose relics the run fetched,
+with that remote's name in it. `pack-refs` matches these patterns without
+pathname rules, so a `*` crosses `/`, and one
+`refs/workbook/remotes/*/relics/*` would also match a ref such as
+`refs/workbook/remotes/origin/tasks/foo/relics/bar`, the mirror of a stray
+nested task name at origin. Naming each remote's whole relic tracking prefix
+cannot match anything outside it, because a remote name Workbook uses is a
+single path component. The tracking refs of a remote this checkout no longer
+fetches relics from are not packed.
+
+The runs that can move one are a relic command that changes a relic, `workbook
+compact --relics`, `workbook
+fetch`, `sync` (one run, and each round of `sync --watch` or the board's
+loop), `setup` and `move-tasks`; `push` moves no relic ref in the checkout and
+packs nothing. A run that moved no relic ref starts no Git process for it, and
+no task command or relic read ever packs. `--include` leaves every other ref
+as it is: the person's branches and tags and the rest of `refs/workbook/` are
+not packed, and a ref Git already packed stays packed, as it always does.
+Packing changes no ref's value, and every ref is still read and moved through
+Git, packed or not.
+
+It is best-effort maintenance. A pack that fails, for example because another
+Git process holds `packed-refs.lock`, is ignored: the command's output, JSON
+and exit code are what they would have been. Git 2.29, the oldest Workbook
+supports, has no `--include`. A Git without it refuses the option with its
+usage exit status, `129`, before doing anything, and Workbook then packs
+nothing and does not ask that Git again for the life of the process. Before
+its first pack a process asks `git rev-parse --show-ref-format` for the ref
+backend, and packs only on `files`; a Git too old to know that option prints
+it back, and that answer counts as `files`. With the reftable backend
+there are no loose refs, and `pack-refs` would rewrite the table of every ref
+the repository holds, so nothing is run.
+
+A tracking ref is written by `git fetch` and by nothing else, so the tracking
+copy of a relic this checkout published itself is written by the next fetch,
+while the relic's own ref does not move. That fetch moved no relic ref of
+this checkout's and packs nothing. A remote's tracking refs are packed only by
+a run whose fetch from that remote moved a relic ref here, or by a
+`move-tasks` that read that remote: a run that moves only this checkout's own
+relic refs, a relic command with `--no-sync` among them, names no remote in
+its pack, so those tracking refs stay loose until such a fetch.
+
+**What a fetch reads.** One `for-each-ref` over both relic namespaces finds
+the relics whose ref and tracking ref differ, and nothing of any other relic
+is read. For each changed relic, one batch reads its new commits' parents, and
+the commit, `operation.json`, `state.json` and `links.json` of the fetched tip
+and of its parent. A commit whose pack holds a merge also has its `merges`
+tree read and the sizes of its blobs checked. The `parts` tree is refused unless its size is exactly what
+the state's part count implies, and a part's subtree unless it has one of the
+two sizes a part can have, so a tree padded with extra entries is refused
+before it is read. Each `fields.json` and `body` blob is checked by its size
+and type from `git cat-file --batch-check`, without opening it. Every object
+is refused above the 4 MiB object limit before it is allocated. The fetched
+tip is checked as `relic show` checks a newest commit, by rules 1 to 6, R-merges
+and the case of rule 7 that needs no read; `workbook validate` stays the full
+check. Checking a tip opens no `body` blob. A sync opens `body` blobs only to
+[merge](#merged-bodies) a stale save and to report a body conflict, and a
+`fields.json` only when the replay must combine field changes both sides made to
+one part.
+
+**Replay.** A relic changed on both sides is replayed: each local commit the
+fetched history does not hold is written again, oldest first, on top of the
+fetched tip, with the same operation IDs, actor and wall time, a new logical
+clock and the fetched tip's history generation, and with the blob IDs of the
+bodies and fields it saved. A
+commit whose operations the fetched history already holds is skipped, so an
+operation lands once. Bob's property change, replayed onto alice's:
+
+```text
+a61eb71 Bob replay relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
+bd840f6 Alice update relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
+5654d72 Bob update relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
+```
+
+The fold ignores a `part.body.set` whose `base` is not the part's current
+version, so replay decides before it writes. A body save over a version that
+is no longer current is [merged](#merged-bodies), and stops the replay when it
+cannot be; one that saved the same blob with the same label as the body that
+stands needs neither. The replay also stops at any change to a relic the
+fetched history has deleted, and any change but a removal that names a part the
+fetched history shows as a stub. Counts and totals never stop it: two changes that
+each fit may pass one together, and the replay keeps both and warns. When a
+replay stops, the relic's ref moves to the fetched tip plus what replayed
+before the stop, and the old local tip is parked under
+`refs/workbook/reconciled-relics/<relic-id>/<n>` in the same transaction. That
+namespace is outside `refs/workbook/relics/`, is never pushed, and is not a
+relic history `workbook validate` walks. Bob's saved body, parked when alice's
+reached the remote first:
+
+```text
+* 87d0bd9 Alice update relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
+| * 735d9a7 Bob update relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
+|/  
+* 59c29f0 Bob replay relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
+* 93c5a41 Alice update relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
+```
+
+The two saves changed the same line, so they could not be
+[merged](#merged-bodies). The commit on the side line is bob's save, which only
+the parked ref reaches, and the relic's ref is alice's commit on top of the
+commit both share. See
+[Concurrency and synchronization](#concurrency-and-synchronization) for what
+each pair of concurrent changes gives, and
+[A relic conflict](reference.md#a-relic-conflict) for getting parked text back.
+
+**What a fetch refuses.** A fetched tip that fails its check leaves the local
+ref where it is and is reported `invalid`; every other relic and every task
+still synchronizes. A name under the relic namespace that is not one of this
+project's relic IDs, a symbolic ref there, and a relic whose documents name
+another project are skipped and reported as ignored refs, with `plausibleTask`
+true so nothing offers to delete them. A tip written by a newer Workbook is
+taken without the check when there is nothing to replay onto it, as a newer
+task tip is, and is reported `needs-upgrade` when there is.
+
+`workbook reset` is the only command that deletes a relic ref. A reset of a
+checkout writes the relic refs and parked relic tips to its bundle first, and a
+relic ref that is damaged but still names a commit is kept like any other,
+because a sync never publishes a relic it cannot read; only one whose object is
+missing or is not a commit is deleted with nothing kept. A reset of a remote
+writes the remote's relic refs to its bundle and deletes them with the rest.
+
+**History and diffs.** `workbook relic show --history` and `workbook relic diff`
+add nothing to this format. Both work from the first-parent chain, where each
+point is the state after one commit and is named by an operation ID, never a
+commit ID, because a replay keeps operation IDs and rewrites commits:
+
+```text
+refs/workbook/relics/WB-R-01M9…  →  C3 ── C2 ── C1 (root)
+C1 operation.json  [relic.create 01A, part.add 01B (body)]      point 01A ≡ 01B
+C2 operation.json  [part.body.set 01C base 01B]                  body version 01C, applied
+C3 operation.json  [part.body.set 01D base 01B, title.set 01E]   01D stale: not applied
+```
+
+Whether a body save was applied is computed from the chain's packs alone, by the
+fold's rule: the save's base was the part's body version at that point. The
+packs come from the index's `relic_operations` rows or from Git, under the rule
+in [SQLite projection](#sqlite-projection), with equal answers. A stale
+save's text is stored only when a [merge](#merged-bodies) took it in. Nothing
+derived is stored: no diff, no cached text, no index table. The two versions a diff compares are read from Git by commit, and
+only the part objects whose IDs differ between them are opened, so equal
+`fields.json` or `body` object IDs cost no read. A line diff is computed on each
+run and bounded; see [History and diffs](reference.md#history-and-diffs).
+
+#### Merged bodies
+
+Two saves of one part's body that started from the same version and changed
+different lines are combined once and stored as a recorded merge. This happens
+where a save meets a newer version of the body that it never saw: in a replay,
+when the stale save is the local clone's, and in `relic update --base` naming an
+older version. Nothing else is merged. What a person sees is in
+[the reference](reference.md#merged-bodies).
+
+Bob's replay onto alice's save, after alice published first, from a repository
+of its own rather than the one the rest of this section shows:
+
+```text
+refs/workbook/relics/WB-R-01M8GN6RWX…
+ d424959 (part.add 01M8GN6SH7…)
+  └── fa15286 (alice: part.body.set 01M8GN6V4P… base 01M8GN6SH7…)          origin's tip
+       └── eb28c6c (bob's change, replayed)
+            operation.json  [part.body.set   01M8GN6TJG… base 01M8GN6SH7…   (not applied)
+                             part.body.merge 01M8GN6THZ… base 01M8GN6V4P…,
+                               ancestor 01M8GN6SH7…, other 01M8GN6TJG…]     minReader 9
+            state.json          part body version 01M8GN6THZ…, minReader 9
+            links.json
+            parts/01M8GN6SH7…/fields.json
+            parts/01M8GN6SH7…/body  the merged text (new blob)
+            merges/01M8GN6THZ…      bob's text: the body blob of his original commit
+```
+
+Its `operation.json`, as stored:
+
+```json
+{"format":"workbook.relic-operation-pack","version":1,"minReader":9,"projectId":"01M8GN6GCR3KHZMF3KD8Z72N6F","relicId":"WB-R-01M8GN6RWXJQCJPSFHT54G7EYB","historyGeneration":"01M8GN6RWXM0R7GAKH351NDEDE","actor":{"id":"bob@example.com"},"logicalClock":4,"wallTime":"2026-11-28T08:44:04.543361Z","operations":[{"id":"01M8GN6TJG9TC72GXTE0CJE3VV","type":"part.body.set","part":"01M8GN6SH7XE3XGXZTD0NTNG78","body":{"format":"md","bytes":127,"base":"01M8GN6SH7XE3XGXZTD0NTNG78"}},{"id":"01M8GN6THZ78QAG3NVX7VD3P74","type":"part.body.merge","part":"01M8GN6SH7XE3XGXZTD0NTNG78","body":{"format":"md","bytes":134,"base":"01M8GN6V4PCFEF52CEGGHC0KB5"},"merge":{"ancestor":"01M8GN6SH7XE3XGXZTD0NTNG78","other":"01M8GN6TJG9TC72GXTE0CJE3VV","method":"line-3way-1"}}]}
+```
+
+The next commit's tree has no `merges/`. The merged-in text is reached through
+this commit, so a push and a fetch carry it like any other object of the history.
+A [compaction](#compacted-relics) writes a checkpoint with no `merges/`: the
+merged body is kept when it is the part's body, and the merged-in text goes with
+the replaced commits, which the backup bundle holds unless the run skipped it.
+
+**The operation.** `body.base` is the version the merge is applied onto, the one
+that stands. `merge.ancestor` is the version both saves started from.
+`merge.other` is the save merged in. The fold reads only `body.base`:
+`part.body.merge` applies when `body.base` is the part's current version, and the
+part's version then becomes the merge's ID, as for `part.body.set`. A pack is
+`corrupt-data` unless every merge has a `body.base`; an `ancestor` that is a
+canonical ULID other than the operation's ID and `body.base`; an `other` that
+names an earlier `part.body.set` or `part.body.merge` of the same part in the
+same pack, with the same format label; and a `method` of 1 to 32 bytes of
+`[a-z0-9-]`. The method is a free label, so a better method needs no new
+generation. This build writes `line-3way-1`.
+
+**A deterministic ID.** A merge's ID is a ULID whose 48-bit time is the pack's
+wall time in milliseconds, and whose 80 random bits are the first 10 bytes of
+SHA-256 over `workbook.relic-merge`, the relic ID, the part ID, `other`,
+`body.base` and `method`, separated by zero bytes. The wall time only fills the
+ULID's time field; no merge decision reads it. The operation carries the actor
+and wall time of the pack it is in: those of the person whose save is merged in.
+
+**In a replay.** A pack is judged twice, onto its own parent as the local fold
+took it and onto the fetched side as the replay's fold would. A part is merged
+when the local fold took its body saves, the fetched side would take none of
+them, and the saved body differs from the one that stands. The ancestor is the
+part's body in the local commit's parent, the other side's is the body in the
+local commit, and the current one is the body at the commit replayed onto. Any
+other shape, which only a writer that skipped the command's `--base` check can
+produce, is a `body` conflict with reason `unmergeable`. A save the local fold
+had already ignored, and the fetched side ignores too, changed nothing and is no
+conflict. The replayed commit records the local pack byte for byte except the
+logical clock, the merge operations appended (one for each merged part, in part ID
+order) and the minimum reader. The stale save and its merge are in one commit, so
+they apply together or not at all. A merged text equal to the one that stands
+records no merge.
+
+When any part of a pack cannot be merged, nothing of the pack is written, and the
+replay stops with a conflict for the first such part in part ID order. The checks
+run in this order. A local commit in another history generation than the commit
+replayed onto is `base-dropped`. Then each part's versions and format labels are
+checked, up to the first part they refuse. The texts of the parts before it are
+read in one `git cat-file --batch`, and those parts are merged.
+
+A merged commit that is still unpublished, because its push was refused, is
+replayed by the same rules. Its `part.body.set` was already ignored, and its
+`part.body.merge` is now the stale body operation, so a second merge is appended
+with `ancestor` the first merge's `body.base`, `other` the first merge, and
+`body.base` the new tip's version. The new commit's `merges/` holds both entries,
+and history shows both merges.
+
+**In `relic update`.** A `--base` naming an older body version of the part reads
+that version's text from the commit that holds it. A clean merge records
+`part.body.set` from that version, with the file's bytes and not applied, then
+`part.body.merge`, and `merges/` holds the file's bytes. A conflict records
+nothing. A version the chain's checkpoint lists in `compactedOperations`, other
+than the one whose body it kept, is `base-dropped`.
+
+**The method.** `line-3way-1` is a three-way merge over lines, run by Workbook
+and not by Git. Lines keep their terminators and compare byte for byte. Each
+side's line diff from the ancestor, the same bounded search `relic diff` uses,
+gives change hunks. Hunks of the two sides that overlap or are adjacent,
+transitively, form a region. A region one side changed takes that side's lines.
+A region both changed takes them only when both give the same bytes, and is
+otherwise an overlap. Lines outside every region are the ancestor's. These are
+the rules `git merge-file` applies without its zealous simplification. The
+result is not always the same as Git's: in a run of identical lines the diff
+chooses which copy a change touched, so a change can land one line away, and
+one deletion by each side can align as the same deletion and be taken once.
+
+| Bound | Value | Past it |
+| --- | --- | --- |
+| Inserted plus deleted lines in one side's diff | 2,000 | `too-many-changes` |
+| Search steps in one side's diff (diagonal visits plus line comparisons) | 67,108,864 (2^26) | `too-many-changes` |
+| The merged text | 1,048,576 bytes | `too-large` |
+
+The step bound is a count, not a clock, so it holds a merge's time down inside a
+sync and still gives every machine the same answer. A merged part reads three
+blobs of at most 1 MiB each, parts are merged one at a time, and a pack that
+needs no merge reads no body for one. Each bound may be raised, never lowered.
+The index changes no table: it stores each operation's JSON, `merge` included.
+
+**Guarantees and best effort.** No save from an older version silently
+overwrites a newer one: it is merged, with a warning, or reported as a conflict.
+A merge compares the three texts only, so a change one side made and then put
+back counts as no change. The same inputs give the same operation, tree and
+text, a merge is computed only by the clone that writes it, and every other clone
+reads the stored result without running the method. No conflict marker or
+half-merged text is stored. Whether two edits merge depends on the method, which
+is best effort: a clean line merge can be wrong in meaning. The merge is recorded
+so that it can be reviewed with `relic diff` and reverted with a save.
+
+#### Relics on the web board
+
+The board's relic pages and routes only read. A page or an API call takes one
+path:
+
+```text
+GET /api/relics/<id>  ->  RelicService (built for the request, no actor)
+                          ->  the relic index in SQLite
+                              ->  Git, when the index cannot answer
+```
+
+The service is the one `relic show`, `list`, `diff` and history use, under the
+keys and relic schemas of the configuration the request resolved. A list reads
+index rows. The relic read sends no body text, and each body is read with its one
+part. No relic route fetches, pushes or moves a ref; the board's background
+synchronization is a separate loop, the one `sync --watch` runs.
+
+A body opened by itself is somebody else's document served from the board's
+address. Its content policy sandboxes it, so the browser gives it an opaque
+origin, apart from the board's, and refuses it fetches, sockets and remote
+resources:
+
+```http
+Content-Security-Policy: sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'
+```
+
+The isolation is the browser's, and it does not stop the document navigating its
+own tab. See [A body in its own tab](reference.md#a-body-in-its-own-tab).
+
+#### Compacted relics
+
+`workbook compact --relics`, run by hand, replaces the history of a retired or
+deleted relic with one parentless checkpoint commit. The command, its output and
+what a person sees are in
+[the reference](reference.md#compacting-relics). A retired relic with one
+removed part B:
+
+```text
+before                                   after
+refs/workbook/relics/WB-R-01M…           refs/workbook/relics/WB-R-01M…
+ └── C3 relic.retire                      └── K  history.checkpoint   (history generation G2, no parent)
+      └── C2 part.remove B                     operation.json: compactedFrom = C3,
+           └── C1 relic.create …                 compactedOperations = those of C1, C2, C3
+                (history generation G1)        state.json: history.compactedFrom = C3,
+                                                 relic.compacted.boundary = retired, B has dropped
+                                               links.json: the tip's links
+                                               parts/A/   the same subtree object as C3's
+                                               parts/B/   fields.json = {…,"fields":{}}, no body
+
+                                         C3 ── C2 ── C1   unchanged, reached by no ref,
+                                                          saved first in
+                                                          <git-common-dir>/workbook-archive/<run-id>.bundle
+```
+
+The empty fields document of a stub is, as stored,
+`{"format":"workbook.relic-part-fields","version":1,"fields":{}}`. No commit is
+changed or deleted. The checkpoint's logical clock is the old tip's plus one,
+and its `updatedAt` is the old tip's, because nothing in the relic changed.
+
+**The checkpoint pack carries no content.** Its one operation holds a summary:
+the run, the tip it replaced, the generation it replaced, the boundary, `since`,
+how many commits it replaced and the first and last of their wall times, and
+every replaced operation ID, sorted and unique. A second compaction lists the
+first run's operations, the first checkpoint's ID and the new changes. The
+state, links and part subtrees beside it are what the checkpoint kept, so no
+stored object grows with the relic's content; the one that grows with its
+history, the pack, must fit the 4 MiB object limit, or the relic is not
+compacted. At the `retired` boundary removed parts become stubs. At the
+`deleted` boundary every part does and `properties` is empty. A part ID never
+leaves the state, so a link to it, or from it, always resolves. An earlier stub
+keeps its dates.
+
+**Checkpoint root rules.** A checkpoint cannot be checked by folding from
+nothing, so these take the place of rules 1, 5, 6 and 7 above:
+
+| Rule | A valid checkpoint commit |
+| --- | --- |
+| R1 | its pack is one `history.checkpoint` at generation 7, and its state is at 7 or more, keeping the watermark of the tip it replaced |
+| R2 | its state is in the pack's generation, which is not the one replaced; names the replaced tip in `history.compactedFrom`; and has the pack's clock |
+| R3 | `relic.compacted` is the pack's run and wall time and the summary's boundary and `since` |
+| R4 | the boundary agrees with the relic: a `retired` one is retired, not deleted, and every removed part is a stub; a `deleted` one is deleted, has no properties, and every part is a stub |
+| R5 | every stub is removed, has no body and has both dates; the list of replaced operations is sorted, unique, made of ULIDs and does not hold the checkpoint's own ID. The dates are not compared with the pack's wall time, which is display metadata |
+| R6 | the links are valid against the state |
+| R7 | each stub's subtree holds the empty `fields.json` alone, judged by object ID, and every other part's `fields.json` is a canonical fields document (a deep check, as `workbook validate` makes) |
+
+A checkpoint with a parent is `corrupt-data`. The checkpoint's own clock and
+`updatedAt` are not checked against the replaced tip, which a reader may not
+have.
+
+**The run.** The run writes and verifies a backup bundle of every selected
+relic's old tip, under `refs/workbook/relics/<relic-id>` with the
+`workbook.archive-manifest` manifest listing them in `relics`, before it moves a
+relic ref. Then, relic by relic, it writes the checkpoint, moves the ref to it
+with a compare-and-swap on the tip it read, and expires the ref's reflog.
+Parked relic tips are never deleted; a relic that has one is not compacted. A
+task compaction's manifest is unchanged, since `relics` is left out when empty.
+
+**Publishing is leased.** The push names the ref in a plain refspec with
+`--force-with-lease=refs/workbook/relics/<relic-id>:<tracking tip>`, offered only
+when the local chain starts at a checkpoint, the tracking tip is in another
+generation, and every operation on the tracking tip's chain is in the
+checkpoint's list or on the local chain. A remote that has moved refuses it
+without changing anything. After the remote accepts it the clone moves its
+tracking ref from the leased tip to the checkpoint, writing no reflog entry,
+which is best effort. Reading what the lease needs costs a push one extra batch
+of documents for the relics whose ref and tracking ref differ.
+
+**Fetch adopts or drops.** Two tips of one relic in different history
+generations share no commit, so the replay above cannot find its base by
+ancestry. What ties them is the checkpoint's list. The first rule that applies
+settles the pair:
+
+1. The local chain is rooted at a checkpoint that accounts for every operation
+   on the fetched chain: nothing moves, and the push publishes it with a lease.
+2. The fetched chain is rooted at a checkpoint (**adoption**): local commits the
+   checkpoint's list or the fetched chain holds are dropped, and the rest, from
+   the first one it lacks, are replayed onto the fetched tip. With none left, the
+   ref moves to the fetched tip. The reflog is expired, best effort; parked tips
+   are kept; no bundle is written. Two clones that compacted one relic converge
+   on the remote's checkpoint.
+3. The local chain is rooted at a checkpoint the remote never received, and the
+   fetched tip descends from the tip it replaced (a **dropped compaction**): the
+   local commits above the checkpoint are replayed onto the fetched tip, the
+   checkpoint is left unreachable, and the run warns
+   `relic-compaction-dropped`. The remote's chain reaches `compactedFrom`, so it
+   holds every operation the checkpoint listed.
+4. Otherwise the relic is reported `invalid`, `cannot combine`, and neither
+   moved nor pushed.
+
+The remote's side of a dropped compaction:
+
+```text
+remote   C1 ── C2 ── C3 ── O1          O1 changed the relic after C3
+local    K ── L1                        K compacted C3; neither K nor L1 published
+after    C1 ── C2 ── C3 ── O1 ── L1'    K is left unreachable
+```
+
+**Moving the tasks.** `move-tasks` counts every operation a checkpoint lists as
+held by the side that has the checkpoint. A move back onto an older copy of a
+compacted relic pushes the checkpoint over it with the same lease, and writes
+that copy into the move's bundle, under the relic tracking name, before the push,
+unless `--no-backup`. A copy with a change the checkpoint does not account for
+meets rule 4 and stops the move while it copies, before anything is marked.
+
+**Reset** treats a compacted relic ref as any relic ref.
+
+### Relic schemas
+
+A [relic schema](reference.md#relic-schemas) is either a project schema, kept in
+the project settings, or a [built-in](reference.md#built-in-schemas).
+
+**Built-in schemas.** `workbook:spec:1` and `workbook:plan:1` are JSON files in
+`internal/core/relicschemas/`, embedded in the program and compiled once, through
+the same checker as a saved schema. A built-in's name is `workbook:<type>:<n>`, a
+form no ULID can take. It is never written to the configuration history: no
+`schema.put`, checkpoint or listing holds one, and a stored listing that names one
+is corrupt data. The relic service and the index add the built-ins beside the
+settings' listing, where a type's newest version is the project's, or the
+built-in when the project has none. One read path returns a built-in from the
+program and a project version from Git. A released built-in never changes, and a
+test pins each stored document's hash; a later release adds
+`workbook:<type>:<n+1>`.
+
+A relic names a built-in in the same `schema` member that names a project
+version, and nothing else records it:
+
+```text
+refs/workbook/relics/<relic-id>  →  commit C2 (parent C1)
+  tree: operation.json  [relic.migrate → workbook:spec:1, minReader 8]
+        state.json      (schema "workbook:spec:1", minReader 8)
+        links.json, parts/…  (unchanged)
+refs/workbook/config      (untouched: no schema.put, no listing entry)
+```
+
+```json
+{"id":"01MC…C","type":"relic.create","relic":{"title":"Archive compaction","type":"spec","schema":"workbook:spec:1"}}
+{"id":"01MC…M","type":"relic.migrate","relicType":"spec","schema":"workbook:spec:1"}
+```
+
+A pack whose `relic.create` or `relic.migrate` names a built-in declares
+generation 8, and a state whose `schema` is a built-in declares at least 8. A
+state keeps the larger of its parent's generation and its pack's, so it stays 8
+after a later migration to a project version. A pack or state that names a
+built-in below generation 8 is corrupt data. A
+[checkpoint](#compacted-relics) keeps the relic's schema name: its pack declares
+7, and its state 8 when the tip it replaced did. A later built-in version needs
+no new generation, since any well-formed name is valid stored data, including one
+this build does not ship.
+
+**Project schemas.** Saving a
+version is one `schema.put` operation in the configuration history, and the
+stored schema document is a blob in the tree of the commit that adds it, as a
+task attachment is stored:
+
+```text
+refs/workbook/config  →  commit K7 (parent K6)
+  tree: operation.json             [schema.put 01M8FHMJ…]
+        state.json                 (lists every version, reads no blob)
+        relic-schema-01M8FHMJ…     blob: the stored schema document
+```
+
+The operation, in that commit's `operation.json`, names the type, the
+document's size and its object ID. Its `id` is the version's permanent ID, and
+the tree entry is `relic-schema-<id>`:
+
+```json
+{"id":"01M8FHMJ4KMSBVZXP7XRMP4ZXZ","type":"schema.put","relicSchema":{"type":"spec","bytes":623,"blob":"22ac66cabba4b50c146822c0a9542c55e8e96a43"}}
+```
+
+The blob is a `workbook.relic-schema` document, version 1: `type`, then
+`references` when the schema refers to other types (each type's name mapped to
+the ID of the version it is pinned to), then `schema`, the saved file in
+canonical form. The checkpoint in `state.json` gains a `schemas` section, left
+out while a project has none, which lists every version sorted by type and then
+number:
+
+```json
+"schemas":{"versions":[{"type":"spec","version":1,"id":"01M8FHMJ4KMSBVZXP7XRMP4ZXZ","bytes":623,"blob":"22ac66cabba4b50c146822c0a9542c55e8e96a43"}]}
+```
+
+The checkpoint holds pointers and not schema content, so reading statuses,
+priorities or keys reads no schema object, and the checkpoint every command
+decodes grows by one short entry for each version. The blob lives in the ledger
+commit's tree so that it is reachable from `refs/workbook/config`: a fetch of
+that ref brings every version, and a push publishes it. A reader refuses a
+configuration commit whose tree lacks an entry a `schema.put` of its pack names,
+holds another object under that name, or has a `relic-schema-` entry none of its
+operations names. A version whose blob is missing, or is not the size the
+checkpoint lists, is `corrupt-data` when it is read.
+
+**ID and number.** A relic names a version by the ID. The number is the
+version's position among its type's versions in ledger order, so it can change
+only while a version is unpublished: two clones that each save a version of one
+type never conflict, both versions are kept, and the replayed one is numbered
+after the one already at the remote, with a `relic-schema-renumbered` warning.
+Whichever number a version ends with, every relic still names exactly the one it
+was written under. Nothing removes or changes a version. The limit on one
+document is checked when it is saved and read; the counts of versions are
+checked only when one is saved, so the fold never refuses settings that two
+clones took past a count together.
+
+**Migration.** `relic.migrate` is a relic operation that sets the relic's `type`
+and `schema`. It rewrites nothing, and of two migrations the later one in the
+relic's history wins, as for a title:
+
+```text
+refs/workbook/relics/<relic-id>  →  C3 ── C2 ── C1 (root)
+C1 operation.json  [relic.create … "type":"spec","schema":"<version 1 ID>"]
+C3 operation.json  [relic.migrate "relicType":"spec","schema":"<version 2 ID>"]
+```
+
+The writer holds `create`, `update` and `migrate` to the schema, relationship
+names and link pointers included; see
+[When a relic is checked](reference.md#when-a-relic-is-checked). The fold, a
+fetch, a replay and `validate` never do, so edits that were each allowed can
+meet in a relic that does not fit its version. Such a relic is kept, read and
+reported as `not-conforming`.
+
 ### Operation pack
 
 Each task mutation creates one versioned operation pack. A pack can hold multiple
@@ -177,7 +1226,8 @@ reaching the board's port.
 Operation IDs are globally unique and independent of Git object IDs. Git commit ancestry provides causal ordering; a logical clock assists validation and deterministic presentation. Wall-clock time is for display only and must not decide semantic conflicts.
 
 The format supports task creation, scalar and label updates, dependency edges,
-tombstones and restores, and assignments. Later CLI and format work is expected
+tombstones and restores, assignments, and
+[description merges](#description-merges). Later CLI and format work is expected
 to add:
 
 - `comment.add`;
@@ -203,9 +1253,67 @@ unreachable. See [Compaction](#compaction).
 The one manual exception to keeping a task ref at all is `workbook reset`, which
 deletes refs under `refs/workbook/` from one checkout or one remote when a person
 runs it. It changes no commit either, and it writes a bundle of the refs it
-deletes first. A damaged ref, whose object cannot be bundled, is left out of
-it, and `--no-backup` writes none where it is allowed. See
+deletes first. A damaged ref is left out of it, except a damaged relic ref
+that still resolves to a commit, which Git can bundle and nothing else holds.
+`--no-backup` writes no bundle where it is allowed. See
 [Resetting Workbook data](#resetting-workbook-data).
+
+### Description merges
+
+When a replay meets a description that both sides changed on different lines, it
+appends one `description.merge` operation to the pack it is replaying. It is the
+only operation a task replay adds to a pack. The operation holds the merged text in
+`value`, and in `merge` the local edit it merged in (`other`, an earlier
+description operation of the same pack), the two other texts (`ancestor` and
+`current`) and the method:
+
+```json
+{"format":"workbook.operation-pack","version":1,"minReader":10, …,
+ "operations":[
+  {"id":"01BOBSET…","type":"field.set","field":"description","value":"…Bob's text…"},
+  {"id":"01MERGE…","type":"description.merge","value":"…merged text…",
+   "merge":{"other":"01BOBSET…","ancestor":"…shared text…",
+            "current":"…Alice's text…","method":"line-3way-1"}}]}
+```
+
+The fold sets the description to `value`, as a `field.set` would, and never
+reads the other texts or runs the merge. The texts are held in the operation
+rather than named by commit, because a repeated replay moves the commit onto a
+new parent, where "the parent's text" would no longer be the text that was
+merged. Each is at most 64 KiB, the description limit, so a merge adds at most
+about 192 KiB of text to a pack.
+
+The operation's ID is derived: its time field is the pack's wall time, and its
+random bits come from a SHA-256 digest of the task ID, `other`, the digests of
+`ancestor` and `current`, and the method. A repeated replay of the same tips
+therefore writes the same bytes. A `description.merge` with a field, task,
+comment, attachment or checkpoint member, without a `merge`, with an `other`
+that names no earlier description edit of its pack, with an over-limit text, or
+in a pack declaring a generation below 10, is `corrupt-data`; so is a `merge`
+member on any other operation type.
+
+Alice publishes first and Bob replays onto her edit:
+
+```text
+refs/workbook/tasks/WB-…
+ c0 (description "one\ntwo\nthree\n")
+ ├── a1 (Alice: field.set description "one\nTWO\nthree\n")         origin's tip
+ │    └── b1' operation.json [field.set 01BOBSET "one\ntwo\nTHREE\n",
+ │                            description.merge 01MERGE value "one\nTWO\nTHREE\n",
+ │                              other 01BOBSET, ancestor c0's text, current a1's text]
+ │                                                                   minReader 10
+ │        state.json         description "one\nTWO\nTHREE\n", minReader 10
+ └── b1 (Bob: field.set 01BOBSET)    parked at refs/workbook/reconciled/<task-id>/<n>
+```
+
+`b1'` has the single parent `a1`. The merge is not a second Git parent. Bob's
+original commit stays reachable through the parked ref.
+
+When Carol publishes an edit of other lines before Bob's `b1'` is published, the
+next fetch replays `b1'` again and appends a second merge, whose `other` is the first:
+`[field.set, merge M1, merge M2]`. The rules for when a replay merges, and what
+it reports, are in
+[Merged descriptions](reference.md#merged-descriptions).
 
 ### Assignments
 
@@ -415,10 +1523,82 @@ than per release:
 | 3 | `priority.add`, `priority.rename`, `priority.relabel`, `priority.remove`, `priority.reorder`, `priority.tag`, `priority.untag`, `priority.recolor`, `key.add`, `key.current`, `key.retire` |
 | 4 | `history.checkpoint` |
 | 5 | `field.set` of `due`, and a `task.create` or `history.checkpoint` whose task carries a due date |
+| 6 | `schema.put`, and these relic operations: `relic.migrate`, `relic.create`, `title.set`, `relic.tombstone`, `relic.restore`, `property.set`, `property.clear`, `part.add`, `part.field.set`, `part.field.clear`, `part.body.set`, `part.move`, `part.remove`, `part.restore`, `link.add`, `link.remove` |
+| 7 | the relic operations `relic.retire`, `relic.unretire` and `history.checkpoint` |
+| 8 | a `relic.create` or `relic.migrate` that names a [built-in schema](#relic-schemas) |
+| 9 | the relic operation `part.body.merge`; see [Merged bodies](#merged-bodies) |
+| 10 | the task operation `description.merge`; see [Description merges](#description-merges) |
 
-Generation 5 is the one row decided by an operation's payload rather than its
-type: a `field.set` of any other field is still generation 0, and so is a create
-with no due date. See [Due dates](#due-dates) for why.
+Generations 5 and 8 are decided by an operation's payload rather than its type: a
+`field.set` of any other field is still generation 0, and so is a create with no
+due date; see [Due dates](#due-dates) for why. A `relic.create` or
+`relic.migrate` that names a project version, or none, stays at generation 6.
+
+Generations 6 to 9 belong to relics, and 6 to project schemas too. None marks
+a task pack. Generation 10 is the first task generation since 5, and marks task
+packs only: a relic pack marked 10 is `corrupt-data`. A task that never had a
+description merged, or a due date, is written exactly as before. A relic pack carries
+the generation its operations need, and a state the larger of its parent's and
+its pack's. It marks a configuration pack only when the pack holds a
+`schema.put`, or is a genesis that carries a `schemas` section; a configuration
+history with no schema is written exactly as before. See
+[Relic refs](#relic-refs) and [Relic schemas](#relic-schemas).
+
+**Description merges and an older Workbook.** A merge puts generation 10 on its
+pack, and on every state after it until a compaction. Any build with a lower
+generation, v0.5.0 and later, reads the task from its stored state with the
+merged text and `newerWriter: true`, refuses every change to it with exit `9`,
+and has `validate` report it `newer-writer`. Its sync fast-forwards when it has
+nothing of its own on the task, and otherwise reports `needs-upgrade`, exits `9`
+and moves neither ref, so the held change publishes after the upgrade. Nothing is
+lost. A compaction folds the merge into the checkpoint, which declares
+generation 4, or 5 with a due date, so a build that reads compacted tasks, such
+as v0.7.0, can change the task again. The merge record goes with the replaced
+history.
+
+**Schemas and an older Workbook.** A project's first schema puts generation 6
+on its configuration history, and the checkpoint keeps it from then on. A
+release of generation 5 or below, such as v0.6.1, still reads the settings, so
+`setup`, `sync`, `status list` and `list` work, and it is told to upgrade when
+it tries to change them. It ignores the schemas themselves. A tested run of the
+v0.6.1 release holds it to this.
+
+**Relics and an older Workbook.** A release from before relics, v0.6.1
+included, never sees one. Its fetch names only the task, identity and
+configuration refspecs, so relic refs at the remote never enter its clone; its
+push and sync leave the relic refs at the remote as they are; and its fetch
+prunes no relic ref a clone already holds. A tested run of the v0.6.1 release
+against a remote holding relics holds it to this. The one way such a release
+can lose a relic is its `workbook reset`, which does not know relic refs are
+work; see [Relics](reference.md#relics). A relic tip written by a newer
+Workbook than the reader follows the task rules above: it is fast-forwarded
+onto when there is nothing local to replay, and reported `needs-upgrade` with
+nothing moved when there is. The watcher's status document moved to version 2
+with relic sharing, and a command does not hand a change to a watcher serving
+another version, so a version 1 watcher, which would not push a relic, is
+bypassed and the command synchronizes inline.
+
+A build from before retiring and compaction, which folds generation 6, reads a
+retired or compacted relic from its stored state, refuses to change it as
+`newer-writer`, and never pushes over it; a relic it already held on the old
+history is left there and reported `needs-upgrade`. A relic written under a
+built-in schema is generation 8, and a build from before the built-ins, one that
+folds generation 6 or 7, treats it the same way: it shows the relic from its
+stored state, refuses to change it, and never pushes over it. The new generation
+is what keeps such a build from judging the built-in name a malformed version ID
+and calling the relic corrupt. A release from before relics sees no relic at all.
+
+A relic holding a merged body is generation 9, as is every state after it. A
+build from before merging, one that folds generation 8 or less, decodes its pack
+and state leniently and shows the relic from its stored state, exiting `0`.
+`relic update` and `relic diff` exit `9` (`newer-writer`), history stops at the
+merge, truncated as `newer-writer`, and `validate` counts the relic as a newer
+writer's rather than invalid. Its sync takes the merged tip when it has nothing
+to replay onto it. When it holds its own unpublished change to the relic, it
+reports `needs-upgrade` and moves neither its ref nor the remote's. A current
+build in the same clone then syncs it. Such a build never judges the tree's
+`merges/`, since it refuses the commit as newer first, and its index stores no row
+for the relic. Nothing is lost.
 
 Generation 0 is every operation type Workbook shipped before assignments, and it
 is the only generation that writes no marker. So a create, a field change, a
@@ -604,8 +1784,10 @@ checkpoint holding one declares generation 5.
 
 Every commit on a task's ref carries a full `state.json`, so a task's history
 only grows, and every attachment ever added stays in it. `workbook compact`
-lets a team drop the step-by-step history of Done and Deleted tasks when it
-decides to. Workbook never compacts on its own. The command, its flags and its
+lets a team drop the step-by-step history of Done and Deleted tasks, and with
+`--relics`, retired and deleted relics, under the same safeguards, when it
+decides to. Workbook never compacts on its own. The rest of this section is about
+tasks; relics are under [Compacted relics](#compacted-relics). The command, its flags and its
 output are in [reference.md](reference.md#task-archive-compaction); this
 section covers what it does to the storage model.
 
@@ -692,7 +1874,8 @@ checkpoint in a generation the clone does not have:
 - Otherwise the local-only operations, those neither in the list nor on origin
   since the checkpoint, are replayed onto it as ordinary single-parent commits
   in the new generation, keeping their actor, wall time and operation IDs. This
-  does not need `compactedFrom` to be present locally.
+  does not need `compactedFrom` to be present locally. A description changed on
+  both sides is [merged](#description-merges) as in any replay.
 - Unlike an ordinary reconcile, the old local tip is not parked, since parking
   it would keep the history alive. The task's reflog, and those of its
   existing parked refs whose edits the checkpoint already carries, are dropped
@@ -765,8 +1948,14 @@ this clone
 
 **The bundle comes first.** Each run writes and verifies a bundle of every ref
 it deletes, with the compaction manifest, before it deletes anything. Two
-exceptions: a damaged ref cannot be bundled and is deleted anyway, and the
-manifest ref an interrupted backup left is not data. A ref that moved since the
+exceptions: a damaged ref is not bundled and is deleted anyway, and the
+manifest ref an interrupted backup left is not data. A damaged relic ref that
+still resolves to a commit is not one of them: it goes into the bundle with
+its history, because a sync never publishes a relic it cannot read, so the
+checkout may hold its only copy. Relic refs and parked relic tips
+(`refs/workbook/reconciled-relics/`) are bundled like task refs and parked
+task tips, and a relic change the tasks remote lacks, or a parked relic tip,
+is work that exists only in the checkout. A ref that moved since the
 run read it stops the run. A checkout's bundle holds the refs under their own
 names. A remote's holds them under the names this checkout tracks them by, so
 fetching from it never overwrites a live ref. A checkout may skip the bundle
@@ -818,6 +2007,19 @@ model is:
 6. Push that task ref.
 7. If the remote changed concurrently, the next fetch replays onto its new tip.
 
+A replay judges each local commit against the description in that commit's own
+Git parent: that is the ancestor of its description edit, whatever the shared
+base of the two histories is. When the fetched tip's description differs from
+both the ancestor and the local result, the two are merged line by line. A clean
+merge appends a [`description.merge`](#description-merges) operation to the
+replayed pack. The replay otherwise rewrites only the pack's logical clock, and
+across a compaction its history generation; a merge also raises the pack's
+`minReader` to 10. A merged text equal to the fetched text is still appended,
+because the pack's `field.set` would otherwise overwrite that text, and when
+nothing else in the pack changes the task the replay writes no commit. A replay
+across a compaction records every pack, so there such a commit is written. The
+replay of origin's packs onto a local checkpoint never merges.
+
 Most operations converge because they touch different fields. Meaningful
 contradictions are surfaced rather than silently hidden, through the three
 conflicts described in
@@ -854,6 +2056,62 @@ Recording the parking point would close that gap; it is local bookkeeping,
 not a format change, and is not done yet.
 
 Exclusive claims are different. When `--remote-required` is used, a claim succeeds only after the remote accepts a fast-forward update based on the task ref that was fetched. If another agent claimed the task first, Workbook refetches and reports that the claim failed instead of merging two exclusive claims. Offline claims, if supported, must be visibly tentative.
+
+For a description these are guarantees: every stored text is one side's whole
+text, the result of applying whole operations in order, or a recorded merge of a
+local and a fetched text; the merge never overwrites a change silently or stores
+conflict markers; the same texts give the same merged text and operation ID; and
+only the replaying clone runs the merge. These are best effort: whether two edits
+merge depends on the line method, a clean merge can still be wrong in meaning,
+and in a run of identical lines a change can land one line away, or two
+deletions of one copy each can be taken once.
+
+**Relics.** A relic is reconciled by the same replay, with its own rules,
+because its values are whole documents rather than task fields. The clone that
+synchronizes second writes each of its relic commits again on the fetched tip,
+oldest first, with the same operation IDs, actor and wall time and a new
+logical clock, and skips a commit whose operations the fetched history already
+holds. What each pair of concurrent changes gives:
+
+| Concurrent changes | Result | Stops the replay |
+| --- | --- | --- |
+| Different properties, parts, or fields of one part | both kept | no |
+| The same property, field, title or part position, or two migrations | the second syncer's value; both operations in history | no |
+| Edits and a migration that together do not fit the schema version | both kept; the relic reads `not-conforming` | no |
+| Two changes that each fit a total and together pass it | both kept, `relic-over-limit` warning | no |
+| An edit to a part removed elsewhere | the part stays removed and holds the edit, `relic-edit-on-removed-part` warning | no |
+| A deletion that syncs second, over an edit | deleted, holding the edit, no report | no |
+| Two body saves over the same version, on different lines | both edits, as a recorded [merge](#merged-bodies), `relic-body-merged` warning | no |
+| Two body saves over the same version, on overlapping or adjacent lines, or that cannot be merged otherwise | the first syncer's body; the second's tip parked | yes, `body` with a `reason` |
+| An edit that syncs second, over a deletion | deleted; the edit's tip parked | yes, `tombstone` |
+| A retirement and an edit, either order | both applied | no |
+| A retirement and an unretirement | the second syncer's mark | no |
+| A change to a part a compaction made a stub, other than removing it | the checkpoint; the change's tip parked | yes, `dropped` |
+| A body save made in a history a compaction replaced, from a version no longer current | the current body; the save's tip parked | yes, `body`, `base-dropped` |
+
+The replay decides before it writes: the fold ignores a `part.body.set` whose
+`base` is not the part's current version, so the replay checks every body save
+against the fetched state. One that would be dropped, and did not save the same
+blob with the same label, is [merged](#merged-bodies), or stops the replay when
+it cannot be. It never stops for a count or a
+total, because refusing would lose one clone's work that was valid where it was
+made. A stopped replay moves the relic's ref to the fetched tip plus whatever
+replayed before the stop, parks the old local tip under
+`refs/workbook/reconciled-relics/<relic-id>/<n>` in the same transaction, and
+reports a `relicConflict` entry; see
+[A relic conflict](reference.md#a-relic-conflict).
+
+These are guarantees: every stored value is one side's whole value, the result
+of applying whole operations in order, or, for a body, a recorded merge of two
+saves whose texts stay in the history; each operation is recorded once
+whatever the order of delivery, and a repeated or interrupted sync changes
+nothing further; a change that did not apply is kept in a parked tip until a
+reset bundles and removes it. The deletion that syncs second is the one case
+where a clone's intent is applied with no report: the edit it overrides stays
+in the relic's history, and `relic restore` brings it back. Parked relic tips
+are never pushed and never removed automatically: unlike a parked task tip,
+nothing judges one settled yet, so each stays until a reset bundles and removes
+it. A compaction skips a relic that has one.
 
 Workbook does not rely on Git hooks for correctness. The optional managed
 pre-push hook publishes task refs as a convenience, but fresh clones, alternate
@@ -963,10 +2221,342 @@ reads are not serialized behind writes.
 The advice to run `workbook rebuild` is reserved for a cache SQLite cannot read
 or write.
 
+**Relics.** The same cache holds relics, in five tables of their own:
+
+| Table | One row per | Holds |
+| --- | --- | --- |
+| `relics` | relic | the head commit it was read from, title, type, `schema` (the version ID, or `''`), `conformance` and `schema_problem`, author, times, retired, deleted, `compacted_run`, `compacted_at`, `compacted_boundary` and `compacted_since` (all `NULL` for a relic never compacted), and `part_count` and `link_count`, the number of part and link rows it must have |
+| `relic_properties` | property | the name and the stored JSON value |
+| `relic_parts` | part | order, type, position, removed, the `fields.json` object ID and bytes, the body's format, version, size and `body_object`, and `dropped_removed_at` and `dropped_at` (both `NULL` unless the part is a stub) |
+| `relic_operations` | recorded operation | commit, place in the chain, operation ID, actor, wall time, type, the part it names and its payload |
+| `relic_links` | live link | the link ID, the part it is from or `''`, the target as `to_kind` (`task` or `relic`), `to_id` (the task or relic) and `to_part` (the part, or `''`), `rel`, and `seen` and `pointer`, each `''` when the link has none (a pointer as its canonical text) |
+
+Body bytes are never copied into the cache. A part row holds the ID of the
+`body` blob in the relic's commit tree, and a command that shows a body reads
+it from Git by that ID, once per body. One relic's ref, its tree and its part
+rows, from the reference's session:
+
+```text
+refs/workbook/relics/WB-R-01M87F0SQYHP3HCR4QEN3RTVEX ──> commit
+  tree
+   ├── operation.json, state.json, links.json      (read into relics, relic_properties, relic_operations)
+   └── parts/01M87F0T8ZACFWH3F27EK4CYVH/
+        ├── fields.json                             (bytes copied into relic_parts.fields)
+        └── body   ebf87e493debb69e0f4432b1196a964a220a41b2   (only its ID, in relic_parts.body_object)
+```
+
+```text
+part_id|type|body_format|body_bytes|body_version|body_object
+01M87F0T8ZACFWH3F27EK4CYVH|section|md|203|01M87F283AZ3GZ7ZW9GZKM2RK9|ebf87e493debb69e0f4432b1196a964a220a41b2
+01M87F11V42NP3MEYSJ017ZDDA|section||||
+01M87F0T8ZDXPZV8WNS006CBKV|decision||||
+```
+
+`relic list`, `relic show` and `relic export` answer from these tables. Each
+of them first makes one relic pass, as a task read refreshes the task rows: it
+reads every row's head and part count, lists the relic refs once, and reads
+from Git only the relics whose row is missing, names another head, or does not
+have as many part and link rows as `part_count` and `link_count` say, which
+only a write cut short or a damaged cache leaves. A changed relic's re-read reuses the fields bytes its
+old rows hold by object ID and reads its operation chain from the commit the
+rows end at. One transaction then writes the changed relics, each with a
+compare-and-swap on the head its row had when the pass began. A row another
+writer moved meanwhile is left as that writer left it, and the read answers
+that relic from the pass's own Git read, as the third line of the table above
+does for a task. A row whose ref is gone is deleted. A head that does not
+descend from the one the rows end at, a checkpoint among them, has its operation
+rows replaced by the whole new chain. `workbook compact --relics` runs one such
+pass (`RefreshRelics`) after it has moved refs.
+
+A relic the index cannot hold, damaged or written by a newer Workbook, gets
+no row, and any row it had is deleted, so a verdict is never cached. Such a
+relic is read from Git on every read, with the same answers and errors as
+without an index. A relic read never fails because of the index: when the
+pass cannot run, because a damaged task tip stops the rebuild a missing cache
+needs or because SQLite refuses the cache, the read answers every relic from
+Git. Relic mutations always read the relic from Git and never fold onto a
+cached row; they do not warm the index, so the next read reads that relic
+once.
+
+`relic_links` is indexed by its target, `(to_kind, to_id, to_part)`, so what
+points at a task, a relic or a part is found with one query after the relic
+pass, and never by reading relic objects: `relic list --linked-to`,
+`workbook show <task>`, and the `Linked from:` list of `relic show` all use it. A
+whole-relic lookup matches `to_kind` and `to_id`, so it covers links to the
+relic's parts; a part lookup matches `to_part` too. With an index that cannot be
+used, the same lookup reads every relic from Git and answers the same. Its rows
+for the first of the reference's sessions, with the empty `to_part`, `seen` and
+`pointer` columns left out:
+
+```text
+relic_id|link_id|from_part|to_kind|to_id|rel
+WB-R-01M87F0SQYHP3HCR4QEN3RTVEX|01M87F2KNMJKQA2AYXXF2ZQ5C4||task|WB-01M87F19RB1PVEE87F7PS1D1FJ|implemented-by
+WB-R-01M87F0SQYHP3HCR4QEN3RTVEX|01M87F2KR522KBJ4CWWSRHRY4G|01M87F0T8ZDXPZV8WNS006CBKV|task|WB-01M87F2JJT7ERPBSGFX8XTZ4NW|implemented-by
+WB-R-01M87F0YHZ1852KPS55KCDPXG2|01M87F2PV71CCDX34JPK969NYV||task|WB-01M87F19RB1PVEE87F7PS1D1FJ|relates-to
+```
+
+And for the two links to parts above:
+
+```text
+relic_id|link_id|from_part|to_kind|to_id|to_part|rel|seen|pointer
+WB-R-01M8FNC4Y9ZSCQ6E309E1H65GQ|01M8FNC6ZRCDBFDN2Y8MMKD43C|01M8FNC5BNK2SV4A47G38AB5Y2|relic|WB-R-01M8FNC40GNSPEJF1YEZQMV7MF|01M8FNC4E4EZFGME2ZNF9NAM80|decided-at|01M8FNC4E48J13Q44GQD4NR2BD|{"at":"00:14:32","quote":"by hand"}
+WB-R-01M8FNC4Y9ZSCQ6E309E1H65GQ|01M8FNC7256KH6HRKR57JKYA3D|01M8FNC5BNK2SV4A47G38AB5Y2|relic|WB-R-01M8FNC5V9NMQTZ105DPV173BC|01M8FNC69QHEMTG2FA0F80KBKR|modifies|01M8FNC69QHEMTG2FA0F80KBKR|
+```
+
+The cache, with the relic tables and `relic_links`, is schema version 15; a
+cache of another version is replaced by the first command this build runs, and
+an older build replaces a version 15 cache the same way. Version 13 added the
+compaction and stub columns above. Version 14 changed no table: a stored judgment
+now covers a relic's links and the built-in schemas, so the cache of an earlier
+build, which could say `conforms` for a relic whose links do not fit, is
+replaced. Version 15 changed no table either: a stored task operation now keeps
+the `merge` member of a [description merge](#description-merges). An earlier
+build that indexed a merged task kept its operation without that member, which
+cannot be folded, so its cache is replaced.
+A relic the index cannot hold is reported by a reverse lookup as unread, with
+a `relic-links-unread` warning, rather than read from Git, so the lookup stays
+one query and a damaged relic's links stay out of sight from the task until it
+is repaired.
+
+Only relic reads, `workbook show <task>` and `workbook rebuild` read relic
+refs. `workbook show` is the one task command that does: it runs the relic
+pass to list the relics that link to the task, which costs every `show`, in
+every repository, a listing of the relic refs even when there are none, and
+a second task-ref listing; it never fails because of a relic. `list`, `next`,
+the board and the other task paths read none; the web API's
+`GET /api/tasks/<id>` does not list relic links. Neither does the automatic
+rebuild a missing or outdated cache triggers: after a cache loss the
+relic tables stay empty until the first relic read, which finds every relic
+changed and indexes them all. `workbook rebuild` indexes every relic into the
+new cache before installing it and reports the count as `relicCount`. On a
+fresh clone of 1,000 relics that first pass took 1,487 ms; see
+[Relic benchmarks](#relic-benchmarks).
+
+**Conformance.** A relic's row also stores how it stands against the
+[schema version](#relic-schemas) it names: `conformance` is `open`, `conforms`,
+`not-conforming` or `unknown-schema`, and `schema_problem` the first problem for
+one that does not fit. The relic pass judges a relic when it indexes it, from the
+fields and links it holds, and reads each project schema it needs once; a built-in
+comes from the program, and a relic that names no version needs no schema. The pass `workbook show <task>` runs reads no schema: it stores a
+changed relic that names a version as not yet judged, an empty `conformance`,
+and the next relic read judges it. A version, once listed, never changes, so a
+stored judgment stands while the relic does. The exceptions are judged again by
+the next relic read: a row judged `unknown-schema` once its version is listed,
+and a row whose version the settings no longer list. A version listed with a
+document that cannot be read stays `unknown-schema` and is judged again on each
+read. A read from Git judges the same way, and a deleted and rebuilt index gives
+the same answers. The judgment is only reported: no read refuses a relic for not
+fitting, because a relic can stop fitting through edits that were each allowed,
+and refusing to read it would hide the work needed to repair it.
+
+`workbook relic show --history` and `workbook relic diff` take a relic's
+history from `relic_operations` when its rows are complete for the head the
+command read: the relic row names that head, the chain places run from the first
+without a gap, and the last row's commit is the head, and from Git otherwise,
+including when there are no rows at all. So a missing, damaged or unusable index
+changes how long the command takes and not what it answers. Equal
+answers are guaranteed; the speed of the index path is best effort. The two
+versions a diff compares are always read from Git. No table is kept for this
+alone. The history of a compacted relic also reads its checkpoint's state from
+Git, which says what the changes above it start from.
+
 The cache can be deleted at any time and rebuilt entirely from Workbook refs.
 Semantic validation results live in a separate `validation.sqlite` beside it, so
 a validator-version bump does not force a projection rebuild and a long
 validation pass does not hold the projection's writer lock against mutations.
+
+### Relic benchmarks
+
+The relic family of the `workbook-bench` harness measures relic commands, and
+the task commands beside relics, on a relic set of its own. One command runs
+it and writes a dated report pair under `bench-reports/`, as the default run
+does:
+
+```sh
+scripts/benchmark.sh --relics
+```
+
+It has two scales. The full scale, the default, is 1,000 relics of 20 parts
+with 1,024-byte bodies, 10 links to tasks each and 5 links to parts of other
+relics each, added to the 500-task fixture; every relic but the first has one of
+those 5 on the first part of the first relic, with a pointer. Then come a
+large relic of 2,000 parts; bodies of 1 MiB and 2 KiB; 10,000 moves of the
+large relic's parts, written in updates of 100; and 100 changed relics for
+each synchronization scenario. Building it takes minutes, so a run with
+`--relics` defaults `--timeout` to 300 seconds. `--relic-scale smoke` builds 20
+relics of 4 parts, each with 2 links to tasks and 1 to a relic part, on an
+11-task fixture, the scale the tests run end to end.
+The default `scripts/benchmark.sh` run measures no relic scenario.
+
+Like every report, a relic report has no pass or fail. The budgets below are
+what the measurements were judged against. A budget whose source is the
+design was set when relics were designed; one whose source is the benchmark
+is a figure chosen for it, at about three times a cold Workbook command.
+
+These are the medians of one full-scale run with `--samples 15`, at commit
+`5ce8bb32`, on an Apple M5 Pro with 18 cores and 64 GB of memory, macOS
+27.0.1, Git 2.54.0 (Apple Git-157) and Go 1.27.3. `sync-divergent-descriptions`
+and `sync-divergent-tips` are from a run of those two scenarios on the default
+fixture, at the same commit with the same samples. The machine was not idle:
+its load average was about 5 during the relic run, and fell from 9 to 5 during
+the task run.
+
+| What | Scenario | Median | Budget | Source |
+| --- | --- | ---: | --- | --- |
+| Fresh-clone index build | `relic-rebuild-fresh-clone` | 1,477 ms | under 5,000 ms | design |
+| | `relic-first-read-fresh-clone` | 1,487 ms | under 5,000 ms | design |
+| Reverse lookup | `relic-linked-to-hot` | 118 ms | 200 ms | design (no relic read from Git); time: benchmark |
+| | `relic-linked-to-typical` | 100 ms | 200 ms | as above |
+| | `task-show-linked-hot` | 136 ms | 200 ms | as above |
+| | `relic-linked-to-part-hot` | 101 ms | 200 ms | design (no linking relic read from Git); time: benchmark |
+| | `relic-show-linked-part-hot` | 119 ms | 200 ms | as above |
+| Cost follows the change | `relic-refresh-0` | 132 ms | within 20 ms of `relic-list` (124 ms) | benchmark |
+| | `relic-refresh-1` | 230 ms | at most 150 ms above `relic-refresh-0` | benchmark |
+| | `relic-refresh-100` | 467 ms, over | at most 30 % of `relic-first-read-fresh-clone`, 446 ms | benchmark |
+| Body read | `relic-show-part-2kib` | 94 ms | | |
+| | `relic-body-2kib` | 100 ms | at most 20 ms above `relic-show-part-2kib`, and one more Git process | benchmark |
+| | `relic-body-1mib` | 103 ms | at most 100 ms above `relic-show-part-2kib` | benchmark |
+| Large relic, 2,000 parts | `relic-create-large` | 1,062 ms | 2,000 ms | benchmark |
+| | `relic-edit-part-large` | 405 ms | 1,000 ms | benchmark |
+| | `relic-move-part-large` | 356 ms | 1,000 ms | benchmark |
+| | `relic-show-large` | 104 ms | 1,000 ms | benchmark |
+| Lists | `relic-list` | 124 ms | 500 ms | benchmark |
+| | `relic-list-type` | 130 ms | 500 ms | benchmark |
+| Fetch | `relic-clone-setup` | 2,646 ms | under 60 s | design ("never minutes") |
+| | `relic-fetch-100` | 867 ms | under 60 s | design |
+| Merge | `relic-sync-merge-100` | 14,313 ms and 849 Git processes, both over | under 3,000 ms; Git processes at most 1.5 × `relic-fetch-100`'s, plus 100, which is 136 | benchmark |
+| | `relic-merge-repetitive-1mib` | 1,188 ms, over | under 1,000 ms | benchmark |
+| | `sync-divergent-descriptions` | 971 ms and 48 Git processes; the count is over | at most 50 ms above `sync-divergent-tips` (961 ms), and the same Git process count (45) | benchmark |
+| Bodies at their limits | `relic-create-16mib` | 328 ms | | |
+| | `relic-show-16mib` | 90 ms | | |
+| | `relic-edit-part-16mib` | 326 ms | | |
+| | `relic-edit-body-1mib` | 346 ms | | |
+| Descriptive | `relic-push-100` | 1,724 ms | none | |
+| | `relic-validate-full` | 152.1 s, one sample | none | |
+| History and diffs | `relic-history-100` | 89 ms | 300 ms | benchmark |
+| | `relic-diff-latest-100kib` | 169 ms | 300 ms | benchmark |
+| | `relic-diff-first-last-100kib` | 179 ms | 500 ms | benchmark |
+
+`sync-divergent-descriptions` is a task scenario of the default run, not a
+relic one: `sync-divergent-tips` with a description of 1,000 lines, about
+60 KiB, whose line 10 origin changed and whose line 990 this clone did.
+
+Each of the two merge scenarios times the `sync`
+of a clone whose body saves have to be merged onto saves another clone
+published: `relic-sync-merge-100` saves line 2,000 of each of 100 relics'
+100 KiB, 2,500-line body after the other clone saved line 10, and
+`relic-merge-repetitive-1mib` saves two lines of one 1 MiB body of `x` lines
+after the other clone saved two others. The second counts a sync that refuses
+the merge as `too-many-changes` as completed too. The extra Git processes in the
+first's budget are one batch read for each merged relic. Both run in a copy of
+the fixture with an origin of its own, so their relics are in no other
+scenario's repository.
+
+The three history and diff scenarios list the history, with `--all`, of a part
+whose 100 KiB body was saved 100 times after it was added, compare its newest
+change with the one before, and compare its first and last versions.
+
+`relic-linked-to-part-hot` and `relic-show-linked-part-hot` ask what links to
+that first part of the first relic, which 999 relics do at full scale, with
+`relic list --linked-to` and with `relic show`. The relic show also marks that
+part's own link to a task, so it lists the tasks.
+
+The history relic, 101 commits at full scale, and the 5,000 links between
+relics were added to the fixture after the first full run, at commit
+`bbc88078`. A report made at or before that commit is not directly comparable
+with this one.
+
+Four budgets in the table were not met. No change is decided for any of them.
+
+- `relic-sync-merge-100` took 14,313 ms against 3,000 ms, and its P95 was 849
+  Git processes against 136. For its 100 merged relics the Git command table
+  shows 100 `hash-object`, 400 `mktree`, 100 `commit-tree` and 216 `cat-file`
+  processes: each replayed relic's commit is written by processes of its own,
+  about 8 of them and 143 ms for each relic. The budget allowed one process
+  for each.
+  The synchronization stays inside the design's "never minutes".
+- `relic-merge-repetitive-1mib` took 1,188 ms against 1,000 ms, with 52 Git
+  processes, for one relic. A report does not say whether a sample merged or
+  was refused.
+- `relic-refresh-100` took 467 ms against 446 ms. It was 285 ms at
+  `bbc88078`, before the fixture grew. Its Git process count is unchanged at
+  13, so the added time is spent in Workbook and not in Git. It has not been
+  investigated.
+- `sync-divergent-descriptions` was 10 ms above `sync-divergent-tips`, inside
+  its time budget, and started 48 Git processes against 45, three more than
+  the same count its budget asked for.
+
+What the table does not show:
+
+- `relic-create-large` has a P95 of 2,516 ms, over its median budget; the
+  budget is on the median.
+- The Git command table shows no `rev-list` and no `ls-tree` for the reverse
+  lookups, and one `cat-file` process, as many as the no-change refresh
+  `relic-refresh-0` starts.
+- `relic-refresh-1`, 98 ms above `relic-refresh-0`, starts seven more Git
+  processes, 13 against 6.
+- `relic-body-2kib` and `relic-body-1mib` start 7 Git processes, one more than
+  `relic-show-part-2kib`'s 6.
+- `relic-validate-full` started 10,949 Git processes. Relic validation is not
+  cached, so `workbook validate --full` checks every relic on every run.
+- Ordering: after 10,000 moves of 2,000 parts, the longest position was 12
+  bytes with random moves and 7 bytes with the last part moved to the front
+  every time. The adversarial pattern, three parts moved in turn, each into the
+  gap between the two placed last, reached the 256-byte position limit: 9,393
+  of its 10,000 moves were refused, the first at move 608, since it tries a
+  refused move again.
+- Storage: the main repository's object directory, packed, was 23,121,856
+  bytes after the relics were created and 26,662,144 bytes after their links
+  and moves. The disposable cache was 46,469,120 bytes: 42,094,592 of
+  projection and 4,374,528 of validation.
+
+**Task commands beside relics.** Every `cli-*` scenario runs twice, without
+and with the relic set. Both sides are copies of a checkout that `git
+pack-refs --all` and `git gc` were run on last, so they differ by the relic set
+and nothing else. The task the `cli-*` scenarios show and edit has a typical
+number of relic links, about 19; `task-show-linked-hot` shows the task all
+1,000 relics link to. The budget is equal P95 Git processes and a median
+within 10 % or 5 ms, whichever is larger, read from the design's "not
+measurably slower". Every row had equal P95 Git processes. Every median but
+one was within 10 %: `cli-burst-independent-10` was +10.6 %, 33 ms, with 160
+Git processes on both sides. The next largest differences were `cli-show`
++6.4 %, `cli-update` +4.3 % and `cli-create` +3.8 %. The two scenarios that
+synchronize run against an origin with its refs loose, as a push leaves a bare
+repository, and against one with them packed: `cli-update-autosync` was +6.0 %
+loose and +4.8 % packed, and `cli-next` +0.9 % and +0.4 %. Their time budget is judged against
+the packed origin. A self-hosted origin with loose refs costs every
+synchronizing command more than a packed one, with or without relics; see
+[A self-hosted origin keeps its refs loose](hosting.md#a-self-hosted-origin-keeps-its-refs-loose).
+
+**A known cost outside the benchmark: loose objects in the checkout.** Git
+reads every ref a checkout holds, and the commit at its tip, when it fetches
+and when it pushes, and a loose commit costs more to read than a packed one.
+This holds for task refs as much as for relic refs. Workbook packs its relic
+refs but not objects, and its fetches pass `--no-auto-maintenance`, so
+Workbook alone never starts Git's automatic packing; a checkout's objects are
+packed when another Git command's automatic maintenance runs, or a `git gc`.
+Measured by hand, not by the harness, in a scratch project on the machine
+above, with a build of commit `6f67ae11`, 15 runs each, `workbook update` with
+automatic synchronization took 559 ms with no relics, 714 ms with 1,000 relics
+whose objects were loose files, and 553 ms after one `git repack -a -d` of
+that checkout. `git gc` in the checkout removes the cost. Nothing in Workbook
+changes this today, and no change is decided.
+
+**Decisions made on these measurements.**
+
+1. **Bodies are not cached.** A body is read from Git by its object ID, which
+   adds one Git process: 6 ms for a 2 KiB body and 9 ms for a 1 MiB one over
+   `relic-show-part-2kib`, inside budgets of 20 ms and 100 ms.
+2. **Part positions are not renumbered.** Random and front-insert ordering
+   reached 12 and 7 bytes after 10,000 moves, far below the 256-byte limit.
+   Only the adversarial pattern reaches the limit, and Workbook then
+   refuses the move, as the [reference](reference.md#part-order) describes.
+3. **Every relic limit is confirmed as a starting limit**, as the reference's
+   [table](reference.md#what-a-relic-may-hold) gives them. A limit can be
+   raised later and never lowered, because a lower limit would refuse relics
+   a released Workbook wrote. Every row that measures a limit met its budget, the 1 MiB
+   body and 2,000-part relic among them, and the 16 MiB live-body limit was
+   written, read and edited with medians under 400 ms.
 
 ## Bootstrap and portability
 
@@ -1051,7 +2641,8 @@ code clone                                        origin (code)
   refs/workbook/project ──> I           <---->      refs/workbook/project ──> I
   refs/workbook/config                  <---->      refs/workbook/config
   refs/workbook/tasks/*                 <---->      refs/workbook/tasks/*
-  refs/workbook/remotes/tasks/{project,config,tasks/*}  (tracking)
+  refs/workbook/relics/*                <---->      refs/workbook/relics/*
+  refs/workbook/remotes/tasks/{project,config,tasks/*,relics/*}  (tracking)
 ```
 
 A remote other than the project's tasks remote is only ever read into its
@@ -1066,11 +2657,64 @@ nobody edited elsewhere arrives with the same commits, and then marks the old
 place. What the old place holds and the new place lacks is carried by
 operation identity: an operation already recorded on the history it would be
 replayed onto is skipped whatever its commit, and only a missing one is
-written, once. Identity is checked by content as well as ID: a pack that
+written, once. A `description.merge` is derived from the edit it names as
+`other`, so it counts as held wherever that edit is held, and a pack whose
+only unrecorded operations are such merges is skipped like a recorded one: the
+replay at that place merges the edit itself, under another ID. The rule
+applies wherever Workbook asks whether an operation is accounted for, a
+checkpoint's list of compacted operations included: a checkpoint lists the
+edit and not the merge another place recorded with it, so without the rule
+that place's copy would count as a change of its own and its stale edit would
+be replayed onto the checkpoint over later text. Any other
+partly recorded pack is refused, since writing it would record an ID twice.
+Identity is checked by content as well as ID: a pack that
 reuses a recorded ID for a different change is refused as corrupt, naming both
 commits, because skipping it would take one value silently. Every publication
 also refuses a history that records an operation ID twice, wherever it came
-from. The mark is one commit on the old
+from.
+
+Relics move with the tasks but by a different route. A task from the old place
+is only read into its tracking prefix, as above, but the old place's relics
+are folded into this checkout's relic refs at once, by the same relic stage a
+fetch runs. That is safe for relics, as it is not for tasks, because a relic
+replay skips every commit whose operations the other side already holds, so
+alternating between two places never writes a relic operation twice. A
+`part.body.merge` is derived from the save it names as `other`, so it counts
+as held wherever that save is held, and a commit whose only operations the
+other side lacks are such merges is skipped like a held one, a relic
+checkpoint's list counting as held; any other partly held commit is refused.
+`move-tasks` reports each merge it made of either kind, `description-merged`
+or `relic-body-merged`, once. The two
+synchronizations with the new place then publish them. Verification lists
+both places' relic refs and requires the new place to hold every operation of
+every relic of this project's the old place holds, at the same commit, under
+other commits, or in a relic tip parked in this checkout.
+
+A move concerns this project's refs only, by name. A ref under
+`refs/workbook/tasks/` or `refs/workbook/relics/` is this project's when its
+name is one of its task or relic IDs under any key it has, active or retired,
+the rule a fetch reads a ref as this project's by; deciding it reads nothing.
+Its keys are this checkout's and, when the old place's configuration ledger
+has diverged from this checkout's and so is not carried, that ledger's too:
+the move reads the old place's ledger tip for its keys in that case only, so a
+key a teammate added there is not mistaken for another project's. A task or
+relic under such a key cannot be carried until the key is added here
+(`workbook key add`), so it leaves the move unverified, exit 8, and the
+refusal names the key and that command.
+Any other is another project's, on a remote the two share, or a name that fits
+no project. Verification leaves it out, so it neither blocks nor is counted,
+and the move says nothing about it. `--clean-up` plans its deletions as `reset
+--remote` does and then drops those refs from the plan, so they stay at the
+old place, unbundled and unmentioned, and a host refusing a deletion is not
+told they remain. Plain `reset --remote` keeps its plan whole and deletes
+them. The tradeoff is that a name alone decides: another project's ref named
+under one of this project's keys is read as this project's, cannot be
+carried, and keeps the move from finishing, as before. A relic
+conflict met while carrying parks the
+local tip as any fetch does; the run is verified but exits 8, and `--clean-up`
+waits until a person has looked at it.
+
+The mark is one commit on the old
 place's identity ref:
 
 ```text

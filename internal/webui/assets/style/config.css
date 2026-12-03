@@ -70,3 +70,24 @@
     .admin-add { display: grid; gap: .5rem; margin-top: .6rem; padding: .8rem; border: 1px solid var(--wb-hairline); border-radius: 4px; background: var(--wb-primary-tint-4); }
     .admin-add__title { margin: 0; font-size: .88rem; }
     .admin-add .admin-form { grid-column: auto; margin-top: 0; padding-top: 0; border-top: 0; }
+    /* The settings page's sub-pages: a second row of the header's own links,
+       under the page's heading, with the one being shown marked. */
+    .config-links { padding: .45rem 1.15rem 0; }
+    .config-links .header-link[aria-current="page"] { color: var(--wb-primary-ink); text-decoration-thickness: 2px; }
+    /* The relic schema editor. The text is a plain textarea in the board's
+       monospace, as wide as the section and never wider: a long line scrolls
+       inside the box rather than pushing the page sideways. */
+    .admin-schema { display: grid; gap: .55rem; min-width: 0; }
+    .admin-schema__heading { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .7rem; }
+    .admin-schema__heading .admin-button { margin-left: auto; }
+    .admin-schema__label { color: var(--wb-ink); font-size: .74rem; font-weight: 750; }
+    .admin-schema__note { color: var(--wb-ink-muted); font-size: .74rem; font-weight: 400; }
+    .admin .admin-schema__text { box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0; min-height: 12rem; padding: .55rem .6rem; font-family: ui-monospace, "SFMono-Regular", Menlo, monospace; font-size: .78rem; line-height: 1.45; tab-size: 2; white-space: pre; overflow: auto; resize: vertical; border: 1px solid var(--wb-border-strong); border-radius: 4px; background: var(--wb-surface); color: var(--wb-text); }
+    .admin .admin-schema__text:focus { border-color: var(--wb-primary); outline: none; }
+    .admin .admin-schema__text:focus-visible { outline: 3px solid var(--wb-primary); outline-offset: 1px; }
+    .admin .admin-schema__text[readonly] { background: var(--wb-primary-tint-4); }
+    .admin-schema .admin-status__controls { align-items: end; }
+    .admin-schema__actions { margin-top: .7rem; }
+    /* The question asked before unsaved schema text is let go. */
+    .admin-confirm { display: grid; gap: .45rem; padding: .7rem .8rem; border: 1px solid var(--wb-warning-ink); border-radius: 4px; background: var(--wb-surface); }
+    .admin-confirm p { margin: 0; color: var(--wb-ink); font-size: .82rem; }

@@ -1,7 +1,8 @@
-<!-- workbook:begin generator=4a133bd sha256=7fc29a798fc82ef77945d39769f732e2b133a7d80d18b02e022aa53d807b2d87 -->
+<!-- workbook:begin generator=v0.7.0-268-gf41cf942 sha256=1dffe38727e2080908452c7a204195915939c759f7eaec2af82906ad4cf85a70 -->
 # Workbook guidelines
 
-Workbook tracks this project's tasks in Git refs under `refs/workbook/tasks/`.
+Workbook tracks this project's tasks in Git refs under `refs/workbook/tasks/`
+and its relics under `refs/workbook/relics/`.
 Use the `workbook` CLI as the task-state boundary. Never edit Workbook refs,
 the SQLite projection, or `.workbook/config.json` directly.
 
@@ -116,6 +117,158 @@ somebody else, either because you forced it or because two claims raced
 and both were kept. The work was recorded; decide with the other party
 rather than removing their assignment, which Workbook refuses anyway.
 
+## Relics
+
+A relic holds a spec, a plan, a decision record or similar material that is
+longer or more structured than a task. It is made of typed parts, each with
+fields and an optional body. A relic ID is `WB-R-<ULID>` and a task ID
+`WB-<ULID>`. A part is addressed as `<relic>#<part>`, and any unambiguous
+prefix of either ID works. Parts added by one command start alike, so a
+part prefix may need 16 characters or more. `workbook next`, `workbook list`
+and the board `workbook serve` runs never return relics.
+
+Read the relics linked to a task, one part at a time, and save an edit
+naming the version you read:
+
+```sh
+workbook show <task> --json
+workbook relic list --linked-to <task> --json
+workbook relic show <relic>#<part> --body --json
+workbook relic update <relic> --part <part> --body-file <file> --base <version> --json
+```
+
+`workbook show` lists the task's links in `data.relics`: each entry names
+the `relic`, the `part` it links from (absent for a link from the whole
+relic) and the `rel`, such as `implemented-by`. `workbook relic list
+--linked-to` lists the same relics, without retired ones unless `--retired`
+is given. `workbook relic show` with a part and
+`--body` carries the body at `data.parts[0].body.text`, or at
+`data.parts[0].body.base64` when it is not text, and its version at
+`data.parts[0].body.version`.
+
+`workbook relic retire <relic>` marks a relic that is no longer in use, and
+`workbook relic unretire <relic>` takes the mark off; do either only when
+asked. A retired relic can still be read and changed. `workbook relic list`
+leaves it out, and its entry in `data.relics` has `retired` set to `true`.
+
+To see what links to a part, run `workbook relic list --linked-to
+<relic>#<part> --json`; `workbook relic show` of that part lists each link
+in `data.linkedFrom`.
+
+Task commands and the relic read commands (`workbook relic list`,
+`workbook relic show`, `workbook relic export`) do not fetch relics, so
+they show the relics this checkout holds. Run `workbook sync` or
+`workbook fetch` first to get the latest relics.
+
+To save, write the whole new body to a file and pass the version you read
+as `--base`. Two edits to one body that changed different lines are
+merged, both when your `--base` is an older version and when a sync meets
+another clone's save. You have nothing to do then; the warning
+`relic-body-merged` says it happened. A save repeated from the version it
+replaced records nothing for the body and exits 0, so a retried save is safe;
+if the body was saved again in between, the repeat is merged or refused like
+any older save.
+
+Edits to the same or adjacent lines, and a few other cases, are not merged.
+`workbook relic update` or the sync then exits 8 and reports each such part in
+the result envelope's `relicConflict` list: an entry of `type` `body` whose
+`body` carries `reason`, `base` (the text the save started from), `ours` (the
+saved text) and `theirs` (the text that stands), such as:
+
+```json
+{"type":"body","part":"<part>","body":{"reason":"overlap","base":{"text":"Run it.\n"},"ours":{"text":"Run it by hand.\n"},"theirs":{"version":"<version>","text":"Run it nightly.\n"}}}
+```
+
+`base` is absent when the part had no body there, or a compaction dropped that
+version. A sync keeps your text at `parkedRef`, and lists other local changes
+it did not apply in `unapplied`; make them again after saving the body. A
+`relic update` that could not merge your file keeps nothing. When a relic change
+exits 8 this way, it recorded nothing, its other changes included; make it
+again after you resolve the body.
+
+When your intent is clear, combine your edit with the text of `theirs` and save
+with `--base` set to its `version`. Otherwise show the user both versions and
+ask; never save over text you have not read. A `--base` that is not a version of
+the part, or none for a part with a body, exits 6 (`stale-write`) and writes
+nothing; read the part again, because repeating the command fails the same way.
+
+To see what changed since the version you passed as `--base`, run
+`workbook relic diff <relic>#<part> <version> --json` with that version.
+
+For other edits (the title, a property or field, or adding, moving,
+removing or restoring a part), run `workbook relic update --help`; for
+export, see `workbook relic --help`.
+
+### Link relationships
+
+A link's `--rel` must be one of these, or one the relic's schema adds in
+`links.relationships`; a link made earlier with another name stays readable.
+
+| Name | Read as |
+| --- | --- |
+| `implemented-by` | This part of a spec or plan is built by that task. |
+| `derived-from` | This was drawn from that source. |
+| `summarizes` | This is a summary of that. |
+| `decided-at` | This decision was made at that meeting or transcript turn. |
+| `modifies` | This decision modifies that part of a spec. |
+| `supersedes` | This relic replaces that one. |
+| `relates-to` | A general connection with no stronger meaning. |
+
+### Writing a spec or a plan
+
+To write a spec:
+
+```sh
+workbook relic create "<title>" --type spec --set status=draft --json
+workbook relic update <relic> --add-part --part-type section --field "title=<title>" --body-file <file.md> --json
+workbook relic update <relic> --add-part --part-type decision --field "title=<question>" --field "chosen=<choice>" --field status=proposed --body-file <file.md> --json
+workbook relic update <relic> --add-part --part-type open-question --field "title=<question>" --body-file <file.md> --json
+workbook relic update <relic> --link <task> --from <part> --rel implemented-by --json
+```
+
+Every part needs `title`; bodies are optional Markdown. Set `status` (`draft`,
+`approved` or `superseded`) with `workbook relic update <relic> --set
+status=approved`. A relic created before the defaults names no schema, and
+`workbook relic migrate <relic> --to spec` adopts the default.
+
+To write a plan:
+
+```sh
+workbook relic create "<title>" --type plan --set status=draft --json
+workbook relic update <relic> --add-part --part-type section --field "title=<title>" --body-file <file.md> --json
+workbook relic update <relic> --add-part --part-type step --field "title=<title>" --field-json 'needs=["<title>"]' --body-file <file.md> --json
+workbook relic update <relic> --link <task> --from <part> --rel implemented-by --json
+```
+
+Every part needs `title`; bodies are optional Markdown. A step's `needs` lists
+the titles of the steps it needs first; leave it out when there are none. Set
+`status` (`draft`, `approved`, `in-progress` or `done`) with `workbook relic
+update <relic> --set status=approved`. A relic created before the defaults names
+no schema, and `workbook relic migrate <relic> --to plan` adopts the default.
+
+### This project's relic types
+
+A relic save is checked against the schema version the relic names, and a
+refusal names the rule it broke. `workbook relic migrate <relic> --to <target>`
+moves a relic to a newer version (`<target>` is a number, a type, `<type>@<n>`
+or a built-in name), and `workbook relic list --behind` lists the relics
+behind. Each type below shows its newest version;
+`workbook schema show <type> --json` gives the full rules.
+
+- `plan`, built-in `workbook:plan:1`
+  - Title: Plan
+  - Description: How a spec gets built: titled sections of context and the steps that build it. Link each step to the task that builds it with implemented-by.
+  - Required properties: `status` (one of `draft`, `approved`, `in-progress`, `done`)
+  - Part `section`: required fields `title`; body optional
+  - Part `step`: required fields `title`; body optional
+- `spec`, built-in `workbook:spec:1`
+  - Title: Spec
+  - Description: A design for one feature or change: titled sections, the decisions it makes and the questions it leaves open.
+  - Required properties: `status` (one of `draft`, `approved`, `superseded`)
+  - Part `decision`: required fields `title`; body optional
+  - Part `open-question`: required fields `title`; body optional
+  - Part `section`: required fields `title`; body optional
+
 ## Machine-readable output
 
 Every command accepts `--json` except `serve`. Success is a single compact
@@ -131,11 +284,11 @@ Check the result of every mutation; do not assume it succeeded.
 | 1 | `operational` | read the message; the environment or remote is at fault |
 | 2 | `invalid-invocation` | fix the command line |
 | 3 | `not-initialized` | run `workbook setup` |
-| 4 | `not-found` | use an existing task ID |
+| 4 | `not-found` | use an existing task or relic ID |
 | 5 | `validation` | change the input; it fails the same way on every retry |
-| 6 | `stale-write` | retry the identical command; it will probably succeed |
+| 6 | `stale-write` | retry the identical command; it will probably succeed. A relic save refused for its `--base` needs a fresh read first |
 | 7 | `corrupt-data` | read the message; repair or rebuild before continuing |
-| 8 | `conflict` | read the envelope's `conflict` list, change the input, then retry |
+| 8 | `conflict` | read the envelope's `conflict` list (`relicConflict` for a relic), change the input, then retry |
 | 10 | `assigned` | somebody else holds that task; pick another one, or `--force` to share it |
 
 ## Publication is automatic
@@ -162,9 +315,10 @@ published, so a divergent task needs no separate reconciliation step.
 ## Conflicts
 
 Concurrent edits to different fields are applied silently. Exactly three
-situations stop a replay and exit `8`: both sides changed the description, a
-replayed dependency would close a cycle, and the tasks remote tombstoned a task a
-local operation still edits.
+situations stop a replay and exit `8`: both sides changed the same lines of a
+description (or the two edits cannot be merged), a replayed dependency would
+close a cycle, and the tasks remote tombstoned a task a local operation still
+edits.
 
 They are reported in the result envelope's `conflict` list, which names each
 task and a `type` of `description`, `dependency-cycle`, or `tombstone`. The
@@ -173,6 +327,17 @@ that point is published, and the remaining local operations are dropped.
 Resolve one by reading the reported values and running the ordinary command
 again; there is no reconcile or continue command. A conflict on one task
 never blocks a command that touches a different task.
+
+A description both sides changed on different lines is merged and is not a
+conflict. The warning `description-merged` says it happened; you have nothing
+to do, and `workbook show <id> --history` shows the merge.
+
+A `description` conflict therefore means the two
+edits changed the same or adjacent lines, or could not be merged otherwise.
+Its `base`, `ours` and `theirs` are the three texts, and `theirs` stands. When
+the intent is clear, combine your edit with `theirs` and save the result with
+`workbook update <id> --description <text>`; otherwise show the user both
+versions and ask.
 
 A running watcher does remember conflicts between invocations, because it
 meets them with nobody present and a stopped replay leaves nothing for the

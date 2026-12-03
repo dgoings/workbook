@@ -33,7 +33,7 @@
   <header class="app-header">
     <!-- The routes, beside the title and before anything that comes and goes,
          so they are in the same place on every page this board serves. -->
-    <div class="app-header__lead"><div><p class="eyebrow">{{ .Eyebrow }}</p><h1>{{ shown .ProjectName }}</h1></div><nav class="header-links" aria-label="Primary"><a class="header-link" href="/">Board</a>{{ if .Administrable }}<a class="header-link" href="/config">Config</a>{{ end }}</nav></div>
+    <div class="app-header__lead"><div><p class="eyebrow">{{ .Eyebrow }}</p><h1>{{ shown .ProjectName }}</h1></div><nav class="header-links" aria-label="Primary"><a class="header-link" href="/">Board</a>{{ if .RelicsReadable }}<a class="header-link" href="/relics">Relics</a>{{ end }}{{ if .Administrable }}<a class="header-link" href="/config">Config</a>{{ end }}</nav></div>
     <!-- The three settings, and above them the reading of when the board last
          heard from the server.
 
@@ -406,6 +406,49 @@
     <div class="admin__status" data-display-panel-status role="status" aria-live="polite"></div>
     <div data-display-panel-body></div>
   </div>
+  {{ end }}
+  {{ if .RelicSchemasAdministrable }}
+  <!-- This project's relic schemas: the section of the settings page's Relics
+       sub-page, served beside the other sections and mounted into main by the
+       same render. Its presence is the client's whole gate for that sub-page,
+       as the statuses panel's is for the settings page. data-schema-writable
+       says whether this board can save a schema; one that cannot shows each
+       schema and offers no Save. The list and the editor are the client's,
+       drawn from GET /api/schemas and GET /api/schemas/{type}. -->
+  <div class="admin" data-schema-panel data-schema-writable="{{ .RelicSchemasWritable }}" data-schema-limit="{{ .RelicSchemaLimit }}" role="group" aria-labelledby="schemas-title" tabindex="-1" hidden>
+    <p class="admin__note">A relic schema says what a relic of its type holds: its fields, its parts and the links it may make. Saving adds the type's next version; no version is ever changed or removed, and a relic keeps the version it was written under until <code>workbook relic migrate</code> moves it. The <strong>spec</strong> and <strong>plan</strong> types have built-in schemas, which apply until this project saves its own. Schemas are written as JSON; see <code>workbook schema put</code> for what one may say.</p>
+    <div class="admin__status" data-schema-panel-status role="status" aria-live="polite"></div>
+    <div data-schema-panel-body></div>
+  </div>
+  {{ end }}
+  {{ if .RelicsReadable }}
+  <!-- Where the relic pages are drawn: the list, a relic and its parts. It is
+       served empty and hidden and mounted into main by the render for those
+       routes, the way the configuration page's sections are, and its presence
+       is the whole of the client's gate — a board that cannot read relics
+       serves none of this, its header offers no Relics link, and every relic
+       address is a page that does not exist on both sides. Everything inside it
+       is the client's, built from the /api/relics documents with text nodes
+       and the markdown renderer and nothing else, because every string in a
+       relic was written by a teammate. data-relic-state says when what is
+       drawn is complete: loading, ready, error or not-found. -->
+  <!-- The two panes of every relic address: a sidebar listing the relics
+       beside the relic that is open. The sidebar is drawn once per visit and
+       stays while the main panel changes; the back link is drawn only where
+       one pane shows at a time. -->
+  <div class="relic-shell" data-relic-shell data-relic-open="false" hidden>
+    <nav class="relic-sidebar" data-relic-sidebar aria-label="Relics"></nav>
+    <a class="relic-shell__back" data-relic-list-link href="/relics">Relics</a>
+    <section class="relic-view" data-relic-view aria-labelledby="relic-view-title" hidden></section>
+  </div>
+  {{ end }}
+  {{ if .TaskRelicsReadable }}
+  <!-- The relics linked to the task whose page is open. Served empty and
+       hidden, and mounted under that page's comment thread; its presence is
+       the client's whole gate, so a board that cannot read a task's relics asks
+       for none. It stays hidden for a task nothing links to. Everything in it
+       is built from /api/tasks/{id}/relics with text nodes. -->
+  <section class="task-relics" data-task-relics aria-labelledby="task-relics-title" hidden></section>
   {{ end }}
   {{ if .KeysAdministrable }}
   <!-- This project's task-ID keys: the fourth section of the configuration

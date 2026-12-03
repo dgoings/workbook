@@ -38,8 +38,9 @@ import (
 var watcherProbeDeadline = 50 * time.Millisecond
 
 type rebuildResult struct {
-	TaskCount int    `json:"taskCount"`
-	CachePath string `json:"cachePath"`
+	TaskCount  int    `json:"taskCount"`
+	RelicCount int    `json:"relicCount"`
+	CachePath  string `json:"cachePath"`
 }
 
 type helpRequest struct {
@@ -64,7 +65,11 @@ func runWithEnvironment(
 	help, handled, helpErr := parseHelpRequest(args)
 	if handled {
 		if helpErr == nil {
-			helpErr = renderCommandHelp(stdout, help.Target)
+			projectKey := defaultHelpProjectKey
+			if len(help.Target) > 0 && help.Target[0] == "relic" {
+				projectKey = helpKeyAt(ctx, cwd)
+			}
+			helpErr = renderCommandHelpFor(stdout, help.Target, projectKey)
 		}
 		if helpErr != nil {
 			writeError(stderr, helpErr, false)
@@ -113,6 +118,12 @@ func runWithEnvironment(
 		}
 		ctx = actorCtx
 	}
+	// A command that fails after its fetch merged something still says so;
+	// see fetchWarnings. The board's own fetches are its to report.
+	var pending *fetchWarnings
+	if command != "serve" {
+		ctx, pending = withFetchWarnings(ctx)
+	}
 	var err error
 	switch command {
 	case "setup":
@@ -155,6 +166,10 @@ func runWithEnvironment(
 		err = runPush(ctx, commandArgs, cwd, stdout, stderr)
 	case "sync":
 		err = runSync(ctx, commandArgs, cwd, stdout, stderr)
+	case "relic":
+		err = runRelic(ctx, commandArgs, cwd, stdin, stdout, stderr)
+	case "schema":
+		err = runSchema(ctx, commandArgs, cwd, stdin, stdout, stderr)
 	case "status":
 		err = runStatus(ctx, commandArgs, cwd, stdout, stderr)
 	case "priority":
@@ -175,6 +190,9 @@ func runWithEnvironment(
 		err = unknownCommandError(command)
 	}
 	if err != nil {
+		if pending != nil {
+			pending.writeUnsaid(stderr, jsonMode)
+		}
 		writeError(stderr, err, jsonMode)
 		return core.ExitCode(err)
 	}
@@ -310,13 +328,17 @@ func runFetch(ctx context.Context, args []string, cwd string, stdout, stderr io.
 		return err
 	}
 	result, syncErr := repository.Fetch(ctx, config)
+	repository.PackMovedRelicRefs(ctx)
 	warnings := settleFetchedHistories(ctx, repository, config, result)
 	warnings = append(warnings, fetchSharingWarnings(ctx, repository, config, &result)...)
-	writeSyncPhaseResultWithConfig(stdout, "fetch", result, result.Conflicts, result.ConfigConflicts, warnings, *jsonMode,
+	relicConflicts, relicWarnings := relicReport(ctx, repository, result)
+	writeSyncPhaseResultWithConfig(stdout, "fetch", result, result.Conflicts, result.ConfigConflicts, relicConflicts,
+		withRelicWarnings(warnings, relicWarnings), *jsonMode,
 		func(output io.Writer) {
 			writeSyncResult(output, result)
 			writeConfigWarning(stderr, result.Config)
 			writeWarnings(stderr, warnings)
+			writeRelicWarnings(stderr, relicWarnings)
 		})
 	return syncErr
 }
@@ -487,15 +509,19 @@ func runSync(ctx context.Context, args []string, cwd string, stdout, stderr io.W
 	}
 
 	result, syncErr := repository.Sync(ctx, config)
+	repository.PackMovedRelicRefs(ctx)
 	warnings := settleFetchedHistories(ctx, repository, config, result.Fetch)
 	warnings = append(warnings, fetchSharingWarnings(ctx, repository, config, &result.Fetch)...)
 	warnings = append(warnings, repository.PublicationWarnings()...)
-	writeSyncPhaseResultWithConfig(stdout, "sync", result, result.Fetch.Conflicts, result.Fetch.ConfigConflicts, warnings, *jsonMode,
+	relicConflicts, relicWarnings := relicReport(ctx, repository, result.Fetch)
+	writeSyncPhaseResultWithConfig(stdout, "sync", result, result.Fetch.Conflicts, result.Fetch.ConfigConflicts,
+		relicConflicts, withRelicWarnings(warnings, relicWarnings), *jsonMode,
 		func(output io.Writer) {
 			writeSyncRunResult(output, result)
 			writeIdentityWarning(stderr, result.Identity)
 			writeConfigWarning(stderr, result.Config)
 			writeWarnings(stderr, warnings)
+			writeRelicWarnings(stderr, relicWarnings)
 		})
 	return syncErr
 }
@@ -511,6 +537,12 @@ type watcherStatusResult struct {
 	LastSyncOK bool            `json:"lastSyncOk,omitempty"`
 	LastError  string          `json:"lastSyncError,omitempty"`
 	Conflicts  []core.Conflict `json:"conflicts,omitempty"`
+	// RelicConflicts are the relic conflicts the watcher holds, in the shape a
+	// command's relicConflict list gives them. The watcher keeps no body text
+	// and the status reads none, so a body conflict names each version's blob
+	// and size without its text; a relic command on that relic shows the
+	// texts.
+	RelicConflicts []core.RelicConflict `json:"relicConflicts,omitempty"`
 	// IgnoredRefs carries what the watcher's last synchronization skipped under
 	// origin's task namespace, so asking a watcher what it has been doing
 	// reports it the same way a foreground fetch does.
@@ -532,6 +564,9 @@ func runSyncStatus(repository *gitstore.Repository, stdout io.Writer, jsonMode b
 			result.IgnoredRefs = status.IgnoredRefs
 			for _, entry := range status.Conflicts {
 				result.Conflicts = append(result.Conflicts, entry.Conflict)
+			}
+			for _, entry := range status.RelicConflicts {
+				result.RelicConflicts = append(result.RelicConflicts, entry.RelicConflict)
 			}
 		}
 	}
@@ -559,6 +594,7 @@ func runSyncStatus(repository *gitstore.Repository, stdout io.Writer, jsonMode b
 	if len(result.Conflicts) > 0 {
 		writeConflicts(stdout, result.Conflicts)
 	}
+	writeRelicConflicts(stdout, result.RelicConflicts)
 	return nil
 }
 
@@ -935,6 +971,12 @@ func runShow(ctx context.Context, args []string, cwd string, stdout, stderr io.W
 		return err
 	}
 	warnings := newerWriterTaskWarnings(detail.Task)
+	relics, relicWarnings, err := taskRelicLinks(ctx, service, detail.Task.ID)
+	if err != nil {
+		return err
+	}
+	detail.Relics = relics
+	warnings = append(warnings, relicWarnings...)
 	if *jsonMode {
 		writeResultWithWarnings(stdout, "show", detail, warnings)
 	} else {
@@ -1550,7 +1592,9 @@ func runNext(ctx context.Context, args []string, cwd string, stdout, stderr io.W
 		writeShow(stdout, *task)
 	}
 	writeConflicts(stdout, session.conflicts)
+	writeRelicConflicts(stdout, session.relicConflicts)
 	writeWarnings(stderr, warnings)
+	writeRelicWarnings(stderr, session.relicWarnings)
 	return nil
 }
 
@@ -1598,7 +1642,9 @@ func writeNextCandidates(
 		return err
 	}
 	writeConflicts(stdout, session.conflicts)
+	writeRelicConflicts(stdout, session.relicConflicts)
 	writeWarnings(stderr, warnings)
+	writeRelicWarnings(stderr, session.relicWarnings)
 	return nil
 }
 
@@ -1724,7 +1770,9 @@ func writeNothingClaimed(
 	}
 	fmt.Fprintln(stdout, "No eligible task.")
 	writeConflicts(stdout, session.conflicts)
+	writeRelicConflicts(stdout, session.relicConflicts)
 	writeWarnings(stderr, warnings)
+	writeRelicWarnings(stderr, session.relicWarnings)
 	return nil
 }
 
@@ -1743,15 +1791,15 @@ func runRebuild(ctx context.Context, args []string, cwd string, stdout, stderr i
 		return err
 	}
 	defer releaseProjection()
-	count, err := store.Rebuild(ctx)
+	counts, err := store.RebuildWithRelics(ctx)
 	if err != nil {
 		return err
 	}
-	result := rebuildResult{TaskCount: count, CachePath: store.CachePath()}
+	result := rebuildResult{TaskCount: counts.Tasks, RelicCount: counts.Relics, CachePath: store.CachePath()}
 	if *jsonMode {
 		writeResult(stdout, "rebuild", result)
 	} else {
-		fmt.Fprintf(stdout, "Rebuilt %d task(s) at %s.\n", result.TaskCount, result.CachePath)
+		fmt.Fprintf(stdout, "Rebuilt %d task(s) and %d relic(s) at %s.\n", result.TaskCount, result.RelicCount, result.CachePath)
 	}
 	return nil
 }
@@ -1818,12 +1866,38 @@ func writeValidationResult(output io.Writer, result historyvalidation.Result) {
 				label, result.Config.Failure.Commit, result.Config.Failure.Category, result.Config.Failure.Message)
 		}
 	}
+	// The relic summary is printed only for a repository that holds a relic,
+	// so one that holds none prints what it always printed.
+	if result.Relics != nil {
+		fmt.Fprintf(output, "Validated %d relic(s): %d commit(s) checked; %d valid, %d invalid.\n",
+			result.Relics.RelicCount, result.Relics.CommitsChecked, result.Relics.Valid, result.Relics.Invalid)
+		if result.Relics.NewerWriter > 0 {
+			fmt.Fprintf(output, "%d relic(s) were written by a newer workbook and could not be checked.\n", result.Relics.NewerWriter)
+		}
+		for _, failure := range result.Relics.Failures {
+			label := "Invalid"
+			if core.Category(failure.Category) == core.CategoryNewerWriter {
+				label = "Newer"
+			}
+			fmt.Fprintf(output, "%s %s at %s [%s]: %s\n", label, failure.RelicID, failure.Commit, failure.Category,
+				relicFailureCause(failure))
+		}
+	}
 	// Advisories are printed after the verdict and never change it: they
 	// describe a state everybody wrote deliberately and nobody can be blamed
 	// for, which is the whole reason they are not failures.
 	for _, advisory := range result.Advisories {
 		fmt.Fprintf(output, "Advisory:\t%s\t%s\n", advisory.Code, advisory.Message)
 	}
+}
+
+// relicFailureCause is a relic failure's message without the relic and the
+// commit it opens with. A message names both so that it stands alone, in JSON
+// and from the commands that read one relic; validate's text line has just
+// named both itself.
+func relicFailureCause(failure historyvalidation.RelicFailure) string {
+	cause := strings.TrimPrefix(failure.Message, "relic "+failure.RelicID+": ")
+	return strings.TrimPrefix(cause, "commit "+failure.Commit+": ")
 }
 
 // defaultServeAddr is where the board prefers to live, so the common
@@ -1938,7 +2012,12 @@ func runServeWithEnvironment(
 	// until webui.Serve returns. The store outlives everything it is handed to
 	// and is closed once the server is down.
 	defer releaseProjection()
-	publisher := &boardPublisher{repository: repository, config: service.Config}
+	publisher := &boardPublisher{repository: repository, config: service.Config, log: stderr}
+	// The relic schema listing of each configuration tip a request has read,
+	// by that tip, for the relic reads below: the state a request carries names
+	// the tip and not the listing. A commit's listing never changes, so one
+	// kept here is never out of date.
+	var relicSchemas sync.Map
 	// Every request reads the project's statuses again rather than reusing the
 	// ones this process opened with.
 	//
@@ -1979,6 +2058,7 @@ func runServeWithEnvironment(
 		// no Git process — the head below is this read's own, and a head that
 		// has not moved is a string comparison.
 		repository.ForgetKeySetUnlessAt(state.Head)
+		relicSchemas.Store(state.Head, state.Schemas)
 		return webui.VocabularyState{
 			Vocabulary: state.Vocabulary,
 			Head:       state.Head,
@@ -2019,6 +2099,25 @@ func runServeWithEnvironment(
 		// together; see taskSession.refreshConfiguration.
 		fresh.Keys = state.Keys
 		return fresh, nil
+	}
+	// relicReads is current for a relic read: a service built for one request,
+	// under the keys and relic schemas of the configuration that request
+	// resolved, reading through the index. It has no actor, since the board
+	// changes no relic, and it synchronizes nothing.
+	relicReads := func(requestContext context.Context) (core.RelicService, error) {
+		state, carried := webui.VocabularyFrom(requestContext)
+		if !carried {
+			read, err := readVocabulary(requestContext)
+			if err != nil {
+				return core.RelicService{}, err
+			}
+			state = read
+		}
+		// readVocabulary kept the listing before it returned the state.
+		kept, _ := relicSchemas.Load(state.Head)
+		schemas, _ := kept.(core.RelicSchemaListing)
+		reader := newRelicService(repository, service.Config, state.Keys, schemas, "")
+		return relicReadServiceOver(reader, store, repository), nil
 	}
 	// writerFor is current for a mutation of one existing task: a task its
 	// compaction left stuck is refused here in the words the command line
@@ -2077,8 +2176,22 @@ func runServeWithEnvironment(
 		config:     service.Config,
 		publisher:  publisher,
 	}
+	// The relic schemas go through the schema commands' own code, for the
+	// reason the statuses go through the status verbs'. A save's count of the
+	// relics now behind it is the one `workbook relic list --behind` would
+	// give, read through the index under the configuration the save left.
+	schemas := &boardSchemas{
+		repository: repository,
+		config:     service.Config,
+		publisher:  publisher,
+		behind: func(requestContext context.Context, state gitstore.VocabularyState, relicType string) (int, error) {
+			reader := relicReadServiceOver(newRelicService(repository, service.Config, state.Keys, state.Schemas, ""), store, repository)
+			behind, err := reader.List(requestContext, core.RelicListFilter{Type: relicType, Behind: true})
+			return len(behind), err
+		},
+	}
 	unreadable := &unreadableParkedLog{out: stderr}
-	handler := webui.NewHandler(webui.Options{
+	options := webui.Options{
 		Vocabulary:    readVocabulary,
 		AddStatus:     statuses.add,
 		EditStatus:    statuses.edit,
@@ -2152,6 +2265,11 @@ func runServeWithEnvironment(
 			}))
 		},
 		SetDisplay: display.set,
+		// The relic schema reads and the save, which the settings page's
+		// Relics sub-page drives.
+		ListRelicSchemas: schemas.list,
+		ShowRelicSchema:  schemas.show,
+		SaveRelicSchema:  schemas.save,
 		// Which checkout this board is serving, as its header's eyebrow names
 		// it. A value rather than a reader: `serve` is bound to one worktree for
 		// its whole life, and a checkout that moved out from under it has taken
@@ -2352,6 +2470,60 @@ func runServeWithEnvironment(
 		},
 		SyncState:   publisher.state,
 		SetSyncMode: publisher.setMode,
+		// The relic reads. Each only reads, through the local index.
+		ListRelics: func(requestContext context.Context) ([]core.RelicSummary, error) {
+			reader, err := relicReads(requestContext)
+			if err != nil {
+				return nil, err
+			}
+			return reader.List(requestContext, core.RelicListFilter{IncludeDeleted: true, IncludeRetired: true})
+		},
+		ShowRelic: func(requestContext context.Context, id string, removed bool) (core.RelicDocument, error) {
+			reader, err := relicReads(requestContext)
+			if err != nil {
+				return core.RelicDocument{}, err
+			}
+			return reader.Show(requestContext, id, core.RelicShowOptions{Removed: removed})
+		},
+		RelicPart: func(requestContext context.Context, relicID, partID string) (core.RelicPartView, error) {
+			reader, err := relicReads(requestContext)
+			if err != nil {
+				return core.RelicPartView{}, err
+			}
+			return reader.ShowPart(requestContext, relicID+"#"+partID)
+		},
+		RelicHistory: func(requestContext context.Context, address string, window core.RelicHistoryOptions) (core.RelicHistory, error) {
+			reader, err := relicReads(requestContext)
+			if err != nil {
+				return core.RelicHistory{}, err
+			}
+			return reader.History(requestContext, address, window)
+		},
+		RelicDiff: func(requestContext context.Context, address string, versions []string, diffOptions core.RelicDiffOptions) (core.RelicDiff, error) {
+			reader, err := relicReads(requestContext)
+			if err != nil {
+				return core.RelicDiff{}, err
+			}
+			return reader.Diff(requestContext, address, versions, diffOptions)
+		},
+		// The links relics have to a task, as `workbook show` lists them. The
+		// task is found first, so an ID that names none is not found rather
+		// than answered as a task nothing links to. It is found as a relic
+		// read finds one, from Git when the index cannot answer.
+		TaskRelics: func(requestContext context.Context, taskID string) (string, []core.TaskRelicLink, []core.Warning, error) {
+			reader, err := current(requestContext)
+			if err != nil {
+				return "", nil, nil, err
+			}
+			finder := reader
+			finder.Reader = indexedTaskReader{index: store, repository: repository}
+			task, err := finder.Show(requestContext, taskID)
+			if err != nil {
+				return "", nil, nil, err
+			}
+			links, warnings, err := taskRelicLinks(requestContext, reader, task.ID)
+			return task.ID, links, warnings, err
+		},
 		// The edits this folder's sync set aside on a conflict, read from the
 		// parked refs on every request so they outlive the process, and shown
 		// to everyone who opens the board. The command line has no view of
@@ -2375,7 +2547,11 @@ func runServeWithEnvironment(
 		// person's own board always has.
 		Hosted:    hosting.public != nil,
 		ServerLog: stderr,
-	})
+	}
+	if change, ok := ctx.Value(boardOptionsKey{}).(func(*webui.Options)); ok {
+		change(&options)
+	}
+	handler := webui.NewHandler(options)
 	listener, fellBack, err := openBoardListenerWith(listen, *addr, addrChosen)
 	if err != nil {
 		return err
@@ -2483,6 +2659,14 @@ func withRequestActor(ctx context.Context, resolve requestActor) context.Context
 	return context.WithValue(ctx, requestActorKey{}, resolve)
 }
 
+type boardOptionsKey struct{}
+
+// withBoardOptions lets a test change the options serve builds its board from,
+// just before the board is built. Only tests set one.
+func withBoardOptions(ctx context.Context, change func(*webui.Options)) context.Context {
+	return context.WithValue(ctx, boardOptionsKey{}, change)
+}
+
 // boardPriorityAnswer carries a priority writer's result across to the board's
 // own envelope, and it exists for one member.
 //
@@ -2587,6 +2771,9 @@ func boardExposureWarning(address string) string {
 type boardPublisher struct {
 	repository *gitstore.Repository
 	config     core.ProjectConfig
+	// log is the server's log, for what no response carries. A nil log, which
+	// only a test leaves, says nothing.
+	log io.Writer
 	// inline shifts the board to attempting the push itself and answering
 	// afterwards, rather than handing the change to a watcher. It does not make
 	// publication a condition of success: publish below still turns a failed

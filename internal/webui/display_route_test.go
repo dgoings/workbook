@@ -122,10 +122,13 @@ func displayStaleWriteJSON(t *testing.T, state VocabularyState, message string) 
 	}))
 }
 
-// Both sections come from one read of one document. The settings are not asked
-// for separately, because a second read could be answered from either side of a
-// change and would offer a Save composed against a configuration nobody saw.
-func TestClientConfigRouteDrawsBothSectionsFromOneRead(t *testing.T) {
+// Each sub-page of the settings page draws its sections from one read of one
+// document. The settings are not asked for separately, because a second read
+// could be answered from either side of a change and would offer a Save
+// composed against a configuration nobody saw. The statuses are on the Tasks
+// sub-page and the board settings on the Board sub-page, and walking from one
+// to the other puts the first one's sections away and reads again.
+func TestClientConfigSubPagesDrawTheirSectionsFromOneReadEach(t *testing.T) {
 	t.Parallel()
 	vocabulary := handlerVocabulary(t)
 	runConfigClient(t, "opening the configuration page", vocabulary, "head-1", `
@@ -133,23 +136,34 @@ func TestClientConfigRouteDrawsBothSectionsFromOneRead(t *testing.T) {
   if (displayPanel.hidden !== true) throw new Error("the settings section was mounted before anyone walked to it");
   await openStatuses();
 
-  if (document.title !== "Configuration · Atlas") throw new Error("the page is titled " + JSON.stringify(document.title));
-  // One read, for both sections.
+  if (document.title !== "Tasks · Configuration · Atlas") throw new Error("the page is titled " + JSON.stringify(document.title));
   if (vocabularyCalls.length !== 1 || vocabularyCalls[0].url !== "/api/vocabulary") {
-    throw new Error("the route asked for " + JSON.stringify(vocabularyCalls.map((call) => call.url)));
+    throw new Error("the Tasks sub-page asked for " + JSON.stringify(vocabularyCalls.map((call) => call.url)));
   }
-  if (displayCalls.length !== 0) {
-    throw new Error("the settings were read separately: " + JSON.stringify(displayCalls.map((call) => call.url)));
-  }
-  // Each section under its own heading, and the page's own above them.
   if (sectionHeadingText("config-title") !== "Configuration") {
     throw new Error("the page is headed " + JSON.stringify(sectionHeadingText("config-title")));
   }
   if (sectionHeadingText("statuses-title") !== "Statuses") {
     throw new Error("the statuses section is headed " + JSON.stringify(sectionHeadingText("statuses-title")));
   }
+  if (sectionHeadingText("display-title") !== null || main.contains(displayPanel)) {
+    throw new Error("the Tasks sub-page drew the board settings");
+  }
+
+  await openBoardSettings();
+  if (document.title !== "Board · Configuration · Atlas") throw new Error("the page is titled " + JSON.stringify(document.title));
+  // One read for the sub-page, for every section on it.
+  if (vocabularyCalls.length !== 2 || vocabularyCalls[1].url !== "/api/vocabulary") {
+    throw new Error("the Board sub-page asked for " + JSON.stringify(vocabularyCalls.map((call) => call.url)));
+  }
+  if (displayCalls.length !== 0) {
+    throw new Error("the settings were read separately: " + JSON.stringify(displayCalls.map((call) => call.url)));
+  }
   if (sectionHeadingText("display-title") !== "Board settings") {
     throw new Error("the settings section is headed " + JSON.stringify(sectionHeadingText("display-title")));
+  }
+  if (sectionHeadingText("statuses-title") !== null || vocabularyPanel.parentElement) {
+    throw new Error("the Board sub-page kept the statuses");
   }
   if (!main.contains(displayPanel)) throw new Error("the settings section was not mounted into main");
   // Filled from what the read carried.
@@ -161,8 +175,8 @@ func TestClientConfigRouteDrawsBothSectionsFromOneRead(t *testing.T) {
     throw new Error("a setting nobody configured is drawn as " + JSON.stringify(displayField("textColor").value));
   }
 
-  // Leaving takes it away with the statuses, so the next visit reads again
-  // rather than offering a Save composed against minutes-old values.
+  // Leaving takes it away, so the next visit reads again rather than
+  // offering a Save composed against minutes-old values.
   await returnToBoard();
   if (displayPanel.parentElement) throw new Error("the settings section is still hanging off the document");
   if (document.title !== "Atlas") throw new Error("the board is titled " + JSON.stringify(document.title));
@@ -185,7 +199,7 @@ func TestClientConfigPageSavesEverySettingAgainstTheHeadItRead(t *testing.T) {
 	renamed := panelRenamedVocabulary(t)
 	runConfigClient(t, "saving the board settings", vocabulary, "head-1", `
   vocabularyRead = `+configuredVocabularyJSON(t, vocabulary, "head-9")+`;
-  await openStatuses();
+  await openBoardSettings();
 
   displayField("name").value = "  Beta  ";
   displayField("primaryColor").value = "";
@@ -258,7 +272,7 @@ func TestClientConfigPageClearsEverySetting(t *testing.T) {
 	vocabulary := handlerVocabulary(t)
 	runConfigClient(t, "clearing the board settings", vocabulary, "head-1", `
   vocabularyRead = `+configuredVocabularyJSON(t, panelRenamedVocabulary(t), "head-9")+`;
-  await openStatuses();
+  await openBoardSettings();
 
   // Before the save: the field holds the configured name, and offers the
   // generic one as what emptying it would mean.
@@ -303,7 +317,7 @@ func TestClientConfigPageOffersAColorWellBesideEachColorField(t *testing.T) {
 	vocabulary := handlerVocabulary(t)
 	runConfigClient(t, "picking a colour from the well", vocabulary, "head-1", `
   vocabularyRead = `+configuredVocabularyJSON(t, panelRenamedVocabulary(t), "head-9")+`;
-  await openStatuses();
+  await openBoardSettings();
 
   const wellFor = (member) => findElement(displayPanelBody, (element) => element.dataset.displayWell === member);
   const accentWell = wellFor("primaryColor");
@@ -369,8 +383,8 @@ delete boardView.dataset.titleSuffix;
   await settle();
   if (document.title !== "Workbook board") throw new Error("the board is titled " + JSON.stringify(document.title));
 
-  await openStatuses();
-  if (document.title !== "Configuration · Workbook") throw new Error("the page is titled " + JSON.stringify(document.title));
+  await openBoardSettings();
+  if (document.title !== "Board · Configuration · Workbook") throw new Error("the page is titled " + JSON.stringify(document.title));
   if (displayField("name").placeholder !== "Workbook board") {
     throw new Error("the name field offers " + JSON.stringify(displayField("name").placeholder));
   }
@@ -385,7 +399,7 @@ func TestClientConfigPageStopsAtAStaleDisplaySave(t *testing.T) {
 	vocabulary := handlerVocabulary(t)
 	runConfigClient(t, "a stale save of the board settings", vocabulary, "head-1", `
   vocabularyRead = `+configuredVocabularyJSON(t, panelRenamedVocabulary(t), "head-9")+`;
-  await openStatuses();
+  await openBoardSettings();
 
   displayField("name").value = "Beta";
   displayAnswer = { ok: false, body: `+displayStaleWriteJSON(t,
@@ -439,7 +453,7 @@ func TestClientConfigPageWaitsForPendingBoardChanges(t *testing.T) {
     throw new Error("the board write did not go out");
   }
 
-  await openStatuses();
+  await openBoardSettings();
   displayField("name").value = "Beta";
   displayAnswer = { body: `+displayMutationJSON(t, VocabularyState{Vocabulary: vocabulary, Head: "head-10", Display: core.DisplaySettings{Name: "Beta"}})+` };
   const saving = displayForm().eventListeners.submit({ preventDefault() {} });
@@ -480,12 +494,24 @@ func TestClientConfigPageWaitsForPendingBoardChanges(t *testing.T) {
 func TestClientConfigRouteWorksWithoutTheSettingsSection(t *testing.T) {
 	t.Parallel()
 	vocabulary := handlerVocabulary(t)
-	runStatusesClient(t, "a configuration page with no board settings", "/", withoutDisplaySettings,
+	// Served without the board settings or the keys, as the handler this runs
+	// over is: the fake document answers every other selector.
+	withoutBoardSettings := withoutDisplaySettings + `
+const servedBoardQuerySelector = document.querySelector.bind(document);
+document.querySelector = (selector) =>
+  selector.startsWith("[data-key-panel") ? null : servedBoardQuerySelector(selector);
+`
+	runStatusesClient(t, "a configuration page with no board settings", "/", withoutBoardSettings,
 		vocabulary, "head-1", nil, `
   vocabularyRead = `+panelVocabularyJSON(t, panelRenamedVocabulary(t), "head-9")+`;
   await openStatuses();
 
   if (!statusesRoute()) throw new Error("the route drew no configuration page");
+  // With neither the board settings nor the keys there is no Board sub-page
+  // to offer.
+  if (findElement(main, (element) => element.dataset && element.dataset.configLink === "board")) {
+    throw new Error("a board with nothing on its Board sub-page links to it");
+  }
   if (findElement(main, (element) => element === displayPanel)) {
     throw new Error("a board that cannot write its settings drew the section anyway");
   }

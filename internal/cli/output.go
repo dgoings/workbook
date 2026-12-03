@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +33,7 @@ Commands:
   rebuild [--json]
   validate [--full] [--json]
   compact [--done-only [<duration>] | --deleted-only [<duration>]] [--since <duration>] [--keep-attachments] [--no-backup | --backup <path>] [--dry-run] [--no-sync] [--json]
+  compact --relics [--retired-only | --deleted-only] [--dry-run] [--backup <path> | --no-backup] [--no-sync] [--json]
   compact --adopt <task> [--discard-local] [--no-backup | --backup <path>] [--json]
   version [--json]
   fetch [--remote <remote>] [--json]
@@ -39,6 +42,8 @@ Commands:
   move-tasks [--from <remote>] [--allow-branches] [--clean-up] [--no-backup | --backup <path>] [--json]
   reset [--dry-run] [--no-backup [--discard-unpublished] | --backup <path>] [--json]
   reset --remote <remote> [--confirm <remote>] [--dry-run] [--no-backup | --backup <path>] [--json]
+  relic <command> [options]
+  schema <command> [options]
   status <command> [options]
   priority <command> [options]
   key <command> [options]
@@ -62,7 +67,45 @@ func renderGlobalHelp(output io.Writer) {
 	fmt.Fprintln(output, "  help [command]")
 }
 
+// helpProjectKey marks where a help text gives an example ID, which
+// renderCommandHelpFor fills with the project's key.
+const helpProjectKey = "\x00project-key\x00"
+
+// defaultHelpProjectKey fills an example ID where no project key can be read,
+// as outside a repository.
+const defaultHelpProjectKey = "WB"
+
+// helpKeyAt is the project key the help for cwd gives its example IDs in: the
+// key of the project there, or defaultHelpProjectKey when there is none or it
+// cannot be read. Help must work anywhere, so no failure here is reported.
+func helpKeyAt(ctx context.Context, cwd string) string {
+	repository, err := gitstore.Open(ctx, cwd)
+	if err != nil {
+		return defaultHelpProjectKey
+	}
+	config, err := repository.LoadConfig()
+	if err != nil || config.Key == "" {
+		return defaultHelpProjectKey
+	}
+	return config.Key
+}
+
 func renderCommandHelp(output io.Writer, helpTarget []string) error {
+	return renderCommandHelpFor(output, helpTarget, defaultHelpProjectKey)
+}
+
+// renderCommandHelpFor renders a command's help with its example IDs in the
+// project key projectKey.
+func renderCommandHelpFor(output io.Writer, helpTarget []string, projectKey string) error {
+	var rendered bytes.Buffer
+	if err := renderCommandHelpText(&rendered, helpTarget); err != nil {
+		return err
+	}
+	_, err := io.WriteString(output, strings.ReplaceAll(rendered.String(), helpProjectKey, projectKey))
+	return err
+}
+
+func renderCommandHelpText(output io.Writer, helpTarget []string) error {
 	if len(helpTarget) == 0 {
 		renderGlobalHelp(output)
 		return nil
@@ -130,8 +173,11 @@ type ResultEnvelope struct {
 	// merging them would give every consumer of one a member that can never be
 	// populated for it.
 	ConfigConflict []core.ConfigConflict `json:"configConflict,omitempty"`
-	Warnings       []core.Warning        `json:"warnings,omitempty"`
-	Sync           *syncReport           `json:"sync,omitempty"`
+	// RelicConflict lists every relic whose local changes could not be
+	// replayed, a third list for the same reason: it names a relic and a part.
+	RelicConflict []core.RelicConflict `json:"relicConflict,omitempty"`
+	Warnings      []core.Warning       `json:"warnings,omitempty"`
+	Sync          *syncReport          `json:"sync,omitempty"`
 }
 
 type ErrorBody struct {
@@ -205,7 +251,7 @@ func writeSyncPhaseResult(
 	jsonMode bool,
 	renderText func(io.Writer),
 ) {
-	writeSyncPhaseResultWithConfig(output, command, data, conflicts, nil, nil, jsonMode, renderText)
+	writeSyncPhaseResultWithConfig(output, command, data, conflicts, nil, nil, nil, jsonMode, renderText)
 }
 
 // writeSyncPhaseResultWithConfig carries warnings for the same reason
@@ -220,6 +266,7 @@ func writeSyncPhaseResultWithConfig(
 	data any,
 	conflicts []core.Conflict,
 	configConflicts []core.ConfigConflict,
+	relicConflicts []core.RelicConflict,
 	warnings []core.Warning,
 	jsonMode bool,
 	renderText func(io.Writer),
@@ -232,6 +279,7 @@ func writeSyncPhaseResultWithConfig(
 			Data:           data,
 			Conflict:       conflicts,
 			ConfigConflict: configConflicts,
+			RelicConflict:  relicConflicts,
 			Warnings:       warnings,
 		})
 		return
@@ -239,6 +287,7 @@ func writeSyncPhaseResultWithConfig(
 	renderText(output)
 	writeConflicts(output, conflicts)
 	writeConfigConflicts(output, configConflicts)
+	writeRelicConflicts(output, relicConflicts)
 }
 
 // writeConfigConflicts renders the same list the JSON envelope carries. Every
@@ -311,8 +360,11 @@ func writeThreadMutationResult(
 	changes []core.FieldChange,
 ) {
 	var configConflicts []core.ConfigConflict
+	var relicConflicts []core.RelicConflict
+	var relicWarnings []core.Warning
 	if sync != nil {
 		configConflicts = sync.configConflicts
+		relicConflicts, relicWarnings = sync.relicConflicts, sync.relicWarnings
 	}
 	if jsonMode {
 		_ = json.NewEncoder(stdout).Encode(ResultEnvelope{
@@ -322,7 +374,8 @@ func writeThreadMutationResult(
 			Data:           result.Task,
 			Conflict:       conflicts,
 			ConfigConflict: configConflicts,
-			Warnings:       result.Warnings,
+			RelicConflict:  relicConflicts,
+			Warnings:       withRelicWarnings(result.Warnings, relicWarnings),
 			Sync:           sync,
 		})
 		return
@@ -333,9 +386,11 @@ func writeThreadMutationResult(
 	writeSyncReport(stdout, sync)
 	writeConflicts(stdout, conflicts)
 	writeConfigConflicts(stdout, configConflicts)
-	for _, warning := range result.Warnings {
-		fmt.Fprintf(stderr, "workbook: warning: %s\n", warning.Message)
-	}
+	writeRelicConflicts(stdout, relicConflicts)
+	// Filtered as the relic warnings are: the fetch's relic defect, one of
+	// these, can quote what a relic on origin holds.
+	writeRelicWarnings(stderr, result.Warnings)
+	writeRelicWarnings(stderr, relicWarnings)
 	if sync != nil {
 		writeIdentityWarning(stderr, sync.Identity)
 		writeConfigWarning(stderr, sync.Config)
@@ -382,7 +437,14 @@ func writeThreadMutationOutcome(
 		if core.CategoryOf(err) != core.CategoryConflict {
 			return err
 		}
-		writeSyncPhaseResult(stdout, command, nil, session.conflicts, jsonMode, func(io.Writer) {})
+		// The warnings are said here too: a merge the stopping fetch made is not
+		// made again by a later one.
+		writeSyncPhaseResultWithConfig(stdout, command, nil, session.conflicts, nil, session.relicConflicts,
+			session.relicWarnings, jsonMode, func(io.Writer) {})
+		if !jsonMode {
+			writeRelicWarnings(stderr, session.relicWarnings)
+		}
+		session.fetchWarnings.said()
 		return err
 	}
 	writeThreadMutationResult(stdout, stderr, command, result, &session.report, session.conflicts, jsonMode, changes)
@@ -448,8 +510,11 @@ func writeSyncedResult(
 	// The configuration conflicts the command's fetch met ride the envelope's
 	// own member, as they do for every mutation (writeThreadMutationResult).
 	var configConflicts []core.ConfigConflict
+	var relicConflicts []core.RelicConflict
+	var relicWarnings []core.Warning
 	if sync != nil {
 		configConflicts = sync.configConflicts
+		relicConflicts, relicWarnings = sync.relicConflicts, sync.relicWarnings
 	}
 	_ = json.NewEncoder(output).Encode(ResultEnvelope{
 		Format:         "workbook.result",
@@ -458,7 +523,8 @@ func writeSyncedResult(
 		Data:           data,
 		Conflict:       conflicts,
 		ConfigConflict: configConflicts,
-		Warnings:       warnings,
+		RelicConflict:  relicConflicts,
+		Warnings:       withRelicWarnings(warnings, relicWarnings),
 		Sync:           sync,
 	})
 }
@@ -550,7 +616,6 @@ func writeSyncResult(output io.Writer, result gitstore.SyncResult) {
 	writeIgnoredRefs(output, result.Remote, result.Ignored)
 	if len(result.Tasks) == 0 {
 		fmt.Fprintf(output, "No task refs on %s.\n", result.Remote)
-		return
 	}
 	for _, task := range result.Tasks {
 		fmt.Fprintf(output, "%s\t%s", task.TaskID, task.Status)
@@ -559,6 +624,25 @@ func writeSyncResult(output io.Writer, result gitstore.SyncResult) {
 		}
 		fmt.Fprintln(output)
 	}
+	// One line per relic the phase changed or could not change, in the form
+	// of the task lines. A relic's detail can quote what origin holds, so every
+	// column passes through the control-byte filter.
+	for _, relic := range result.Relics {
+		fmt.Fprintf(output, "%s\t%s", singleLine(relic.RelicID), singleLine(string(relic.Status)))
+		if relic.Detail != "" {
+			fmt.Fprintf(output, "\t%s", singleLine(relic.Detail))
+		}
+		fmt.Fprintln(output)
+	}
+}
+
+// withRelicWarnings is warnings followed by relicWarnings, what relicReport
+// took from a fetch, for one envelope member, leaving both lists as they were.
+func withRelicWarnings(warnings, relicWarnings []core.Warning) []core.Warning {
+	if len(relicWarnings) == 0 {
+		return warnings
+	}
+	return append(append([]core.Warning(nil), warnings...), relicWarnings...)
 }
 
 // Every ignored ref carries one of these verdicts in its own line, so the
@@ -567,8 +651,8 @@ func writeSyncResult(output io.Writer, result gitstore.SyncResult) {
 // several listed names a command was meant for, and never has to infer it from
 // a validator's message.
 const (
-	ignoredRefRemovable = "no project's task"
-	ignoredRefPlausible = "may be another Workbook's task"
+	ignoredRefRemovable = gitstore.IgnoredRefRemovable
+	ignoredRefPlausible = gitstore.IgnoredRefPlausible
 )
 
 // writeIdentityWarning states what a command could not settle about the
@@ -616,9 +700,8 @@ func writeIgnoredRefs(output io.Writer, remote string, refs []gitstore.IgnoredRe
 	}
 	removable := 0
 	for _, ignored := range refs {
-		verdict := ignoredRefPlausible
+		verdict := ignored.Verdict()
 		if !ignored.PlausibleTask {
-			verdict = ignoredRefRemovable
 			removable++
 		}
 		fmt.Fprintf(output, "Ignored:\t%s\t%s\t%s\n", ignored.Ref, verdict, ignored.Reason)
@@ -651,6 +734,7 @@ func writeList(output io.Writer, tasks []core.Task) error {
 
 func writeShowDetail(output io.Writer, detail core.TaskDetail) {
 	writeShowThread(output, detail.Task, detail.Comments, detail.RemovedComments)
+	writeShowRelics(output, detail.Relics)
 	if detail.History != nil {
 		writeChangeLog(output, *detail.History)
 	}
@@ -736,6 +820,10 @@ func writeFieldChanges(output io.Writer, fields []core.FieldChange) {
 		default:
 			if len(change.Diff) > 0 {
 				fmt.Fprintf(output, "\t%s:\t%s\n", label, renderWordDiff(change.Diff))
+				if change.Merge != nil {
+					fmt.Fprintf(output, "\t\tmerged two edits that changed different lines (%s)\n",
+						singleLine(change.Merge.Method))
+				}
 				continue
 			}
 			if change.From == "" {

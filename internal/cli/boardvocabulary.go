@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/dgoings/workbook/internal/agentdocs"
 	"github.com/dgoings/workbook/internal/core"
@@ -205,7 +206,7 @@ func (board *boardVocabulary) apply(
 		// is about the change, and the others are about the repository.
 		Warnings: append(append(reresolutionWarnings(plan.change, plan.reresolved),
 			board.publisher.publishConfig(ctx)...),
-			staleGuidelinesWarnings(board, after, priorities, keys)...),
+			staleGuidelinesWarnings(ctx, board, after, priorities, keys)...),
 	}, nil
 }
 
@@ -229,10 +230,48 @@ func fetchConfigBefore(
 	config core.ProjectConfig,
 	publisher *boardPublisher,
 ) {
+	fetchConfigBeforeWarnings(ctx, repository, config, publisher)
+}
+
+// fetchConfigBeforeWarnings is fetchConfigBefore, answering as well what
+// replaying the configuration ledger had to say. The relic schema save hands
+// those warnings back with its answer, as schema put prints them; the other
+// settings writes leave them in the server's log.
+func fetchConfigBeforeWarnings(
+	ctx context.Context,
+	repository *gitstore.Repository,
+	config core.ProjectConfig,
+	publisher *boardPublisher,
+) []core.Warning {
 	if publisher.watcherAnswers() || !repository.HasTasksRemote(ctx) {
+		return nil
+	}
+	// Tasks and the ledger only: the board's own loop shares relics.
+	fetched, _ := repository.FetchTasks(ctx, config)
+	publisher.logFetchWarnings(fetched)
+	if fetched.Config == nil {
+		return nil
+	}
+	return slices.Clone(fetched.Config.Warnings)
+}
+
+// logFetchWarnings writes to the server's log what the board's own fetch has to
+// say: a description its replay merged, and what replaying the configuration
+// ledger changed. Each comes from the one replay that made it, so it is written
+// once, in the words the board's sync loop writes it in. A response is about
+// the change somebody asked for, and a refused one carries no warnings, so none
+// of these travel with it.
+func (p *boardPublisher) logFetchWarnings(fetched gitstore.SyncResult) {
+	if p.log == nil {
 		return
 	}
-	_, _ = repository.Fetch(ctx, config)
+	warnings := fetched.TaskWarnings
+	if fetched.Config != nil {
+		warnings = append(slices.Clip(warnings), fetched.Config.Warnings...)
+	}
+	for _, warning := range warnings {
+		fmt.Fprintf(p.log, "workbook: %s: %s\n", core.DisplayLine(warning.Code), core.DisplayLine(warning.Message))
+	}
 }
 
 // staleVocabularyWrite refuses a change composed against statuses that have
@@ -265,17 +304,23 @@ func staleVocabularyWrite(expected string) error {
 // after every board change — including a change that left them exactly as the
 // installed file describes.
 func staleGuidelinesWarnings(
+	ctx context.Context,
 	board *boardVocabulary,
 	vocabulary core.Vocabulary,
 	priorities core.PriorityVocabulary,
 	keys core.KeySet,
 ) []core.Warning {
+	relicTypes, err := currentRelicTypes(ctx, board.repository, board.config)
+	if err != nil {
+		return nil
+	}
 	state, err := agentdocs.GuidelinesState(agentdocs.Options{
 		Root:       board.repository.Root,
 		Project:    board.config,
 		Vocabulary: vocabulary,
 		Priorities: priorities,
 		Keys:       keys,
+		RelicTypes: relicTypes,
 		Generator:  release.Version,
 	})
 	if err != nil {

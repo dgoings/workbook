@@ -57,6 +57,19 @@ var (
 		"git ls-remote --refs origin refs/workbook/project",
 	}
 	publishingCommands = map[string]bool{"create Unconfigured --json": true, "next --claim --json": true}
+	// The fetch of a command that carries relics (relicCommands) also
+	// carries origin's relic refs, with a fourth refspec, and lists both relic
+	// namespaces once afterwards to find the relics that changed. A task
+	// command's fetch is the one the release before ran.
+	relicCommands = map[string]bool{"setup --json": true, "fetch --json": true, "sync --json": true}
+	fetchBefore   = "git fetch --no-tags --prune --no-auto-maintenance origin "
+	relicRefspec  = " +refs/workbook/relics/*:refs/workbook/remotes/origin/relics/*"
+	relicsListing = "git for-each-ref --format=%(refname)%00%(objectname)%00%(symref) refs/workbook/relics/ refs/workbook/remotes/origin/relics/"
+	// Every push also asks origin for its relic refs in its one listing, and
+	// lists this checkout's relic refs once to find the ones origin lacks.
+	pushListingBefore = "git ls-remote --refs origin refs/workbook/tasks/* refs/workbook/project refs/workbook/config"
+	pushListingNow    = "git ls-remote --refs origin refs/workbook/tasks/* refs/workbook/relics/* refs/workbook/project refs/workbook/config"
+	localRelicListing = "git for-each-ref --format=%(refname)%00%(objectname)%00%(symref) refs/workbook/relics/"
 )
 
 var (
@@ -301,6 +314,14 @@ func withThisBranchsChecks(t *testing.T, report string) string {
 			continue
 		}
 		if sorting {
+			if strings.HasPrefix(line, fetchBefore) && relicCommands[command] {
+				section = append(section, line+relicRefspec, relicsListing)
+				continue
+			}
+			if line == pushListingBefore {
+				section = append(section, pushListingNow, localRelicListing)
+				continue
+			}
 			section = append(section, line)
 		} else {
 			out.WriteString(line + "\n")

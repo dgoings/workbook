@@ -37,6 +37,9 @@ type syncReport struct {
 	Detail  string                   `json:"detail,omitempty"`
 	Fetch   *gitstore.SyncResult     `json:"fetch,omitempty"`
 	Push    *gitstore.SyncTaskResult `json:"push,omitempty"`
+	// PushRelic reports the publication of the one relic a relic command
+	// changed, as Push reports a task's.
+	PushRelic *gitstore.SyncRelicResult `json:"pushRelic,omitempty"`
 	// Pushed reports a publication of several tasks at once, which only
 	// compact makes: it publishes every checkpoint the run wrote in one push.
 	// A single-task mutation reports through Push instead.
@@ -55,6 +58,12 @@ type syncReport struct {
 	// envelope carries the list, exactly as it carries the task conflict list,
 	// so one command reports one list of each kind.
 	configConflicts []core.ConfigConflict
+	// relicConflicts and relicWarnings travel the same way: the envelope
+	// carries them. A relic command's fetch meets them; a task command's
+	// fetch carries no relic, so it carries only the relic conflicts a running
+	// watcher recorded (see probeWatcher).
+	relicConflicts []core.RelicConflict
+	relicWarnings  []core.Warning
 }
 
 // taskSession carries the repository, service, and resolved synchronization
@@ -66,15 +75,27 @@ type taskSession struct {
 	service    core.Service
 	// store is the projection the service reads and writes through, for a
 	// command such as compact that has to move it directly.
-	store     *projection.Store
+	store *projection.Store
+	// schemas is the relic schema listing of the settings the service's
+	// vocabulary and keys were read from.
+	schemas   core.RelicSchemaListing
 	report    syncReport
 	fetched   *gitstore.SyncResult
 	conflicts []core.Conflict
+	// relicConflicts and relicWarnings are what the fetch reported about
+	// relics, the conflicts with every body version's content filled in. A
+	// relic command stops on its own relic's conflict, as mutate stops on its
+	// task's.
+	relicConflicts []core.RelicConflict
+	relicWarnings  []core.Warning
 	// defects carries what a fetch that still ran to completion reported about
 	// refs it could not validate. Publication follows such a fetch, so this is
 	// a warning the caller hears alongside a synchronized change rather than
 	// the failure that used to stand in for it.
 	defects string
+	// relicDefectsOnly reports that every defect the fetch found was a
+	// relic's, so the warning about them says relics rather than task refs.
+	relicDefectsOnly bool
 	// compactedOnOrigin names the tasks the fetch kept on the old history
 	// because origin compacted them and their local changes would not replay.
 	// That is each task's own state rather than a defect of the fetch, so it
@@ -87,9 +108,19 @@ type taskSession struct {
 	// deferred reports that a trustworthy watcher answered, so this command
 	// writes locally and hands publication to it.
 	deferred bool
+	// relics makes the session's fetch carry relic refs, which only a relic
+	// command's does (see mutateRelic). A task command's fetch names no relic
+	// ref, so its Git work does not grow with the number of relics: it moves,
+	// parks and reports no relic, and a relic arrives with the next relic
+	// command, fetch or sync instead.
+	relics bool
 	// refusal is a publication refusal the command fails on; see noteRefusal.
 	refusal error
-	watcher syncloop.Status
+	// fetchWarnings is where the command's context keeps the warnings its
+	// fetch raised, so that Run says them when the command fails before it
+	// does; nil when the context has no such place.
+	fetchWarnings *fetchWarnings
+	watcher       syncloop.Status
 	// releaseProjection closes the projection the session reads and writes
 	// through; see openProjection for why it has to be given back.
 	releaseProjection func()
@@ -184,12 +215,14 @@ func openTaskSession(ctx context.Context, cwd string, noSync, withWriter bool, s
 		store:             store,
 		report:            syncReport{Enabled: policy.Enabled, Source: policy.Source, Status: syncStatusSkipped},
 		releaseProjection: releaseProjection,
+		schemas:           state.Schemas,
+		fetchWarnings:     fetchWarningsOf(ctx),
 	}
 	if !policy.Enabled {
 		session.report.Detail = "automatic synchronization is disabled"
 		return session, nil
 	}
-	session.probeWatcher()
+	session.probeWatcher(ctx)
 	return session, nil
 }
 
@@ -200,7 +233,7 @@ func openTaskSession(ctx context.Context, cwd string, noSync, withWriter bool, s
 // the ordinary case. With none running the whole probe is one os.ReadFile
 // returning ENOENT, which is what keeps an unwatched repository's behavior
 // indistinguishable from before watchers existed.
-func (session *taskSession) probeWatcher() {
+func (session *taskSession) probeWatcher(ctx context.Context) {
 	client, err := syncloop.Dial(session.repository.CommonGitDir, watcherProbeDeadline)
 	if err != nil {
 		return
@@ -217,6 +250,18 @@ func (session *taskSession) probeWatcher() {
 	// fetch's entire conflict list is reported.
 	for _, entry := range status.Conflicts {
 		session.conflicts = append(session.conflicts, entry.Conflict)
+	}
+	// Its relic conflicts too, with each body read from this clone as an
+	// inline fetch's are: the watcher keeps no body text. Its relic and task
+	// warnings are not carried; they were said on the watcher's terminal.
+	if len(status.RelicConflicts) > 0 {
+		var fetched gitstore.SyncResult
+		for _, entry := range status.RelicConflicts {
+			fetched.RelicConflicts = append(fetched.RelicConflicts, entry.RelicConflict)
+		}
+		session.relicConflicts, session.relicWarnings = relicReport(ctx, session.repository, fetched)
+		session.report.relicConflicts = session.relicConflicts
+		session.report.relicWarnings = session.relicWarnings
 	}
 }
 
@@ -243,6 +288,19 @@ func (session *taskSession) acknowledge(conflict core.Conflict) {
 	}
 	defer client.Close()
 	_ = client.Acknowledge(conflict.TaskID)
+}
+
+// acknowledgeRelic is acknowledge for a relic's conflict.
+func (session *taskSession) acknowledgeRelic(conflict core.RelicConflict) {
+	if !session.deferred {
+		return
+	}
+	client, err := syncloop.Dial(session.repository.CommonGitDir, watcherProbeDeadline)
+	if err != nil {
+		return
+	}
+	defer client.Close()
+	_ = client.AcknowledgeRelic(conflict.RelicID)
 }
 
 // fetchBefore refreshes shared task refs so the mutation that follows applies
@@ -293,7 +351,11 @@ func (session *taskSession) fetchBefore(ctx context.Context) error {
 		session.report.Detail = "no " + session.repository.TasksRemoteName() + " remote configured"
 		return nil
 	}
-	result, err := session.repository.Fetch(ctx, session.config)
+	fetch := session.repository.FetchTasks
+	if session.relics {
+		fetch = session.repository.Fetch
+	}
+	result, err := fetch(ctx, session.config)
 	session.report.Fetch = &result
 	session.report.Config = result.Config
 	// A configuration conflict never blocks the mutation. The two clones
@@ -314,7 +376,9 @@ func (session *taskSession) fetchBefore(ctx context.Context) error {
 	session.report.Status = syncStatusCompleted
 	if err != nil && core.CategoryOf(err) != core.CategoryConflict {
 		session.defects = err.Error()
+		session.relicDefectsOnly = onlyRelicDefects(result)
 	}
+	session.noteRelicReport(ctx, result)
 	for _, item := range result.Tasks {
 		if item.Status == gitstore.SyncCompactedOnOrigin {
 			session.compactedOnOrigin = append(session.compactedOnOrigin, item.TaskID)
@@ -630,6 +694,7 @@ func (session *taskSession) refreshConfiguration(ctx context.Context) error {
 	session.service.Vocabulary = state.Vocabulary
 	session.service.Priorities = state.Priorities
 	session.service.Keys = state.Keys
+	session.schemas = state.Schemas
 	return nil
 }
 
@@ -748,22 +813,34 @@ func (session *taskSession) mutate(
 	if err := session.publicationRefusal(); err != nil {
 		return core.MutationResult{}, err
 	}
+	result.Warnings = append(result.Warnings, session.mutationWarnings()...)
+	return result, nil
+}
+
+// mutationWarnings is what a command that recorded and published one change
+// says beside it about the synchronization around it.
+func (session *taskSession) mutationWarnings() []core.Warning {
+	var warnings []core.Warning
 	switch {
 	case session.report.Status == syncStatusFailed:
-		result.Warnings = append(result.Warnings, core.Warning{
+		warnings = append(warnings, core.Warning{
 			Code:    core.WarningAutoSync,
 			Message: "the change was recorded locally, but " + session.report.Detail,
 		})
+	case session.defects != "" && session.relicDefectsOnly:
+		warnings = append(warnings, core.Warning{
+			Code:    core.WarningAutoSync,
+			Message: "the change synchronized, but origin holds relics this fetch could not check: " + session.defects,
+		})
 	case session.defects != "":
-		result.Warnings = append(result.Warnings, core.Warning{
+		warnings = append(warnings, core.Warning{
 			Code: core.WarningAutoSync,
 			Message: "the change synchronized, but origin holds task refs this fetch could not " +
 				"validate: " + session.defects,
 		})
 	}
 	if warning, found := session.compactedOnOriginWarning("the change synchronized, but "); found {
-		result.Warnings = append(result.Warnings, warning)
+		warnings = append(warnings, warning)
 	}
-	result.Warnings = append(result.Warnings, session.unsettledWarnings()...)
-	return result, nil
+	return append(warnings, session.unsettledWarnings()...)
 }

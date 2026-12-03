@@ -96,6 +96,10 @@ type scenarioDependencies struct {
 	prepareProjection func(context.Context, CommandSpec, int) error
 	measureCommand    func(context.Context, CommandSpec) CommandMeasurement
 	cleanupFixture    func(string) error
+	// packOrigin packs the refs of the origin cli-next and
+	// cli-update-autosync publish to, as a hosted or maintained origin keeps
+	// them. Otherwise they stay loose, as a push writes them.
+	packOrigin bool
 }
 
 type warmHTTPTasks struct {
@@ -364,7 +368,7 @@ func measureColdNext(ctx context.Context, dependencies scenarioDependencies, spe
 			"prepare an acquirable task: exit code %d: %s", setup.ExitCode, setup.Error,
 		)
 	}
-	if err := publishFixtureToLocalOrigin(ctx, spec.CommandTimeout, fixture.Root); err != nil {
+	if err := publishScenarioOrigin(ctx, dependencies, spec.CommandTimeout, fixture.Root); err != nil {
 		return Sample{}, err
 	}
 	if err := dependencies.prepareProjection(ctx, CommandSpec{
@@ -458,7 +462,7 @@ func measureColdUpdateAutoSync(ctx context.Context, dependencies scenarioDepende
 	if err != nil {
 		return Sample{}, err
 	}
-	if err := publishFixtureToLocalOrigin(ctx, spec.CommandTimeout, fixture.Root); err != nil {
+	if err := publishScenarioOrigin(ctx, dependencies, spec.CommandTimeout, fixture.Root); err != nil {
 		return Sample{}, err
 	}
 	return measureColdCLICommand(ctx, dependencies, spec, fixture.Root, []string{
@@ -584,6 +588,20 @@ func (w *syncWatcher) stop() {
 	<-w.wait
 }
 
+// publishScenarioOrigin publishes the fixture to a local origin and, when the
+// run asks for it, packs the origin's refs with git pack-refs --all. It never
+// packs the fixture: that is the fixture builder's to decide.
+func publishScenarioOrigin(ctx context.Context, dependencies scenarioDependencies, timeout time.Duration, fixtureRoot string) error {
+	if err := publishFixtureToLocalOrigin(ctx, timeout, fixtureRoot); err != nil {
+		return err
+	}
+	if !dependencies.packOrigin {
+		return nil
+	}
+	_, _, err := runRepositoryGit(ctx, timeout, filepath.Join(fixtureRoot, "benchmark-origin.git"), "pack-refs", "--all")
+	return err
+}
+
 // publishFixtureToLocalOrigin gives the fixture an origin holding its current
 // task refs. The bare repository lives inside the fixture so the harness's
 // existing per-sample cleanup reclaims it.
@@ -606,21 +624,24 @@ func publishFixtureToLocalOrigin(ctx context.Context, timeout time.Duration, fix
 	}
 
 	// Git rejects a wildcard refspec that matches nothing, so a fixture with no
-	// task refs publishes nothing rather than failing the scenario.
-	refs, _, err := runRepositoryGit(
-		ctx, timeout, fixtureRoot, "for-each-ref", "--format=%(refname)", "refs/workbook/tasks/",
-	)
-	if err != nil {
-		return err
-	}
-	if len(bytes.TrimSpace(refs)) == 0 {
-		return nil
-	}
-	if _, _, err := runRepositoryGit(
-		ctx, timeout, fixtureRoot, "push", "--quiet", "origin",
-		"refs/workbook/tasks/*:refs/workbook/tasks/*",
-	); err != nil {
-		return err
+	// task refs publishes nothing rather than failing the scenario. A fixture
+	// with relics publishes them too, so the measured command finds origin as
+	// up to date with its relics as with its tasks.
+	for _, prefix := range []string{"refs/workbook/tasks/", relicRefPrefix} {
+		refs, _, err := runRepositoryGit(
+			ctx, timeout, fixtureRoot, "for-each-ref", "--format=%(refname)", prefix,
+		)
+		if err != nil {
+			return err
+		}
+		if len(bytes.TrimSpace(refs)) == 0 {
+			continue
+		}
+		if _, _, err := runRepositoryGit(
+			ctx, timeout, fixtureRoot, "push", "--quiet", "origin", prefix+"*:"+prefix+"*",
+		); err != nil {
+			return err
+		}
 	}
 	return nil
 }

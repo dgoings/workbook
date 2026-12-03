@@ -201,6 +201,9 @@ type VocabularyState struct {
 	// keys reports the founding key alone, which is the set that project
 	// actually has.
 	Keys core.KeySet
+	// Schemas lists the saved relic schema versions of the same tip. It names
+	// each version's document and holds none, so reading it reads no schema.
+	Schemas core.RelicSchemaListing
 }
 
 // LoadVocabularyState reads the project's statuses and reports whether a ledger
@@ -235,15 +238,22 @@ func (r *Repository) LoadVocabularyState(ctx context.Context, config core.Projec
 	if err != nil {
 		return VocabularyState{}, unreadableConfigLedger(err)
 	}
-	decoded := decodedConfig{
-		vocabulary: record.State.Vocabulary(),
-		display:    record.State.Display(),
-		priorities: record.State.PriorityVocabulary(),
-		keys:       record.State.KeySet(config.Key),
-		founding:   config.Key,
-	}
+	decoded := decodedConfigOf(record.State, config.Key)
 	r.rememberDecodedConfig(head, decoded)
 	return vocabularyStateAt(head, decoded), nil
+}
+
+// decodedConfigOf resolves every section of one checkpoint, so each reader
+// that fills the memo fills all of it.
+func decodedConfigOf(state core.ConfigStateDocument, founding string) decodedConfig {
+	return decodedConfig{
+		vocabulary: state.Vocabulary(),
+		display:    state.Display(),
+		priorities: state.PriorityVocabulary(),
+		keys:       state.KeySet(founding),
+		schemas:    state.RelicSchemas(),
+		founding:   founding,
+	}
 }
 
 // vocabularyStateAt assembles the state from a decoded tip, so the memo hit and
@@ -256,6 +266,7 @@ func vocabularyStateAt(head string, decoded decodedConfig) VocabularyState {
 		Display:    decoded.display,
 		Priorities: decoded.priorities,
 		Keys:       decoded.keys,
+		Schemas:    decoded.schemas,
 	}
 }
 
@@ -276,6 +287,9 @@ type decodedConfig struct {
 	// and a memo holding the un-substituted section would hand every reader the
 	// same substitution to make — and the chance to make it differently.
 	keys core.KeySet
+	// schemas is the relic schema listing of the same tip: pointers to each
+	// version's blob, never a schema itself.
+	schemas core.RelicSchemaListing
 	// founding records which founding key the set above was resolved against.
 	// It is part of the memo's key, not part of its answer: every other section
 	// is a function of the commit alone, so the tip identifies it, while an
@@ -1141,7 +1155,10 @@ func (r *Repository) writeConfigObjects(
 	if err != nil {
 		return "", err
 	}
-	tree, err := r.writeTaskTree(ctx, operationBlob, stateBlob)
+	// A schema.put's document rides in the tree of the commit that saves it,
+	// so a first write and a replay both carry it, and fetching the ledger
+	// brings every version.
+	tree, err := r.writeTaskTree(ctx, operationBlob, stateBlob, relicSchemaTreeEntryList(pack)...)
 	if err != nil {
 		return "", err
 	}
@@ -1201,18 +1218,7 @@ func (r *Repository) listConfigRefs(ctx context.Context, refs ...string) (config
 
 func parseConfigRefRecords(refs []string, contents []byte) (configRefListing, error) {
 	listing := configRefListing{Heads: make(map[string]string, len(refs))}
-	if len(contents) == 0 {
-		return listing, nil
-	}
-	if contents[len(contents)-1] != '\n' {
-		return configRefListing{}, core.Errorf(core.CategoryCorruptData, "Git returned an unterminated configuration ref record")
-	}
-	for _, line := range bytes.Split(contents[:len(contents)-1], []byte{'\n'}) {
-		parts := bytes.Split(line, []byte{0})
-		if len(parts) != 3 || len(parts[0]) == 0 || len(parts[1]) == 0 {
-			return configRefListing{}, core.Errorf(core.CategoryCorruptData, "Git returned an invalid configuration ref record")
-		}
-		refName, objectID, symbolicTarget := string(parts[0]), string(parts[1]), string(parts[2])
+	err := eachRefRecord(contents, "configuration ref", func(refName, objectID, symbolicTarget string) error {
 		requested := ""
 		for _, ref := range refs {
 			if refName == ref {
@@ -1223,17 +1229,21 @@ func parseConfigRefRecords(refs []string, contents []byte) (configRefListing, er
 		if requested == "" {
 			if name, mirrored := mirroredConfigChild(refName); mirrored {
 				listing.Ignored = append(listing.Ignored, name)
-				continue
+				return nil
 			}
-			return configRefListing{}, configRefChildError(configRefAncestorOf(refs, refName))
+			return configRefChildError(configRefAncestorOf(refs, refName))
 		}
 		if symbolicTarget != "" {
-			return configRefListing{}, core.Errorf(core.CategoryCorruptData, "configuration ref %q must not be symbolic", refName)
+			return core.Errorf(core.CategoryCorruptData, "configuration ref %q must not be symbolic", refName)
 		}
 		if _, duplicate := listing.Heads[requested]; duplicate {
-			return configRefListing{}, core.Errorf(core.CategoryCorruptData, "configuration ref %q was returned more than once", refName)
+			return core.Errorf(core.CategoryCorruptData, "configuration ref %q was returned more than once", refName)
 		}
 		listing.Heads[requested] = objectID
+		return nil
+	})
+	if err != nil {
+		return configRefListing{}, err
 	}
 	return listing, nil
 }
@@ -1416,7 +1426,7 @@ func validateConfigObjects(
 	// and the marker exists so that such a commit reads as newer rather than as
 	// broken.
 	if !pack.RequiresNewerReader() {
-		if err := validateConfigTreeEntries(entries); err != nil {
+		if err := validateConfigTreeEntries(entries, pack); err != nil {
 			return configRecord{}, err
 		}
 	}

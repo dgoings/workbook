@@ -315,7 +315,7 @@ func TestClientKeysSectionListsEveryKeyWithItsState(t *testing.T) {
 	t.Parallel()
 	runKeyPanelClient(t, "listing this project's keys", "/", projectKeys(t), nil, `
   vocabularyRead = `+keyPanelVocabularyJSON(t, projectKeys(t), "head-1")+`;
-  await openStatuses();
+  await openBoardSettings();
   const listed = panelKeys();
   if (listed.join(",") !== "WB,NEW,SPARE") {
     throw new Error("the keys section listed " + JSON.stringify(listed) + ", want add order WB,NEW,SPARE");
@@ -371,7 +371,7 @@ func TestClientKeysSectionSaysWhenThereIsOnlyOneKey(t *testing.T) {
 	t.Parallel()
 	runKeyPanelClient(t, "a project with one key", "/", oneKeyProject(), nil, `
   vocabularyRead = `+keyPanelVocabularyJSON(t, oneKeyProject(), "head-1")+`;
-  await openStatuses();
+  await openBoardSettings();
   if (panelKeys().join(",") !== "WB") {
     throw new Error("the section listed " + JSON.stringify(panelKeys()) + ", want the project's one key");
   }
@@ -406,7 +406,7 @@ func TestClientKeysSectionSaysNothingOfTheSortWithSeveralKeys(t *testing.T) {
 	t.Parallel()
 	runKeyPanelClient(t, "a project with several keys", "/", projectKeys(t), nil, `
   vocabularyRead = `+keyPanelVocabularyJSON(t, projectKeys(t), "head-1")+`;
-  await openStatuses();
+  await openBoardSettings();
   if (findElement(keyPanelBody, (element) => hasDataKey(element, "keyPanelOnlyKey"))) {
     throw new Error("a project with three keys was told it has only one");
   }
@@ -423,7 +423,7 @@ func TestClientKeysSectionSaysNothingWithOneActiveAndOneRetiredKey(t *testing.T)
 	keys := oneActiveOneRetiredProject(t)
 	runKeyPanelClient(t, "a project whose second key is retired", "/", keys, nil, `
   vocabularyRead = `+keyPanelVocabularyJSON(t, keys, "head-1")+`;
-  await openStatuses();
+  await openBoardSettings();
   if (panelKeys().join(",") !== "WB,OLD") {
     throw new Error("the section listed " + JSON.stringify(panelKeys()) + ", want both keys");
   }
@@ -461,7 +461,7 @@ func TestClientKeysSectionMakesAnotherKeyCurrent(t *testing.T) {
 	t.Parallel()
 	runKeyPanelClient(t, "moving the minting to another key", "/", projectKeys(t), nil, `
   vocabularyRead = `+keyPanelVocabularyJSON(t, projectKeys(t), "head-1")+`;
-  await openStatuses();
+  await openBoardSettings();
   keyAnswers.push({ body: `+keyPanelMutationJSON(t, movedKeys(t), "head-2", nil)+` });
   await pressKeyControl("SPARE", "Make current");
 
@@ -540,7 +540,7 @@ func TestClientKeysSectionRetiresAndReactivatesAKey(t *testing.T) {
 	}
 	runKeyPanelClient(t, "retiring a key and bringing one back", "/", projectKeys(t), nil, `
   vocabularyRead = `+keyPanelVocabularyJSON(t, projectKeys(t), "head-1")+`;
-  await openStatuses();
+  await openBoardSettings();
   keyAnswers.push({ body: `+keyPanelMutationJSON(t, retired(t), "head-2", nil)+` });
   await pressKeyControl("SPARE", "Retire");
   if (keyCalls[0].method !== "PATCH" || keyCalls[0].url !== "/api/vocabulary/keys/SPARE" ||
@@ -592,7 +592,7 @@ func TestClientKeysSectionAddsAKeyAndCanMakeItCurrent(t *testing.T) {
 	}
 	runKeyPanelClient(t, "adding a key", "/", projectKeys(t), nil, `
   vocabularyRead = `+keyPanelVocabularyJSON(t, projectKeys(t), "head-1")+`;
-  await openStatuses();
+  await openBoardSettings();
   const form = keyAdd();
   const name = findElement(form, (element) => element.id === "key-new-name");
   const makeCurrent = findElement(form, (element) => element.id === "key-new-current");
@@ -653,7 +653,7 @@ func TestClientKeysSectionQuotesARefusalItDidNotMake(t *testing.T) {
 		`to mint new tasks under; add another first: workbook key add <key>`
 	runKeyPanelClient(t, "quoting a refused key change", "/", projectKeys(t), nil, `
   vocabularyRead = `+keyPanelVocabularyJSON(t, projectKeys(t), "head-1")+`;
-  await openStatuses();
+  await openBoardSettings();
   keyAnswers.push({ ok: false, body: `+panelRefusalJSON(t, core.CategoryValidation, refusal)+` });
   await pressKeyControl("SPARE", "Retire");
 
@@ -795,7 +795,7 @@ func TestClientNewTaskChooserReadsTheKeysThePageLastHeardAbout(t *testing.T) {
 	task := clientPlacementTask("WB-01J0000000000000000000FF01", "Neighbor task", core.StatusReady, core.PriorityMedium)
 	runKeyPanelClient(t, "a key added while the page was open", "/", projectKeys(t), []core.Task{task}, `
   vocabularyRead = `+keyPanelVocabularyJSON(t, projectKeys(t), "head-1")+`;
-  await openStatuses();
+  await openBoardSettings();
   keyAnswers.push({ body: `+keyPanelMutationJSON(t, added(t), "head-2", nil)+` });
   const form = keyAdd();
   findElement(form, (element) => element.id === "key-new-name").value = "THIRD";

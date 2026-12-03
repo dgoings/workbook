@@ -12,6 +12,22 @@ import (
 // GuidelinesPath is the project-relative location of the managed guidelines.
 const GuidelinesPath = ".workbook/guidelines.md"
 
+// RelicTypeRules is what the guidelines say about one relic type that has a
+// schema, saved by the project or built in: its newest version and that
+// version's rules.
+type RelicTypeRules struct {
+	Type    string
+	Version int
+	// BuiltIn is the version's name when the type's newest version is one
+	// Workbook ships, such as workbook:spec:1, and empty for a version the
+	// project saved. A built-in has no number, so Version is 0 then.
+	BuiltIn string
+	Summary core.RelicSchemaSummary
+	// Unreadable marks a version whose stored schema could not be read, which
+	// the guidelines say instead of listing rules. Summary is then empty.
+	Unreadable bool
+}
+
 // RenderGuidelines produces the managed guidelines body for a project. Every
 // canonical value comes from the same definitions the CLI validates against, so
 // there is no second list to maintain.
@@ -39,7 +55,17 @@ const GuidelinesPath = ".workbook/guidelines.md"
 // reason: a caller that read no configuration ledger is a project that has
 // recorded no key change, and that project is using its founding key alone,
 // active and current.
-func RenderGuidelines(project core.ProjectConfig, vocabulary core.Vocabulary, priorities core.PriorityVocabulary, keys core.KeySet) string {
+//
+// relicTypes lists the relic types that have a schema, sorted by type, the
+// built-in ones included. With none, the guidelines name no relic type and
+// carry no recipe.
+func RenderGuidelines(
+	project core.ProjectConfig,
+	vocabulary core.Vocabulary,
+	priorities core.PriorityVocabulary,
+	keys core.KeySet,
+	relicTypes []RelicTypeRules,
+) string {
 	if vocabulary.IsZero() {
 		vocabulary = core.LegacyVocabulary()
 	}
@@ -50,7 +76,8 @@ func RenderGuidelines(project core.ProjectConfig, vocabulary core.Vocabulary, pr
 	var builder strings.Builder
 
 	builder.WriteString("# Workbook guidelines\n\n")
-	builder.WriteString("Workbook tracks this project's tasks in Git refs under `refs/workbook/tasks/`.\n")
+	builder.WriteString("Workbook tracks this project's tasks in Git refs under `refs/workbook/tasks/`\n")
+	builder.WriteString("and its relics under `refs/workbook/relics/`.\n")
 	builder.WriteString("Use the `workbook` CLI as the task-state boundary. Never edit Workbook refs,\n")
 	builder.WriteString("the SQLite projection, or `.workbook/config.json` directly.\n\n")
 
@@ -159,6 +186,8 @@ func RenderGuidelines(project core.ProjectConfig, vocabulary core.Vocabulary, pr
 	builder.WriteString("and both were kept. The work was recorded; decide with the other party\n")
 	builder.WriteString("rather than removing their assignment, which Workbook refuses anyway.\n\n")
 
+	builder.WriteString(relicGuidelines(keys, relicTypes))
+
 	builder.WriteString("## Machine-readable output\n\n")
 	builder.WriteString("Every command accepts `--json` except `serve`. Success is a single compact\n")
 	builder.WriteString("line: `{\"format\":\"workbook.result\",\"version\":1,\"command\":...,\"data\":...}`.\n")
@@ -175,11 +204,11 @@ func RenderGuidelines(project core.ProjectConfig, vocabulary core.Vocabulary, pr
 		{core.CategoryOperational, "read the message; the environment or remote is at fault"},
 		{core.CategoryInvocation, "fix the command line"},
 		{core.CategoryNotInitialized, "run `workbook setup`"},
-		{core.CategoryNotFound, "use an existing task ID"},
+		{core.CategoryNotFound, "use an existing task or relic ID"},
 		{core.CategoryValidation, "change the input; it fails the same way on every retry"},
-		{core.CategoryStaleWrite, "retry the identical command; it will probably succeed"},
+		{core.CategoryStaleWrite, "retry the identical command; it will probably succeed. A relic save refused for its `--base` needs a fresh read first"},
 		{core.CategoryCorruptData, "read the message; repair or rebuild before continuing"},
-		{core.CategoryConflict, "read the envelope's `conflict` list, change the input, then retry"},
+		{core.CategoryConflict, "read the envelope's `conflict` list (`relicConflict` for a relic), change the input, then retry"},
 		{core.CategoryAssigned, "somebody else holds that task; pick another one, or `--force` to share it"},
 	} {
 		builder.WriteString("| " + strconv.Itoa(core.ExitCode(core.Errorf(category.category, "x"))) +
@@ -206,9 +235,10 @@ func RenderGuidelines(project core.ProjectConfig, vocabulary core.Vocabulary, pr
 	builder.WriteString("published, so a divergent task needs no separate reconciliation step.\n\n")
 	builder.WriteString("## Conflicts\n\n")
 	builder.WriteString("Concurrent edits to different fields are applied silently. Exactly three\n")
-	builder.WriteString("situations stop a replay and exit `8`: both sides changed the description, a\n")
-	builder.WriteString("replayed dependency would close a cycle, and the tasks remote tombstoned a task a\n")
-	builder.WriteString("local operation still edits.\n\n")
+	builder.WriteString("situations stop a replay and exit `8`: both sides changed the same lines of a\n")
+	builder.WriteString("description (or the two edits cannot be merged), a replayed dependency would\n")
+	builder.WriteString("close a cycle, and the tasks remote tombstoned a task a local operation still\n")
+	builder.WriteString("edits.\n\n")
 	builder.WriteString("They are reported in the result envelope's `conflict` list, which names each\n")
 	builder.WriteString("task and a `type` of `description`, `dependency-cycle`, or `tombstone`. The\n")
 	builder.WriteString("task ref stops at the last operation that replayed cleanly, everything up to\n")
@@ -216,6 +246,15 @@ func RenderGuidelines(project core.ProjectConfig, vocabulary core.Vocabulary, pr
 	builder.WriteString("Resolve one by reading the reported values and running the ordinary command\n")
 	builder.WriteString("again; there is no reconcile or continue command. A conflict on one task\n")
 	builder.WriteString("never blocks a command that touches a different task.\n\n")
+	builder.WriteString("A description both sides changed on different lines is merged and is not a\n")
+	builder.WriteString("conflict. The warning `description-merged` says it happened; you have nothing\n")
+	builder.WriteString("to do, and `workbook show <id> --history` shows the merge.\n\n")
+	builder.WriteString("A `description` conflict therefore means the two\n")
+	builder.WriteString("edits changed the same or adjacent lines, or could not be merged otherwise.\n")
+	builder.WriteString("Its `base`, `ours` and `theirs` are the three texts, and `theirs` stands. When\n")
+	builder.WriteString("the intent is clear, combine your edit with `theirs` and save the result with\n")
+	builder.WriteString("`workbook update <id> --description <text>`; otherwise show the user both\n")
+	builder.WriteString("versions and ask.\n\n")
 	builder.WriteString("A running watcher does remember conflicts between invocations, because it\n")
 	builder.WriteString("meets them with nobody present and a stopped replay leaves nothing for the\n")
 	builder.WriteString("next fetch to find. It reports each one to its own terminal, gates the next\n")
@@ -243,6 +282,272 @@ func RenderGuidelines(project core.ProjectConfig, vocabulary core.Vocabulary, pr
 	builder.WriteString("check it with `workbook docs status`.\n")
 
 	return builder.String()
+}
+
+// relicGuidelines renders the Relics section: what a relic is, the commands
+// that find the relics linked to a task, read one part and save an edit to it,
+// and what to do when that save meets another edit. The IDs are shown under
+// the project's current key, the one a new relic is minted under.
+//
+// The fenced block is run as written by TestGuidelinesRelicWorkflowRunsAsWritten
+// in internal/cli, and every command and option in it is held to the command
+// schemas there, so the block cannot name a command or an option that does not
+// exist.
+//
+// The section ends with the default link relationships, a recipe for each of
+// spec and plan that still uses its built-in schema, and the list of relic
+// types that have a schema.
+func relicGuidelines(keys core.KeySet, relicTypes []RelicTypeRules) string {
+	key := keys.Current()
+	return "## Relics\n\n" +
+		"A relic holds a spec, a plan, a decision record or similar material that is\n" +
+		"longer or more structured than a task. It is made of typed parts, each with\n" +
+		"fields and an optional body. A relic ID is `" + key + "-R-<ULID>` and a task ID\n" +
+		"`" + key + "-<ULID>`. A part is addressed as `<relic>#<part>`, and any unambiguous\n" +
+		"prefix of either ID works. Parts added by one command start alike, so a\n" +
+		"part prefix may need 16 characters or more. `workbook next`, `workbook list`\n" +
+		"and the board `workbook serve` runs never return relics.\n\n" +
+		"Read the relics linked to a task, one part at a time, and save an edit\n" +
+		"naming the version you read:\n\n" +
+		"```sh\n" +
+		"workbook show <task> --json\n" +
+		"workbook relic list --linked-to <task> --json\n" +
+		"workbook relic show <relic>#<part> --body --json\n" +
+		"workbook relic update <relic> --part <part> --body-file <file> --base <version> --json\n" +
+		"```\n\n" +
+		"`workbook show` lists the task's links in `data.relics`: each entry names\n" +
+		"the `relic`, the `part` it links from (absent for a link from the whole\n" +
+		"relic) and the `rel`, such as `implemented-by`. `workbook relic list\n" +
+		"--linked-to` lists the same relics, without retired ones unless `--retired`\n" +
+		"is given. `workbook relic show` with a part and\n" +
+		"`--body` carries the body at `data.parts[0].body.text`, or at\n" +
+		"`data.parts[0].body.base64` when it is not text, and its version at\n" +
+		"`data.parts[0].body.version`.\n\n" +
+		"`workbook relic retire <relic>` marks a relic that is no longer in use, and\n" +
+		"`workbook relic unretire <relic>` takes the mark off; do either only when\n" +
+		"asked. A retired relic can still be read and changed. `workbook relic list`\n" +
+		"leaves it out, and its entry in `data.relics` has `retired` set to `true`.\n\n" +
+		"To see what links to a part, run `workbook relic list --linked-to\n" +
+		"<relic>#<part> --json`; `workbook relic show` of that part lists each link\n" +
+		"in `data.linkedFrom`.\n\n" +
+		"Task commands and the relic read commands (`workbook relic list`,\n" +
+		"`workbook relic show`, `workbook relic export`) do not fetch relics, so\n" +
+		"they show the relics this checkout holds. Run `workbook sync` or\n" +
+		"`workbook fetch` first to get the latest relics.\n\n" +
+		"To save, write the whole new body to a file and pass the version you read\n" +
+		"as `--base`. Two edits to one body that changed different lines are\n" +
+		"merged, both when your `--base` is an older version and when a sync meets\n" +
+		"another clone's save. You have nothing to do then; the warning\n" +
+		"`relic-body-merged` says it happened. A save repeated from the version it\n" +
+		"replaced records nothing for the body and exits 0, so a retried save is safe;\n" +
+		"if the body was saved again in between, the repeat is merged or refused like\n" +
+		"any older save.\n\n" +
+		"Edits to the same or adjacent lines, and a few other cases, are not merged.\n" +
+		"`workbook relic update` or the sync then exits 8 and reports each such part in\n" +
+		"the result envelope's `relicConflict` list: an entry of `type` `body` whose\n" +
+		"`body` carries `reason`, `base` (the text the save started from), `ours` (the\n" +
+		"saved text) and `theirs` (the text that stands), such as:\n\n" +
+		"```json\n" +
+		"{\"type\":\"body\",\"part\":\"<part>\",\"body\":{\"reason\":\"overlap\",\"base\":{\"text\":\"Run it.\\n\"},\"ours\":{\"text\":\"Run it by hand.\\n\"},\"theirs\":{\"version\":\"<version>\",\"text\":\"Run it nightly.\\n\"}}}\n" +
+		"```\n\n" +
+		"`base` is absent when the part had no body there, or a compaction dropped that\n" +
+		"version. A sync keeps your text at `parkedRef`, and lists other local changes\n" +
+		"it did not apply in `unapplied`; make them again after saving the body. A\n" +
+		"`relic update` that could not merge your file keeps nothing. When a relic change\n" +
+		"exits 8 this way, it recorded nothing, its other changes included; make it\n" +
+		"again after you resolve the body.\n\n" +
+		"When your intent is clear, combine your edit with the text of `theirs` and save\n" +
+		"with `--base` set to its `version`. Otherwise show the user both versions and\n" +
+		"ask; never save over text you have not read. A `--base` that is not a version of\n" +
+		"the part, or none for a part with a body, exits 6 (`stale-write`) and writes\n" +
+		"nothing; read the part again, because repeating the command fails the same way.\n\n" +
+		"To see what changed since the version you passed as `--base`, run\n" +
+		"`workbook relic diff <relic>#<part> <version> --json` with that version.\n\n" +
+		"For other edits (the title, a property or field, or adding, moving,\n" +
+		"removing or restoring a part), run `workbook relic update --help`; for\n" +
+		"export, see `workbook relic --help`.\n\n" +
+		linkRelationshipGuidelines() +
+		relicRecipeGuidelines(relicTypes) +
+		relicTypeGuidelines(relicTypes)
+}
+
+// linkRelationshipGuidelines lists the relationship names every relic may give
+// a new link, which are Workbook's own and the same in every project.
+func linkRelationshipGuidelines() string {
+	var builder strings.Builder
+	builder.WriteString("### Link relationships\n\n")
+	builder.WriteString("A link's `--rel` must be one of these, or one the relic's schema adds in\n")
+	builder.WriteString("`links.relationships`; a link made earlier with another name stays readable.\n\n")
+	builder.WriteString("| Name | Read as |\n| --- | --- |\n")
+	for _, relationship := range core.DefaultRelicRelationships {
+		builder.WriteString("| `" + relationship.Name + "` | " + tableCell(relationship.Meaning) + " |\n")
+	}
+	builder.WriteString("\n")
+	return builder.String()
+}
+
+// relicRecipes are the commands that write a relic under each built-in schema
+// an agent is likeliest to be asked for, in the order they are listed. The
+// text is written for the built-in schemas, so a type whose newest version is
+// the project's own gets none.
+//
+// Every line is run as written, its placeholders filled in, by
+// TestGuidelinesRecipeWritesConformingSpecAndPlan in internal/cli. A
+// placeholder that may hold spaces is quoted.
+var relicRecipes = []struct{ relicType, text string }{
+	{"spec", "To write a spec:\n\n" +
+		"```sh\n" +
+		"workbook relic create \"<title>\" --type spec --set status=draft --json\n" +
+		"workbook relic update <relic> --add-part --part-type section --field \"title=<title>\" --body-file <file.md> --json\n" +
+		"workbook relic update <relic> --add-part --part-type decision --field \"title=<question>\" --field \"chosen=<choice>\" --field status=proposed --body-file <file.md> --json\n" +
+		"workbook relic update <relic> --add-part --part-type open-question --field \"title=<question>\" --body-file <file.md> --json\n" +
+		"workbook relic update <relic> --link <task> --from <part> --rel implemented-by --json\n" +
+		"```\n\n" +
+		"Every part needs `title`; bodies are optional Markdown. Set `status` (`draft`,\n" +
+		"`approved` or `superseded`) with `workbook relic update <relic> --set\n" +
+		"status=approved`. A relic created before the defaults names no schema, and\n" +
+		"`workbook relic migrate <relic> --to spec` adopts the default.\n\n"},
+	{"plan", "To write a plan:\n\n" +
+		"```sh\n" +
+		"workbook relic create \"<title>\" --type plan --set status=draft --json\n" +
+		"workbook relic update <relic> --add-part --part-type section --field \"title=<title>\" --body-file <file.md> --json\n" +
+		"workbook relic update <relic> --add-part --part-type step --field \"title=<title>\" --field-json 'needs=[\"<title>\"]' --body-file <file.md> --json\n" +
+		"workbook relic update <relic> --link <task> --from <part> --rel implemented-by --json\n" +
+		"```\n\n" +
+		"Every part needs `title`; bodies are optional Markdown. A step's `needs` lists\n" +
+		"the titles of the steps it needs first; leave it out when there are none. Set\n" +
+		"`status` (`draft`, `approved`, `in-progress` or `done`) with `workbook relic\n" +
+		"update <relic> --set status=approved`. A relic created before the defaults names\n" +
+		"no schema, and `workbook relic migrate <relic> --to plan` adopts the default.\n\n"},
+}
+
+// relicRecipeGuidelines renders the recipes of the types whose newest version
+// is a built-in. It is empty when none is.
+func relicRecipeGuidelines(relicTypes []RelicTypeRules) string {
+	var recipes strings.Builder
+	for _, recipe := range relicRecipes {
+		for _, rules := range relicTypes {
+			if rules.Type == recipe.relicType && rules.BuiltIn != "" {
+				recipes.WriteString(recipe.text)
+			}
+		}
+	}
+	if recipes.Len() == 0 {
+		return ""
+	}
+	return "### Writing a spec or a plan\n\n" + recipes.String()
+}
+
+// relicTypeGuidelines lists the relic types that have a schema, the project's
+// own or a built-in, with what a save is checked for. It is empty when the
+// caller names none.
+//
+// Everything a schema says is written by whoever can push the shared settings,
+// so each such value passes through authoredText and sits inside a list item
+// that Workbook opens, where it can start no line, heading or paragraph of its
+// own.
+func relicTypeGuidelines(relicTypes []RelicTypeRules) string {
+	if len(relicTypes) == 0 {
+		return ""
+	}
+	var builder strings.Builder
+	builder.WriteString("### This project's relic types\n\n")
+	builder.WriteString("A relic save is checked against the schema version the relic names, and a\n")
+	builder.WriteString("refusal names the rule it broke. `workbook relic migrate <relic> --to <target>`\n")
+	builder.WriteString("moves a relic to a newer version (`<target>` is a number, a type, `<type>@<n>`\n")
+	builder.WriteString("or a built-in name), and `workbook relic list --behind` lists the relics\n")
+	builder.WriteString("behind. Each type below shows its newest version;\n")
+	builder.WriteString("`workbook schema show <type> --json` gives the full rules.\n\n")
+	for _, rules := range relicTypes {
+		builder.WriteString("- " + schemaName(rules.Type) + ", ")
+		if rules.BuiltIn != "" {
+			builder.WriteString("built-in " + schemaName(rules.BuiltIn))
+		} else {
+			builder.WriteString("version " + strconv.Itoa(rules.Version))
+		}
+		if rules.Unreadable {
+			builder.WriteString(": schema unreadable; run `workbook schema show <type>` for the reason, then `workbook sync`\n")
+			continue
+		}
+		builder.WriteString("\n")
+		if title := authoredText(rules.Summary.Title); title != "" {
+			builder.WriteString("  - Title: " + title + "\n")
+		}
+		if description := authoredText(rules.Summary.Description); description != "" {
+			builder.WriteString("  - Description: " + description + "\n")
+		}
+		if len(rules.Summary.Required) > 0 {
+			properties := make([]string, 0, len(rules.Summary.Required))
+			for _, property := range rules.Summary.Required {
+				rendered := schemaName(property.Name)
+				rendered += allowedRule(property)
+				properties = append(properties, rendered)
+			}
+			builder.WriteString("  - Required properties: " + strings.Join(properties, ", ") + "\n")
+		}
+		for _, part := range rules.Summary.Parts {
+			builder.WriteString("  - Part " + schemaName(part.Type) + ": ")
+			if len(part.RequiredFields) > 0 {
+				builder.WriteString("required fields " + schemaNames(part.RequiredFields) + "; ")
+			}
+			builder.WriteString(partBodyRule(part) + "\n")
+		}
+	}
+	builder.WriteString("\n")
+	return builder.String()
+}
+
+// allowedRule says which values an enum allows a property, and is empty with
+// no enum. A value that is not text is marked JSON and needs --set-json,
+// since --set would store it as text.
+func allowedRule(property core.RelicSchemaPropertySummary) string {
+	var values []string
+	for _, text := range property.Allowed {
+		values = append(values, schemaName(text))
+	}
+	for _, value := range property.AllowedJSON {
+		values = append(values, "JSON "+schemaName(value))
+	}
+	if len(values) == 0 {
+		return ""
+	}
+	note := ""
+	if len(property.AllowedJSON) > 0 {
+		note = "; set a JSON value with `--set-json`"
+	}
+	return " (one of " + strings.Join(values, ", ") + note + ")"
+}
+
+// partBodyRule says whether a part of a type takes a body, and in which
+// formats.
+func partBodyRule(part core.RelicSchemaPartSummary) string {
+	if part.Body == "none" {
+		return "no body"
+	}
+	rule := "body " + authoredText(part.Body)
+	if len(part.BodyFormats) > 0 {
+		rule += " (" + schemaNames(part.BodyFormats) + ")"
+	}
+	return rule
+}
+
+// schemaName renders a name or an allowed value from a schema as a code span.
+// One with nothing to show is written as an empty string, because an empty code
+// span is two literal backticks.
+func schemaName(value string) string {
+	text := authoredText(value)
+	if text == "" {
+		return `""`
+	}
+	return codeSpan(text)
+}
+
+func schemaNames(values []string) string {
+	rendered := make([]string, len(values))
+	for index, value := range values {
+		rendered[index] = schemaName(value)
+	}
+	return strings.Join(rendered, ", ")
 }
 
 // authoredText renders a value somebody wrote for prose inside a generated

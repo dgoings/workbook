@@ -30,7 +30,7 @@
       let displayFields = null;
       const displaySendingMessage = "Sending this project's board settings.";
       function configBusy() {
-        return panelBusy || priorityBusy || displayBusy || keyBusy;
+        return panelBusy || priorityBusy || displayBusy || keyBusy || schemaBusy;
       }
       function displayReport(kind, message, warnings = []) {
         reportInto(displayPanelStatus, kind, message, warnings);
@@ -43,6 +43,7 @@
         applyPriorityBusy();
         applyDisplayBusy();
         applyKeyBusy();
+        applySchemaBusy();
       }
       function adoptDisplay(settings) {
         displaySettings = settings;
@@ -296,13 +297,19 @@
         displayPanelStatus.dataset.kind = "";
       }
       // The configuration page, in the shell every other route is drawn in: a
-      // header that names it and offers the way back to the board, and under it
-      // the bodies the server rendered, each under a heading of its own.
+      // header that names it and offers the way back to the board, the row of
+      // its sub-pages, and under them the bodies the server rendered for the
+      // sub-page being shown, each under a heading of its own.
+      //
+      // There are three sub-pages, each a group of sections that belong
+      // together: Tasks holds the statuses and the priorities, Board the
+      // board's own settings and the keys, and Relics the relic schemas. Every
+      // section still writes the same configuration, so the busy rule and the
+      // live regions are the same wherever a section is shown.
       //
       // The headings are the page's, not the panels'. What the route holds is
-      // whatever this board was built to administer — the project's statuses,
-      // its priorities, the board's own settings — and a page whose h2 named one
-      // of them would be a page that grew a section nobody announced.
+      // whatever this board was built to administer, and a page whose h2 named
+      // one of them would be a page that grew a section nobody announced.
       //
       // The bodies are moved rather than copied. Each is one element with one
       // identity for the length of the visit, which is what lets the list, the
@@ -310,10 +317,50 @@
       // re-render — and what a change that answers after the reader has left
       // writes into harmlessly, off the document, instead of into a second copy
       // of a page nobody is looking at.
-      function configView() {
+      let mountedConfigPage = null;
+      let mountedConfigView = null;
+      const configHeaderLink = document.querySelector("a.header-link[href=\"/config\"]");
+      function markConfigHeaderLink(current) {
+        if (!configHeaderLink) return;
+        if (current) configHeaderLink.setAttribute("aria-current", "page");
+        else configHeaderLink.removeAttribute("aria-current");
+      }
+      // Whether the Board sub-page has anything to show: the display settings
+      // or the keys. The server serves /config/board on the same rule.
+      function configBoardServed() {
+        return Boolean(displayPanel || keyPanel);
+      }
+      function configPageTitle(page) {
+        if (page === "board") return "Board";
+        if (page === "relics") return "Relics";
+        return "Tasks";
+      }
+      // The sub-pages, in the header links' own class so they look and behave
+      // like them: ordinary links this page's click handler navigates, with the
+      // one being shown marked as the current page.
+      function configLinks(page) {
+        const nav = document.createElement("nav");
+        nav.className = "header-links config-links";
+        nav.setAttribute("aria-label", "Configuration");
+        const pages = [["tasks", "/config/tasks", "Tasks"]];
+        if (configBoardServed()) pages.push(["board", "/config/board", "Board"]);
+        if (schemaPanel) pages.push(["relics", "/config/relics", "Relics"]);
+        for (const [name, href, caption] of pages) {
+          const link = document.createElement("a");
+          link.className = "header-link";
+          link.href = href;
+          link.dataset.configLink = name;
+          if (name === page) link.setAttribute("aria-current", "page");
+          text(link, caption);
+          nav.append(link);
+        }
+        return nav;
+      }
+      function configView(page = "tasks") {
         const section = document.createElement("section");
         section.className = "task-route task-route--admin";
         section.setAttribute("aria-labelledby", "config-title");
+        section.dataset.configPage = page;
         const header = document.createElement("header");
         header.className = "task-route__header";
         const naming = document.createElement("div");
@@ -334,35 +381,41 @@
         back.href = boardAddress(deletedColumnShown, boardFilters);
         text(back, "Back");
         header.append(naming, back);
-        section.append(header);
-        // The statuses, under the heading the panel already points at with
-        // aria-labelledby.
-        section.append(sectionHeading("statuses-title", "Statuses"));
-        vocabularyPanel.hidden = false;
-        section.append(vocabularyPanel);
-        // This project's priorities, on a board that was given the capabilities
-        // to change them. A board without them is served no section and gets no
-        // heading, rather than a heading over nothing.
-        if (priorityPanel) {
-          section.append(sectionHeading("priorities-title", "Priorities"));
-          priorityPanel.hidden = false;
-          section.append(priorityPanel);
+        section.append(header, configLinks(page));
+        if (page === "tasks") {
+          // The statuses, under the heading the panel already points at with
+          // aria-labelledby.
+          section.append(sectionHeading("statuses-title", "Statuses"));
+          vocabularyPanel.hidden = false;
+          section.append(vocabularyPanel);
+          // This project's priorities, on a board that was given the
+          // capabilities to change them. A board without them is served no
+          // section and gets no heading, rather than a heading over nothing.
+          if (priorityPanel) {
+            section.append(sectionHeading("priorities-title", "Priorities"));
+            priorityPanel.hidden = false;
+            section.append(priorityPanel);
+          }
         }
-        // The board's own settings, on a board that was given the capability to
-        // change them. A board without it is served no panel and gets no
-        // heading, rather than a heading over nothing.
-        if (displayPanel) {
-          section.append(sectionHeading("display-title", "Board settings"));
-          displayPanel.hidden = false;
-          section.append(displayPanel);
+        if (page === "board") {
+          // The board's own settings, on a board that was given the
+          // capability to change them, and this project's keys on one given
+          // theirs. A section a board was not given has no heading either.
+          if (displayPanel) {
+            section.append(sectionHeading("display-title", "Board settings"));
+            displayPanel.hidden = false;
+            section.append(displayPanel);
+          }
+          if (keyPanel) {
+            section.append(sectionHeading("keys-title", "Keys"));
+            keyPanel.hidden = false;
+            section.append(keyPanel);
+          }
         }
-        // This project's keys, on a board that was given the capabilities to
-        // change them. A board without them is served no section and gets no
-        // heading, rather than a heading over nothing.
-        if (keyPanel) {
-          section.append(sectionHeading("keys-title", "Keys"));
-          keyPanel.hidden = false;
-          section.append(keyPanel);
+        if (page === "relics" && schemaPanel) {
+          section.append(sectionHeading("schemas-title", "Relic schemas"));
+          schemaPanel.hidden = false;
+          section.append(schemaPanel);
         }
         // A change the reader left in flight is still in flight, and the render
         // below will draw its list with every control disabled. Leaving cleared
@@ -379,6 +432,7 @@
         if (keyBusy) {
           keyReport("", pendingIntents.size > 0 ? panelWaitingMessage : keySendingMessage);
         }
+        if (schemaBusy) schemaReport("", schemaSendingMessage);
         return section;
       }
       function sectionHeading(id, caption) {
@@ -399,6 +453,9 @@
       // hands its head to noteVocabularyChange for the notice, and renders into
       // a body that is no longer in the document.
       function leaveConfigRoute() {
+        mountedConfigPage = null;
+        mountedConfigView = null;
+        leaveSchemaSection();
         leavePrioritySection();
         leaveDisplaySection();
         leaveKeySection();

@@ -1,6 +1,58 @@
 package projection
 
-// schemaVersion is bumped to 8 because a task row now keeps the task's due
+// schemaVersion is bumped to 15 because an operation row now keeps the merge a
+// description.merge records. A version 14 cache can hold such a row without
+// it, which would replay as a corrupt merge, so it is discarded and Git read
+// again.
+//
+// Version 14 was bumped because a relic's stored judgment now covers
+// its links and the built-in schemas: conformance judges each link's
+// relationship against the default names and the ones its version adds, and
+// each link's pointer, after the properties and parts, and a relic can name a
+// built-in such as workbook:spec:1. The tables are unchanged, but a version
+// 13 cache can hold conforms for a relic whose links no longer fit, which no
+// row check would judge again, so it is discarded and Git read again.
+//
+// Version 13 was bumped because a relic can now be compacted: its
+// state records the run that replaced its history with a checkpoint, and each
+// removed part whose content that run dropped keeps only its dates. relics
+// gains compacted_run, compacted_at, compacted_boundary and compacted_since,
+// all NULL for a relic never compacted, and relic_parts gains
+// dropped_removed_at and dropped_at, NULL for a part that is no stub, so a
+// snapshot read back from the index keeps both members. A version 12 cache has
+// no column for either and would serve a compacted relic as one that never
+// was, so it is discarded and Git read again.
+//
+// Version 12 was bumped because a relic link now points at a relic
+// or a part of one as well as a task, and records the version of the relic it
+// saw and an optional pointer. relic_links gains a row for every link, with
+// to_kind 'relic', to_id the relic and to_part the part or the empty
+// string, and seen and pointer columns, empty when absent, so a snapshot read
+// back from the index keeps every link whole. A version 11 cache wrote no row for a link to a
+// relic and no pointer for any link, so it is discarded and Git read again.
+//
+// Version 11 was bumped because a relic row now keeps how the relic
+// stands against the schema version it names: its conformance and the first
+// problem found, judged when the relic pass indexes it, and its schema column
+// holds the version's ID or the empty string for a relic that names none. A
+// version 10 cache has no column for either and stored an open relic's schema
+// as 'null', so it is discarded and Git read again.
+//
+// Version 10 was bumped because the cache now holds relic links: a
+// relic_links row per live link, indexed by what the link points at so "what
+// links to this task?" is one query, and a link_count on each relic row, so a
+// relic whose link rows were cut short is read again as one missing part rows
+// is. A version 9 cache has neither, and it served every relic as one with no
+// links, so it is discarded and Git read again.
+//
+// Version 9 was bumped because the cache now holds relics: one row per
+// relic, its properties, its parts with their fields and the object ID, format
+// and size of each body, and its recorded operations. Body text is never
+// copied in; it stays in Git and is read by object ID. A cache stamped earlier
+// has no relic tables, so it is discarded and Git read again, as every earlier
+// bump did.
+//
+// Version 8 was bumped because a task row now keeps the task's due
 // date. A cache stamped earlier has no column for it, and a mutation folded
 // onto a snapshot that dropped it would write a state.json without the date —
 // silently clearing it for every clone — so the cache is discarded and Git read
@@ -37,7 +89,7 @@ package projection
 // checkpoint and every recorded pack, where a missing column reads as
 // generation zero — a claim rather than an absence, and the one claim that must
 // never be made wrongly.
-const schemaVersion = "8"
+const schemaVersion = "15"
 
 const schema = `
 CREATE TABLE projection_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -72,4 +124,45 @@ CREATE TABLE operations (
   payload TEXT NOT NULL
 );
 CREATE INDEX operations_by_chain ON operations (task_id, chain_index, pack_index);
-CREATE INDEX operations_by_commit ON operations (task_id, commit_id);`
+CREATE INDEX operations_by_commit ON operations (task_id, commit_id);
+CREATE TABLE relics (
+  relic_id TEXT PRIMARY KEY, head TEXT NOT NULL, project_id TEXT NOT NULL,
+  state_version INTEGER NOT NULL, min_reader INTEGER NOT NULL,
+  history_generation TEXT NOT NULL, compacted_from TEXT,
+  logical_clock INTEGER NOT NULL, title TEXT NOT NULL, type TEXT NOT NULL,
+  schema TEXT NOT NULL, author TEXT NOT NULL, retired INTEGER NOT NULL,
+  deleted INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+  part_count INTEGER NOT NULL, link_count INTEGER NOT NULL,
+  conformance TEXT NOT NULL, schema_problem TEXT NOT NULL,
+  compacted_run TEXT, compacted_at TEXT, compacted_boundary TEXT, compacted_since TEXT
+);
+CREATE INDEX relics_by_type ON relics (type, relic_id);
+CREATE TABLE relic_properties (
+  relic_id TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL,
+  PRIMARY KEY (relic_id, name)
+);
+CREATE TABLE relic_parts (
+  relic_id TEXT NOT NULL, part_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+  type TEXT NOT NULL, position TEXT NOT NULL, removed INTEGER NOT NULL,
+  fields_object TEXT NOT NULL, fields TEXT NOT NULL,
+  body_object TEXT, body_format TEXT, body_version TEXT, body_bytes INTEGER,
+  dropped_removed_at TEXT, dropped_at TEXT,
+  PRIMARY KEY (relic_id, part_id)
+);
+CREATE INDEX relic_parts_by_order ON relic_parts (relic_id, ordinal);
+CREATE TABLE relic_operations (
+  relic_id TEXT NOT NULL, commit_id TEXT NOT NULL, chain_index INTEGER NOT NULL,
+  pack_index INTEGER NOT NULL, operation_id TEXT NOT NULL,
+  logical_clock INTEGER NOT NULL, history_generation TEXT NOT NULL,
+  min_reader INTEGER NOT NULL, actor TEXT NOT NULL, wall_time TEXT NOT NULL,
+  type TEXT NOT NULL, part TEXT NOT NULL, payload TEXT NOT NULL,
+  PRIMARY KEY (relic_id, chain_index, pack_index)
+);
+CREATE INDEX relic_operations_by_id ON relic_operations (operation_id);
+CREATE TABLE relic_links (
+  relic_id TEXT NOT NULL, link_id TEXT NOT NULL, from_part TEXT NOT NULL,
+  to_kind TEXT NOT NULL, to_id TEXT NOT NULL, to_part TEXT NOT NULL,
+  rel TEXT NOT NULL, seen TEXT NOT NULL, pointer TEXT NOT NULL,
+  PRIMARY KEY (relic_id, link_id)
+);
+CREATE INDEX relic_links_by_target ON relic_links (to_kind, to_id, to_part, relic_id, link_id);`

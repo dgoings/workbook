@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -359,6 +361,46 @@ func TestResetRefusesABackupInsideAFolderItRemovesFilesFrom(t *testing.T) {
 	}
 }
 
+// Nothing publishes a relic yet, so a checkout whose tasks remote holds every
+// task, and which also holds a relic, holds work that exists only here: the
+// relic, named by its ID and title, with every commit and operation it has.
+func TestResetCountsALocalRelicAsWorkThatExistsOnlyHere(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first, _, config := syncRepositories(t)
+	createSyncTask(t, first, config, "Published")
+	if _, err := first.Sync(ctx, config); err != nil {
+		t.Fatal(err)
+	}
+	if plan, err := first.PlanLocalReset(ctx, "origin"); err != nil || plan.Holds() {
+		t.Fatalf("PlanLocalReset() before the relic = %+v, %v; want nothing held only here", plan, err)
+	}
+	root := writeRelicRoot(t, first, config, relicTestPartNumbered(1))
+	tip := writeRelicChild(t, first, config, root, nil, relicTitleSet(2, "Archive plan, revised"))
+	relicID := tip.Record.State.RelicID
+
+	plan, err := first.PlanLocalReset(ctx, "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plan.Holds() || plan.Unchecked != "" || len(plan.Unpublished) != 1 {
+		t.Fatalf("PlanLocalReset() = %+v, want the relic as the one unpublished ref", plan)
+	}
+	got := plan.Unpublished[0]
+	want := UnpublishedRef{
+		Ref:        relicRef(relicID),
+		RelicID:    relicID,
+		Title:      "Archive plan, revised",
+		New:        true,
+		Commits:    2,
+		Operations: []string{relicTestID(1), relicTestID(2), relicTestID(800001)},
+	}
+	if got.Ref != want.Ref || got.RelicID != want.RelicID || got.TaskID != "" || got.Title != want.Title ||
+		got.New != want.New || got.Commits != want.Commits || strings.Join(got.Operations, ",") != strings.Join(want.Operations, ",") {
+		t.Fatalf("unpublished = %+v, want %+v", got, want)
+	}
+}
+
 // A reset never reports a bundle that is not there: one that vanishes before
 // the reset finishes fails it, naming the path.
 func TestResetLocalFailsWhenItsBundleIsGone(t *testing.T) {
@@ -380,4 +422,308 @@ func TestResetLocalFailsWhenItsBundleIsGone(t *testing.T) {
 	if _, err := first.ResetLocal(ctx, config.ProjectID, plan, options); err == nil || !strings.Contains(err.Error(), options.Backup) {
 		t.Fatalf("ResetLocal() with its bundle gone = %v, want an error naming %s", err, options.Backup)
 	}
+}
+
+// forgeRelicTipWithoutAnOperation puts one hand-made commit on top of a relic
+// whose tree holds no operation.json, and points the relic's ref at it. Every
+// commit Workbook wrote for the relic is still reachable from it.
+func forgeRelicTipWithoutAnOperation(t *testing.T, repo *Repository, tip core.RelicSnapshot) string {
+	t.Helper()
+	ref := relicRef(tip.Record.State.RelicID)
+	saved := syncGit(t, repo.Root, "rev-parse", tip.Head+"^{tree}")
+	tree := syncGitInput(t, repo.Root, []byte("040000 tree "+saved+"\tsaved\n"), "mktree")
+	forged := syncGit(t, repo.Root, "commit-tree", tree, "-p", tip.Head, "-m", "hand-made")
+	syncGit(t, repo.Root, "update-ref", ref, forged, tip.Head)
+	return forged
+}
+
+// A relic ref whose newest commit is not a Workbook commit is damaged, and its
+// object is still a commit Git can bundle with the whole history under it. A
+// relic exists nowhere else, so the reset keeps it like any other ref: it is
+// work that exists only here, the bundle holds it at the same object, and the
+// restore command fetches it back.
+func TestResetBundlesADamagedRelicRefWhoseObjectIsACommit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first, _, config := syncRepositories(t)
+	createSyncTask(t, first, config, "Published")
+	if _, err := first.Sync(ctx, config); err != nil {
+		t.Fatal(err)
+	}
+	root := writeRelicRoot(t, first, config, relicTestPartNumbered(1))
+	tip := writeRelicChild(t, first, config, root, nil, relicTitleSet(2, "Archive plan, revised"))
+	relicID := tip.Record.State.RelicID
+	forged := forgeRelicTipWithoutAnOperation(t, first, tip)
+
+	plan, err := first.PlanLocalReset(ctx, "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed *ResetRef
+	for index := range plan.Refs {
+		if plan.Refs[index].Ref == relicRef(relicID) {
+			listed = &plan.Refs[index]
+		}
+	}
+	if listed == nil || listed.ObjectID != forged || listed.Damaged == "" || !listed.Bundleable {
+		t.Fatalf("the relic ref is listed as %+v, want it damaged at %s and bundleable", listed, forged)
+	}
+	if !plan.Holds() || len(plan.Unpublished) != 1 {
+		t.Fatalf("PlanLocalReset() = %+v, want the damaged relic as the one unpublished ref", plan)
+	}
+	got := plan.Unpublished[0]
+	if got.Ref != relicRef(relicID) || got.RelicID != relicID || !got.New || got.Commits != 3 ||
+		strings.Join(got.Operations, ",") != strings.Join([]string{relicTestID(1), relicTestID(2), relicTestID(800001)}, ",") {
+		t.Fatalf("unpublished = %+v, want the relic with its three commits and the operations of the two Workbook wrote", got)
+	}
+
+	result, err := first.ResetLocal(ctx, config.ProjectID, plan, ResetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if heads := bundleHeads(t, first.Root, result.Bundle); heads[relicRef(relicID)] != forged {
+		t.Fatalf("the bundle holds %v, want %s at %s", heads, relicRef(relicID), forged)
+	}
+	if command := first.RestoreCommand(result.Bundle, plan.Refs); !strings.Contains(command, relicRefPrefix+"*:"+relicRefPrefix+"*") {
+		t.Fatalf("RestoreCommand() = %s, want it to fetch the relic refs", command)
+	}
+	if got := workbookRefs(t, first.Root); len(got) != 0 {
+		t.Fatalf("refs left after the reset: %v", got)
+	}
+	fresh := t.TempDir()
+	syncGit(t, fresh, "init", "--quiet")
+	syncGit(t, fresh, "fetch", "--quiet", result.Bundle, relicRefPrefix+"*:"+relicRefPrefix+"*")
+	if got := syncGit(t, fresh, "rev-parse", "--verify", relicRef(relicID)); got != forged {
+		t.Fatalf("the bundle restores %s at %q, want %s", relicRef(relicID), got, forged)
+	}
+	if got := syncGit(t, fresh, "rev-parse", "--verify", relicRef(relicID)+"~1"); got != tip.Head {
+		t.Fatalf("the restored ref's parent is %q, want the relic's last Workbook commit %s", got, tip.Head)
+	}
+}
+
+// A relic ref that is symbolic is damaged too, and the commit it resolves to
+// is kept the same way. One whose object is not a commit cannot be bundled:
+// it is the one kind of relic ref a reset removes with nothing kept.
+func TestResetBundlesEveryRelicRefThatResolvesToACommit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first, _, config := syncRepositories(t)
+	root := writeRelicRoot(t, first, config, relicTestPartNumbered(1))
+	symbolic := relicRef(relicTestRelicID(71))
+	notACommit := relicRef(relicTestRelicID(72))
+	syncGit(t, first.Root, "symbolic-ref", symbolic, relicRef(root.Record.State.RelicID))
+	blob := syncGitInput(t, first.Root, []byte("not a commit\n"), "hash-object", "-w", "--stdin")
+	syncGit(t, first.Root, "update-ref", notACommit, blob)
+
+	plan, err := first.PlanLocalReset(ctx, "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]ResetRef{}
+	for _, ref := range plan.Refs {
+		listed[ref.Ref] = ref
+	}
+	if ref := listed[symbolic]; ref.Damaged == "" || !ref.Bundleable {
+		t.Fatalf("the symbolic relic ref is listed as %+v, want it damaged and bundleable", ref)
+	}
+	if ref := listed[notACommit]; ref.Damaged != "it names a blob, not a commit" || ref.Bundleable {
+		t.Fatalf("the relic ref naming a blob is listed as %+v, want it damaged and not bundleable", ref)
+	}
+	unpublished := map[string]bool{}
+	for _, item := range plan.Unpublished {
+		unpublished[item.Ref] = true
+	}
+	if !unpublished[symbolic] || unpublished[notACommit] {
+		t.Fatalf("unpublished = %+v, want the symbolic relic ref and not the one naming a blob", plan.Unpublished)
+	}
+
+	result, err := first.ResetLocal(ctx, config.ProjectID, plan, ResetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	heads := bundleHeads(t, first.Root, result.Bundle)
+	if heads[symbolic] != root.Head {
+		t.Fatalf("the bundle holds %v, want %s at %s", heads, symbolic, root.Head)
+	}
+	if _, bundled := heads[notACommit]; bundled {
+		t.Fatalf("the bundle holds %s, which names a blob", notACommit)
+	}
+	if got := workbookRefs(t, first.Root); len(got) != 0 {
+		t.Fatalf("refs left after the reset: %v", got)
+	}
+}
+
+// Sync publishes relics, so a relic the tasks remote holds is not work that
+// exists only here, and a checkout holding only published work can be reset
+// without a bundle.
+func TestResetDoesNotCountAPublishedRelic(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first, _, config := syncRepositories(t)
+	createSyncTask(t, first, config, "Published")
+	root := writeRelicRoot(t, first, config, relicTestPartNumbered(1))
+	writeRelicChild(t, first, config, root, nil, relicTitleSet(2, "Archive plan, revised"))
+	if _, err := first.Sync(ctx, config); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := first.PlanLocalReset(ctx, "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Holds() || plan.Unchecked != "" {
+		t.Fatalf("PlanLocalReset() after the relic was published = %+v, want nothing held only here", plan)
+	}
+}
+
+// parkRelicTip sets ref, under the parked relic namespace, to objectID, as a
+// replay that stopped does.
+func parkRelicTip(t *testing.T, repo *Repository, relicID string, n int, objectID string) string {
+	t.Helper()
+	ref := relicParkedRefPrefix + relicID + "/" + strconv.Itoa(n)
+	syncGit(t, repo.Root, "update-ref", ref, objectID)
+	return ref
+}
+
+// A parked relic tip holds a person's text that a replay could not apply, and
+// nothing else holds it: it is set aside like a parked task tip, is in the
+// bundle, comes back with the restore command, and is removed by the reset.
+func TestResetCountsAParkedRelicTipAsSetAside(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first, _, config := syncRepositories(t)
+	root := writeRelicRoot(t, first, config, relicTestPartNumbered(1))
+	tip := writeRelicChild(t, first, config, root, nil, relicTitleSet(2, "Archive plan, revised"))
+	relicID := tip.Record.State.RelicID
+	if _, err := first.Sync(ctx, config); err != nil {
+		t.Fatal(err)
+	}
+	parked := parkRelicTip(t, first, relicID, 1, root.Head)
+
+	plan, err := first.PlanLocalReset(ctx, "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !plan.Holds() || len(plan.Unpublished) != 0 || strings.Join(plan.SetAside, ",") != parked {
+		t.Fatalf("PlanLocalReset() = %+v, want only %s set aside", plan, parked)
+	}
+	result, err := first.ResetLocal(ctx, config.ProjectID, plan, ResetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if heads := bundleHeads(t, first.Root, result.Bundle); heads[parked] != root.Head {
+		t.Fatalf("the bundle holds %v, want %s at %s", heads, parked, root.Head)
+	}
+	if got := workbookRefs(t, first.Root); len(got) != 0 {
+		t.Fatalf("refs left after the reset: %v", got)
+	}
+	command := first.RestoreCommand(result.Bundle, plan.Refs)
+	if !strings.Contains(command, relicParkedRefPrefix+"*:"+relicParkedRefPrefix+"*") {
+		t.Fatalf("RestoreCommand() = %s, want it to fetch the parked relic refs", command)
+	}
+	restore := exec.Command("sh", "-c", command)
+	restore.Dir = first.Root
+	if output, err := restore.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", command, err, output)
+	}
+	if got := syncGit(t, first.Root, "rev-parse", "--verify", parked); got != root.Head {
+		t.Fatalf("%s restores %s at %q, want %s", command, parked, got, root.Head)
+	}
+}
+
+// Publishing relics must not weaken what a reset keeps of a damaged one. A
+// relic ref, or a parked relic tip, naming a commit that is not a readable
+// relic is still bundled and still counted as work that exists only here,
+// because the tasks remote holds no such commit under that name; a published,
+// sound relic beside them is not counted.
+func TestResetStillBundlesADamagedRelicOnceRelicsArePublished(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first, _, config := syncRepositories(t)
+	published := writeRelicRootNumbered(t, first, config, 1, relicTestPartNumbered(1))
+	if _, err := first.Sync(ctx, config); err != nil {
+		t.Fatal(err)
+	}
+	other := writeRelicRootNumbered(t, first, config, 2, relicTestPartNumbered(1))
+	damagedID := other.Record.State.RelicID
+	damaged := forgeRelicTipWithoutAnOperation(t, first, other)
+	saved := syncGit(t, first.Root, "rev-parse", published.Head+"^{tree}")
+	tree := syncGitInput(t, first.Root, []byte("040000 tree "+saved+"\tsaved\n"), "mktree")
+	forgedParked := syncGit(t, first.Root, "commit-tree", tree, "-p", published.Head, "-m", "hand-made parked tip")
+	parked := parkRelicTip(t, first, published.Record.State.RelicID, 1, forgedParked)
+	if got := strings.TrimSpace(syncGit(t, first.Root, "ls-remote", "origin", relicRef(damagedID))); got != "" {
+		t.Fatalf("origin holds %s: %s", relicRef(damagedID), got)
+	}
+
+	plan, err := first.PlanLocalReset(ctx, "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := map[string]ResetRef{}
+	for _, ref := range plan.Refs {
+		listed[ref.Ref] = ref
+	}
+	for _, name := range []string{relicRef(damagedID), parked} {
+		if ref := listed[name]; ref.Damaged == "" || !ref.Bundleable {
+			t.Fatalf("%s is listed as %+v, want it damaged and bundleable", name, ref)
+		}
+	}
+	if len(plan.Unpublished) != 1 || plan.Unpublished[0].RelicID != damagedID || strings.Join(plan.SetAside, ",") != parked {
+		t.Fatalf("PlanLocalReset() = %+v, want only the damaged relic unpublished and only %s set aside", plan, parked)
+	}
+
+	result, err := first.ResetLocal(ctx, config.ProjectID, plan, ResetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	heads := bundleHeads(t, first.Root, result.Bundle)
+	if heads[relicRef(damagedID)] != damaged || heads[parked] != forgedParked {
+		t.Fatalf("the bundle holds %v, want %s at %s and %s at %s", heads, relicRef(damagedID), damaged, parked, forgedParked)
+	}
+}
+
+// A compacted relic ref is an ordinary relic ref to a reset: a checkpoint
+// this checkout has not published is work that exists only here, so the
+// bundle holds the ref at the checkpoint, and restoring it brings back the
+// parentless checkpoint itself.
+func TestResetBundlesCompactedRelic(t *testing.T) {
+	t.Parallel()
+	forBothSyncFormats(t, func(t *testing.T, first, second *Repository, config core.ProjectConfig) {
+		ctx := context.Background()
+		tip := sharedRetiredRelic(t, first, second, config, 1)
+		relicID := tip.Record.State.RelicID
+		checkpoint := writeRelicCheckpoint(t, first, config, tip, core.RelicBoundaryRetired)
+
+		plan, err := first.PlanLocalReset(ctx, "origin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var unpublished *UnpublishedRef
+		for index := range plan.Unpublished {
+			if plan.Unpublished[index].Ref == relicRef(relicID) {
+				unpublished = &plan.Unpublished[index]
+			}
+		}
+		if unpublished == nil || unpublished.RelicID != relicID {
+			t.Fatalf("PlanLocalReset() = %+v, want the compacted relic as unpublished work", plan)
+		}
+		result, err := first.ResetLocal(ctx, config.ProjectID, plan, ResetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if heads := bundleHeads(t, first.Root, result.Bundle); heads[relicRef(relicID)] != checkpoint.Head {
+			t.Fatalf("the bundle holds %v, want %s at the checkpoint %s", heads, relicRef(relicID), checkpoint.Head)
+		}
+		if got := workbookRefs(t, first.Root); len(got) != 0 {
+			t.Fatalf("refs left after the reset: %v", got)
+		}
+		fresh := t.TempDir()
+		syncGit(t, fresh, "init", "--quiet", "--object-format="+syncGit(t, first.Root, "rev-parse", "--show-object-format"))
+		syncGit(t, fresh, "fetch", "--quiet", result.Bundle, relicRefPrefix+"*:"+relicRefPrefix+"*")
+		if got := syncGit(t, fresh, "rev-parse", "--verify", relicRef(relicID)); got != checkpoint.Head {
+			t.Fatalf("the bundle restores %s at %q, want the checkpoint %s", relicRef(relicID), got, checkpoint.Head)
+		}
+		if parents := strings.Fields(syncGit(t, fresh, "rev-list", "--parents", "-n", "1", checkpoint.Head)); len(parents) != 1 {
+			t.Fatalf("the restored checkpoint has parents %q, want none", parents[1:])
+		}
+	})
 }

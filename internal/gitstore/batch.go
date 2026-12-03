@@ -161,6 +161,9 @@ func (r *Repository) readTaskHeadsPartialBatch(
 type batchObject struct {
 	objectID string
 	kind     string
+	// size is the object's size as Git's batch header states it. It is set for
+	// a refused object too, whose contents were never read.
+	size     int64
 	contents []byte
 	missing  bool
 	// refused holds the reason an object present in the response stream was not
@@ -295,7 +298,21 @@ func isRootPack(pack core.OperationPack) bool {
 	return false
 }
 
+// readBatchObject reads one record of a `git cat-file --batch` response,
+// refusing an object over the ceiling for one stored object.
 func readBatchObject(reader *bufio.Reader) (batchObject, error) {
+	return readBatchObjectWithin(reader, MaxObjectBytes)
+}
+
+// readBatchObjectWithin is readBatchObject for a caller that knows how large
+// the object it asked for may be, which can be far below the ceiling: a tree
+// whose entries the caller can count before reading it. An object over limit
+// is refused exactly as one over the ceiling is, from the size in the header
+// and before anything is allocated for it. A limit above the ceiling is the
+// ceiling.
+func readBatchObjectWithin(reader *bufio.Reader, limit int64) (batchObject, error) {
+	// No caller's limit raises the ceiling.
+	limit = min(limit, MaxObjectBytes)
 	header, err := reader.ReadString('\n')
 	if err != nil {
 		return batchObject{}, err
@@ -327,16 +344,25 @@ func readBatchObject(reader *bufio.Reader) (batchObject, error) {
 	// one over-ceiling object fails the task that owns it instead of every task
 	// sharing the batch. The alternative trades a memory exhaustion for a worse
 	// availability failure: one pushed ref that no command can read past.
-	if size > MaxObjectBytes {
+	if int64(size) > limit {
 		refused := core.Errorf(
 			core.CategoryCorruptData,
 			"Git object %s is %d bytes, over Workbook's %d byte object ceiling",
 			fields[0], size, MaxObjectBytes,
 		)
+		if limit != MaxObjectBytes {
+			// The caller knows what it asked for and says so in its own words;
+			// this is what is reported if it does not.
+			refused = core.Errorf(
+				core.CategoryCorruptData,
+				"Git object %s is %d bytes; the limit for it is %d bytes",
+				fields[0], size, limit,
+			)
+		}
 		if _, err := io.CopyN(io.Discard, reader, int64(size)+1); err != nil {
 			return batchObject{}, err
 		}
-		return batchObject{objectID: fields[0], kind: fields[1], refused: refused}, nil
+		return batchObject{objectID: fields[0], kind: fields[1], size: int64(size), refused: refused}, nil
 	}
 	contents := make([]byte, int(size))
 	if _, err := io.ReadFull(reader, contents); err != nil {
@@ -349,7 +375,7 @@ func readBatchObject(reader *bufio.Reader) (batchObject, error) {
 	if terminator != '\n' {
 		return batchObject{}, fmt.Errorf("Git batch object has no newline terminator")
 	}
-	return batchObject{objectID: fields[0], kind: fields[1], contents: contents}, nil
+	return batchObject{objectID: fields[0], kind: fields[1], size: int64(size), contents: contents}, nil
 }
 
 func decodeObjectID(objectID string) ([]byte, error) {
@@ -388,6 +414,14 @@ func commitTreeObjectID(contents []byte, noun string) (string, error) {
 		return "", core.Errorf(core.CategoryCorruptData, "%s has no tree header", noun)
 	}
 	return treeID, nil
+}
+
+// rawTreeEntryBytes is the size of one entry of a raw tree object, by the
+// layout scanRawTreeEntries reads: the mode, a space, the name, a NUL and the
+// object ID as bytes. A reader that knows which entries a tree may hold adds
+// these up to learn the tree's size before reading it.
+func rawTreeEntryBytes(mode, name string, objectIDBytes int) int64 {
+	return int64(len(mode)) + 1 + int64(len(name)) + 1 + int64(objectIDBytes)
 }
 
 // scanRawTreeEntries walks a raw tree object, handing each entry to visit. The
@@ -550,19 +584,35 @@ func validateTaskTreeEntries(tree workbookTree) error {
 }
 
 // validateConfigTreeEntries is the same rule for the configuration ledger,
-// whose trees hold the two documents and nothing else.
+// whose trees hold the two documents and, beside a pack that saves relic
+// schema versions, one `relic-schema-<operation-id>` blob per schema.put in
+// that pack, holding exactly the object the operation names.
 //
 // Attachment names are deliberately not accepted here. The ledger shares this
 // parser with task refs, and while the shape check lived inside the parser it
 // silently inherited the task tree's allowance: a configuration commit carrying
 // an `attachment-<ULID>` blob read as valid, in a document where an attachment
 // means nothing at all. Nothing writes one, so nothing accepts one.
-func validateConfigTreeEntries(tree workbookTree) error {
-	for name := range tree.modes {
+func validateConfigTreeEntries(tree workbookTree, pack core.ConfigOperationPack) error {
+	schemas := relicSchemaTreeEntries(pack)
+	for name, mode := range tree.modes {
 		if name == configOperationPath || name == configStatePath {
 			continue
 		}
-		return core.Errorf(core.CategoryCorruptData, "the Workbook configuration tree has an unexpected entry")
+		blob, named := schemas[name]
+		if !named {
+			return core.Errorf(core.CategoryCorruptData, "the Workbook configuration tree has an unexpected entry")
+		}
+		if mode != regularBlobMode || tree.objectID(name) != blob {
+			return core.Errorf(core.CategoryCorruptData,
+				"the Workbook configuration tree entry %s does not hold the schema its schema.put names", name)
+		}
+	}
+	for name := range schemas {
+		if _, carried := tree.modes[name]; !carried {
+			return core.Errorf(core.CategoryCorruptData,
+				"the Workbook configuration commit saves a relic schema but its tree does not carry %s", name)
+		}
 	}
 	return nil
 }
@@ -720,8 +770,10 @@ func (r *Repository) ValidateTaskHeadAdvancesWithCompactions(
 
 	// Reconciliation and compaction are the two things that legitimately move
 	// a canonical ref off its previous tip. Reconciliation parks that tip in
-	// the process, so the parked ref is the evidence that distinguishes a
-	// replay from a ref rolled backwards by corruption. Compaction parks
+	// the process, or a descendant of it when the ref moved on before the
+	// projection caught up (withoutParkedAncestors), so the parked ref is the
+	// evidence that distinguishes a replay from a ref rolled backwards by
+	// corruption. Compaction parks
 	// nothing, because parking would keep the history it drops alive; its
 	// evidence is a checkpoint that accounts for every operation the previous
 	// tip held, proven for every unparked advance at once. Both cost Git
@@ -735,6 +787,9 @@ func (r *Repository) ValidateTaskHeadAdvancesWithCompactions(
 		if _, found := parked[advance.Current.TaskID][advance.Previous.Head]; !found {
 			unparked = append(unparked, advance)
 		}
+	}
+	if unparked, err = r.withoutParkedAncestors(ctx, unparked, parked); err != nil {
+		return nil, err
 	}
 	if len(unparked) == 0 {
 		return nil, nil
@@ -754,6 +809,65 @@ func (r *Repository) ValidateTaskHeadAdvancesWithCompactions(
 		)
 	}
 	return compacted, nil
+}
+
+// withoutParkedAncestors returns the advances whose previous head is not an
+// ancestor of a tip parked for the same task. Such a head is evidence of a
+// reconciliation as good as a parked tip itself: the ref moved on from it
+// before the reconciliation that parked its descendant, with nothing
+// recording the step in between, as when move-tasks carries a straggler onto
+// the ref and then moves the tasks back over it. Every operation the previous
+// head holds is still held by the parked tip.
+//
+// It costs one rev-list over the parked tips of those tasks, bounded by the
+// current heads: the previous head is not reachable from its current head, so
+// it is listed exactly when a parked tip reaches it. A commit belongs to one
+// task's history, so a tip parked for another task cannot reach it. A walk
+// that fails proves nothing, and the advances it was asked about stay refused.
+func (r *Repository) withoutParkedAncestors(
+	ctx context.Context,
+	advances []HeadAdvance,
+	parked map[string]map[string]struct{},
+) ([]HeadAdvance, error) {
+	var input bytes.Buffer
+	var candidates int
+	for _, advance := range advances {
+		tips := parked[advance.Current.TaskID]
+		if len(tips) == 0 {
+			continue
+		}
+		candidates++
+		for tip := range tips {
+			fmt.Fprintln(&input, tip)
+		}
+	}
+	if candidates == 0 {
+		return advances, nil
+	}
+	for _, advance := range advances {
+		if len(parked[advance.Current.TaskID]) > 0 {
+			fmt.Fprintf(&input, "^%s\n", advance.Current.ObjectID)
+		}
+	}
+	output, err := r.Git(ctx, input.Bytes(), "rev-list", "--stdin")
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return advances, nil
+	}
+	reachable := make(map[string]struct{})
+	for _, line := range strings.Fields(string(output)) {
+		reachable[line] = struct{}{}
+	}
+	kept := advances[:0:0]
+	for _, advance := range advances {
+		if _, found := reachable[advance.Previous.Head]; found && len(parked[advance.Current.TaskID]) > 0 {
+			continue
+		}
+		kept = append(kept, advance)
+	}
+	return kept, nil
 }
 
 // missingPreviousHead explains a failed ancestry walk whose cause is a

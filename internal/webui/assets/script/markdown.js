@@ -81,17 +81,24 @@
       // sentence rather than as a check — the code below creates these tags and
       // no others, and the tests assert the rendered tree against this list:
       // p, h3, h4, h5, h6, strong, em, code, pre, ul, ol, li, blockquote, a,
-      // img, br. Every attribute it is allowed to set: href, rel and target on
-      // an anchor, src and alt on an image. No class, no id, no data, no style,
-      // and no event listener is ever attached to anything built here.
+      // img, br, and, only where the context asks for tables (a relic body),
+      // table, thead, tbody, tr, th and td. Every attribute it is allowed to
+      // set: href, rel and target on an anchor, src and alt on an image. No
+      // class, no id, no data, no style, and no event listener is ever
+      // attached to anything built here.
 
       // Every character of a rendering is drawn without its direction controls;
       // see withoutDirectionControls.
       function markdownText(value) { return document.createTextNode(withoutDirectionControls(value)); }
-      function markdownNode(tagName, children) {
-        const element = document.createElement(tagName);
-        if (children && children.length) element.append(...children);
+      // Children go in one at a time: a call that spread them as arguments
+      // would fail past some hundred thousand, and a long body of short lines
+      // draws that many at one level.
+      function markdownAppend(element, children) {
+        for (const child of children || []) element.append(child);
         return element;
+      }
+      function markdownNode(tagName, children) {
+        return markdownAppend(document.createElement(tagName), children);
       }
       // The attachment a reference names, or null.
       //
@@ -191,6 +198,7 @@
         const text = String(source);
         const nodes = [];
         const exhausted = new Set();
+        const found = new Map();
         let plain = "";
         let index = 0;
         function flush() {
@@ -200,11 +208,17 @@
         }
         // The next occurrence of a delimiter, remembering the ones that have run
         // out. A search that fails from here fails from anywhere later, because
-        // every later search looks at less of the string.
+        // every later search looks at less of the string. The last one found
+        // is remembered too: while it is still at or past where a search
+        // starts it is that search's answer, so a run of openers whose spans
+        // are refused does not scan the same stretch once each.
         function closerAt(mark, from) {
           if (exhausted.has(mark)) return -1;
+          const seen = found.get(mark);
+          if (seen !== undefined && seen >= from) return seen;
           const at = text.indexOf(mark, from);
           if (at < 0) exhausted.add(mark);
+          else found.set(mark, at);
           return at;
         }
         // The label of a link or an image, or null when there is not one here.
@@ -288,7 +302,7 @@
                 const label = markdownInline(span.label, context, depth + 1, false);
                 flush();
                 if (drawn) {
-                  drawn.append(...(label.length ? label : [markdownText(span.target)]));
+                  markdownAppend(drawn, label.length ? label : [markdownText(span.target)]);
                   nodes.push(drawn);
                 } else {
                   // A card, or a target this page will not link to. The words
@@ -376,11 +390,74 @@
         while (body[run] === marker) run += 1;
         return run >= length && body.slice(run).trim() === "";
       }
-      const markdownBullet = /^[ \t]{0,7}[-*+][ \t]+(.*)$/;
-      const markdownOrdered = /^[ \t]{0,7}\d{1,9}[.)][ \t]+(.*)$/;
-      const markdownHeading = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/;
-      const markdownFence = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+      // The dot in these four takes any character (the `s` flag). A line is
+      // split at CR and LF only, so it can hold a line or paragraph separator,
+      // and a dot that stopped at one would fail the pattern and have it try
+      // every way to divide the run before it.
+      const markdownBullet = /^[ \t]{0,7}[-*+][ \t]+(.*)$/s;
+      const markdownOrdered = /^[ \t]{0,7}\d{1,9}[.)][ \t]+(.*)$/s;
+      // A heading's text is taken with the blanks after it, which
+      // markdownHeadingText then drops: a lazy match that stopped before them
+      // would take the square of a long line's length.
+      const markdownHeading = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/s;
+      function markdownHeadingText(text) {
+        let end = text ? text.length : 0;
+        while (end > 0 && (text[end - 1] === " " || text[end - 1] === "\t")) end -= 1;
+        return text ? text.slice(0, end) : "";
+      }
+      const markdownFence = /^ {0,3}(`{3,}|~{3,})(.*)$/s;
       const markdownQuote = /^ {0,3}>/;
+      // One cell of a pipe table's delimiter row: dashes, with an optional
+      // colon at either end.
+      const markdownTableDelimiterCell = /^:?-+:?$/;
+      // The cells of one table row, without its outer pipes. There are no
+      // escapes in this subset, so every pipe divides.
+      function markdownTableCells(line) {
+        let row = line.trim();
+        if (row.startsWith("|")) row = row.slice(1);
+        if (row.endsWith("|")) row = row.slice(0, -1);
+        return row.split("|").map((cell) => cell.trim());
+      }
+      // Whether a line is a pipe table's delimiter row: delimiter cells
+      // between optional outer pipes, an opening pipe indented by at most
+      // three spaces. The row is cut into cells and each is judged by itself,
+      // because one pattern for the whole row has runs of blanks it can divide
+      // in many ways, and on a long line of a teammate's text it would try
+      // them all on the page's own thread.
+      function markdownIsTableDelimiter(line) {
+        const first = line.search(/\S/);
+        if (first < 0) return false;
+        if (line[first] === "|" && (first > 3 || line.slice(0, first).includes("\t"))) return false;
+        return markdownTableCells(line).every((cell) => markdownTableDelimiterCell.test(cell));
+      }
+      // Whether a table starts at this line: a row with a pipe in it, then a
+      // delimiter row of the same width. Only a context that asks for tables
+      // has them — a relic body does, and a task's description and comments do
+      // not, so what they draw is what they always drew.
+      function markdownStartsTable(lines, at, context) {
+        if (!context || context.tables !== true || at + 1 >= lines.length) return false;
+        if (!lines[at].includes("|") || !markdownIsTableDelimiter(lines[at + 1])) return false;
+        return markdownTableCells(lines[at]).length === markdownTableCells(lines[at + 1]).length;
+      }
+      // The table that starts at this line, and the line after it. A row with
+      // more cells than the header is cut to it. One with fewer is left short,
+      // not padded: padding builds rows times columns cells, so a wide header
+      // over many short rows would cost the square of the body's length. The
+      // alignment colons are read and dropped, because an alignment would be
+      // an attribute.
+      function markdownTable(lines, at, context) {
+        const width = markdownTableCells(lines[at]).length;
+        const row = (line, tag) => markdownNode("tr", markdownTableCells(line).slice(0, width).map((cell) =>
+          markdownNode(tag, cell ? markdownInline(cell, context, 0, true) : [])));
+        const head = markdownNode("thead", [row(lines[at], "th")]);
+        const rows = [];
+        let scan = at + 2;
+        while (scan < lines.length && lines[scan].trim() && lines[scan].includes("|") && !markdownStartsBlock(lines[scan])) {
+          rows.push(row(lines[scan], "td"));
+          scan += 1;
+        }
+        return { table: markdownNode("table", rows.length ? [head, markdownNode("tbody", rows)] : [head]), next: scan };
+      }
       // Whether a line begins a block other than the paragraph it is being read
       // into, which is what ends that paragraph.
       function markdownStartsBlock(line) {
@@ -417,13 +494,19 @@
             at = scan < lines.length ? scan + 1 : scan;
             continue;
           }
+          if (markdownStartsTable(lines, at, context)) {
+            const drawn = markdownTable(lines, at, context);
+            blocks.push(drawn.table);
+            at = drawn.next;
+            continue;
+          }
           const heading = markdownHeading.exec(line);
           if (heading) {
             // Two levels down, so a description's top heading is an h3 under the
             // page's own h2 and a seventh `#` is not a heading at all — it fell
             // out of the pattern above and is a paragraph.
             const level = Math.min(6, heading[1].length + 2);
-            blocks.push(markdownNode("h" + level, markdownInline(heading[2] || "", context, 0, true)));
+            blocks.push(markdownNode("h" + level, markdownInline(markdownHeadingText(heading[2]), context, 0, true)));
             at += 1;
             continue;
           }
@@ -465,7 +548,8 @@
             continue;
           }
           const paragraph = [];
-          while (at < lines.length && lines[at].trim() && !(paragraph.length && markdownStartsBlock(lines[at]))) {
+          while (at < lines.length && lines[at].trim() &&
+            !(paragraph.length && (markdownStartsBlock(lines[at]) || markdownStartsTable(lines, at, context)))) {
             paragraph.push(lines[at]);
             at += 1;
           }
@@ -478,11 +562,11 @@
       // The element is the caller's — it carries the class, the label and the
       // scrolling — and everything inside it is built here.
       function renderMarkdown(target, source, context) {
-        target.replaceChildren(...markdownBlocks(source || "", context || {}, 0));
-        return target;
+        target.replaceChildren();
+        return markdownAppend(target, markdownBlocks(source || "", context || {}, 0));
       }
       // Draws the inline half of the subset into an element: a card.
       function renderInlineMarkdown(target, source) {
-        target.replaceChildren(...markdownInlineLines(source || "", { inline: true }, true));
-        return target;
+        target.replaceChildren();
+        return markdownAppend(target, markdownInlineLines(source || "", { inline: true }, true));
       }

@@ -3,6 +3,7 @@ package gitstore
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -37,6 +38,14 @@ type MoveTasksResult struct {
 	// its history. Every task ref is one or the other, or the run fails.
 	Identical int `json:"identical"`
 	Carried   int `json:"carried"`
+	// Relics is the number of relic refs the old place holds, and
+	// RelicsIdentical and RelicsCarried count them as Identical and Carried
+	// count tasks: at the same commit at the new place, or with every
+	// operation held there under other commits or parked in this checkout.
+	// All three are absent when the old place holds no relic.
+	Relics          int `json:"relics,omitempty"`
+	RelicsIdentical int `json:"relicsIdentical,omitempty"`
+	RelicsCarried   int `json:"relicsCarried,omitempty"`
 	// Stragglers reports the operations this run found at the old place that
 	// the new place lacked and carried across, and who made them. It is
 	// absent when there were none.
@@ -64,6 +73,22 @@ type MoveTasksResult struct {
 	// first (tasksmove_backup.go). Both are absent when there were none.
 	Replaced []string `json:"replaced,omitempty"`
 	Bundles  []string `json:"bundles,omitempty"`
+	// TaskWarnings is every description-merged warning of the run: those its
+	// synchronizations with the new place reported, including those of a
+	// synchronization a later one in the same step replaced in Copy or
+	// Recopy, and one for each merge made while carrying the old place's
+	// operations. Callers lift it to the result envelope, as for SyncResult.
+	TaskWarnings []core.Warning `json:"-"`
+	// RelicWarnings is every relic warning of the run, once each: those its
+	// synchronizations with the new place reported, and those of its relic
+	// stage reading the old place (moveReadSource) that still stand once the
+	// tasks are copied, a relic-body-merged among them when it merged this
+	// checkout's save onto the old place's. Callers lift it to the result
+	// envelope beside TaskWarnings.
+	RelicWarnings []core.Warning `json:"-"`
+	// readWarnings is what the relic stage reading the old place warned of,
+	// kept until the run knows whether each still stands (standingReadWarnings).
+	readWarnings []relicWarnedAt
 }
 
 // MoveStragglers is what one run carried by operation identity.
@@ -151,6 +176,7 @@ func (r *Repository) switchRemote(name string) {
 // command (strandedPublication), and running this again carries the edit.
 func (r *Repository) MoveTasks(ctx context.Context, config core.ProjectConfig, options MoveTasksOptions) (MoveTasksResult, error) {
 	result, err := r.moveTasks(ctx, config, options)
+	r.PackMovedRelicRefs(ctx)
 	// The bundles a run wrote are reported however it ended: a person who
 	// has to look for a replaced copy needs to know where it is.
 	if backup := r.endMoveBackup(); backup != nil {
@@ -199,6 +225,7 @@ func (r *Repository) moveTasks(ctx context.Context, config core.ProjectConfig, o
 	}
 	defer r.switchRemote("")
 	defer r.setReturning("")
+	r.moveSourceKeys = core.KeySet{}
 	if err := r.beginMoveBackup(to.Name, options); err != nil {
 		return MoveTasksResult{}, r.forgetAddedRemote(ctx, setup, err)
 	}
@@ -269,7 +296,8 @@ func (r *Repository) moveTasks(ctx context.Context, config core.ProjectConfig, o
 	if err := r.moveStep("read"); err != nil {
 		return result, err
 	}
-	if err := r.moveReadSource(ctx, config, from); err != nil {
+	relicConflicts, err := r.moveReadSource(ctx, config, from, &result)
+	if err != nil {
 		return result, err
 	}
 	// Before the mark, carrying is the copy itself. Once the old place is
@@ -297,15 +325,21 @@ func (r *Repository) moveTasks(ctx context.Context, config core.ProjectConfig, o
 	if err := r.moveStep("reread"); err != nil {
 		return result, err
 	}
-	if err := r.moveReadSource(ctx, config, from); err != nil {
+	reread, err := r.moveReadSource(ctx, config, from, &result)
+	if err != nil {
 		return result, err
 	}
+	relicConflicts = append(relicConflicts, reread...)
 	carried.counting = true
 	if err := r.moveStep("recopy"); err != nil {
 		return result, err
 	}
 	result.Recopy, err = r.moveCopy(ctx, config, from, to.Name, carried, &result)
 	if err != nil {
+		return result, err
+	}
+
+	if err := r.standingReadWarnings(ctx, &result); err != nil {
 		return result, err
 	}
 
@@ -328,7 +362,16 @@ func (r *Repository) moveTasks(ctx context.Context, config core.ProjectConfig, o
 	if err := r.moveStep("verify"); err != nil {
 		return result, err
 	}
-	if err := r.verifyMovedTasks(ctx, config, from, to.Name, &result); err != nil {
+	// Both are compared before either is reported, so one refusal names
+	// every task and relic the new place lacks.
+	shortfall := &moveShortfall{}
+	if err := r.verifyMovedTasks(ctx, config, from, to.Name, &result, shortfall); err != nil {
+		return result, err
+	}
+	if err := r.verifyMovedRelics(ctx, config, from, to.Name, &result, shortfall); err != nil {
+		return result, err
+	}
+	if err := shortfall.refusal(from, to.Name); err != nil {
 		return result, err
 	}
 	result.Verified = true
@@ -345,6 +388,16 @@ func (r *Repository) moveTasks(ctx context.Context, config core.ProjectConfig, o
 	}
 	if len(carried.conflicts) > 0 {
 		return result, setAsideRefusal(from, to.Name, carried.conflicts)
+	}
+	// A relic whose local changes could not be replayed, onto the old place's
+	// history or the new place's, had its local tip parked in this checkout.
+	// The run is verified, and it reports them as a sync does, so a person
+	// looks at them before --clean-up runs.
+	for _, run := range []SyncRunResult{result.Copy, result.Recopy} {
+		relicConflicts = append(relicConflicts, run.Fetch.RelicConflicts...)
+	}
+	if len(relicConflicts) > 0 {
+		return result, core.RelicConflictError(relicConflicts)
 	}
 	return result, nil
 }
@@ -549,16 +602,41 @@ func (r *Repository) forgetAddedRemote(ctx context.Context, setup *TasksRemoteSe
 	return refusal
 }
 
-// moveReadSource reads the old place into its tracking refs. Nothing local
+// moveReadSource reads the old place into its tracking refs. No task ref
 // moves: the old place is not the project's tasks remote, so the fetch is a
-// read-only one (fetchTracking), and carrying is moveCopy's.
-func (r *Repository) moveReadSource(ctx context.Context, config core.ProjectConfig, from string) error {
+// read-only one (fetchTracking), and carrying tasks is moveCopy's.
+//
+// Relics are carried here instead, because fetchTracking reads no relic. The
+// old place's relic refs are fetched into its relic tracking namespace and
+// folded into this checkout's relic refs by the relic stage a fetch from the
+// tasks remote runs: created, fast-forwarded, or replayed onto the old
+// place's tip. Folding is safe to repeat for relics, as it is not for tasks,
+// because a relic replay skips every pack whose operations the other side
+// already holds. The next synchronization with the new place publishes what
+// moved. It returns the relic conflicts the stage parked, and adds its
+// warnings to result's.
+func (r *Repository) moveReadSource(
+	ctx context.Context, config core.ProjectConfig, from string, result *MoveTasksResult,
+) ([]core.RelicConflict, error) {
 	r.switchRemote(from)
 	_, err := r.Fetch(ctx, config)
 	if err != nil {
-		return wrapKeepingCategory("cannot read the tasks from "+from, err)
+		return nil, wrapKeepingCategory("cannot read the tasks from "+from, err)
 	}
-	return nil
+	if _, err := r.Git(ctx, nil, "fetch", "--no-tags", "--prune", "--no-auto-maintenance", from,
+		relicFetchRefspecFor(from)); err != nil {
+		return nil, core.Wrap(core.CategoryOperational, "cannot read the relics from "+from, err)
+	}
+	// The old place's relics now have tracking refs here, usually new ones.
+	r.noteRelicRefsMoved(from)
+	_, stage := r.syncFetchedRelics(ctx, config)
+	result.readWarnings = append(result.readWarnings, stage.warnedAt...)
+	for _, failure := range []error{stage.corruptError(), stage.newerWriterError(), stage.otherError()} {
+		if failure != nil {
+			return nil, wrapKeepingCategory("cannot read the relics from "+from, failure)
+		}
+	}
+	return stage.Conflicts, nil
 }
 
 // moveCopy synchronizes with the new place, carries what the old place holds
@@ -573,9 +651,9 @@ func (r *Repository) moveCopy(
 	carried *moveCarry,
 	result *MoveTasksResult,
 ) (SyncRunResult, error) {
-	run, err := r.syncDestination(ctx, config, to)
+	run, err := r.syncDestination(ctx, config, to, result)
 	if err != nil && core.CategoryOf(err) != core.CategoryConflict {
-		return run, wrapKeepingCategory("cannot copy the tasks to "+to, err)
+		return run, copyFailure(to, err)
 	}
 	changed, err := r.carryFromTracking(ctx, config, from, carried, result)
 	if err != nil {
@@ -584,9 +662,9 @@ func (r *Repository) moveCopy(
 	if !changed {
 		return run, nil
 	}
-	run, err = r.syncDestination(ctx, config, to)
+	run, err = r.syncDestination(ctx, config, to, result)
 	if err != nil && core.CategoryOf(err) != core.CategoryConflict {
-		return run, wrapKeepingCategory("cannot copy the tasks to "+to, err)
+		return run, copyFailure(to, err)
 	}
 	return run, nil
 }
@@ -595,13 +673,59 @@ func (r *Repository) moveCopy(
 // the tip it was taken on changed, or whose backup found it changed, pushed
 // nothing over it; the synchronization runs again, which reads the place
 // afresh, backs up what it holds now and leases on that, up to three times.
-// A tip that keeps changing is left for the verification to report.
-func (r *Repository) syncDestination(ctx context.Context, config core.ProjectConfig, to string) (SyncRunResult, error) {
+// A tip that keeps changing is left for the verification to report. Each
+// attempt's description-merged and relic warnings are added to result's,
+// since a merge an attempt landed is not made again by the next.
+func (r *Repository) syncDestination(
+	ctx context.Context,
+	config core.ProjectConfig,
+	to string,
+	result *MoveTasksResult,
+) (SyncRunResult, error) {
 	for attempt := 0; ; attempt++ {
 		r.switchRemote(to)
 		run, err := r.Sync(ctx, config)
+		result.TaskWarnings = append(result.TaskWarnings, run.Fetch.TaskWarnings...)
+		result.addRelicWarnings(run.Fetch.RelicWarnings)
 		if !r.takeStaleLease() || attempt == 2 {
 			return run, err
+		}
+	}
+}
+
+// standingReadWarnings adds to result's relic warnings each the relic stage
+// reading the old place reported whose relic's ref still reaches the commit
+// that stage moved it to. The copy step that follows can move the ref to the
+// new place's history instead, as when the new place already holds this
+// checkout's save: the read step's merge then does not stand, and the copy
+// step's synchronization reports the merge that does. So does every later
+// run's read step, which merges this checkout's save onto the old place's
+// again only for the copy step to move the ref back. A ref whose history
+// cannot be read keeps its warnings: saying a merge was made that a later
+// step replaced is better than not saying one was made that stands, and the
+// report is no reason to fail a run whose copy is done. Only a cancelled run
+// returns an error.
+func (r *Repository) standingReadWarnings(ctx context.Context, result *MoveTasksResult) error {
+	for _, warned := range result.readWarnings {
+		stands, err := r.onLocalHistory(ctx, relicRefPrefix+warned.relicID, warned.next)
+		if err != nil && ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if stands || err != nil {
+			result.addRelicWarnings(warned.warnings)
+		}
+	}
+	result.readWarnings = nil
+	return nil
+}
+
+// addRelicWarnings adds each of warnings that result does not hold yet. A
+// later step of the run meets what an earlier one did, and a warning it
+// reports again says nothing new.
+func (result *MoveTasksResult) addRelicWarnings(warnings []core.Warning) {
+	for _, warning := range warnings {
+		if !slices.Contains(result.RelicWarnings, warning) {
+			result.RelicWarnings = append(result.RelicWarnings, warning)
 		}
 	}
 }
@@ -790,8 +914,9 @@ func (r *Repository) carryFromTracking(
 	if err != nil {
 		return false, err
 	}
+	var merged []core.Warning
 	for _, taskID := range byIdentity {
-		update, err := r.carryTask(ctx, config, from, taskID, canonical[taskID], source[taskID], parked[taskID],
+		update, warnings, err := r.carryTask(ctx, config, from, taskID, canonical[taskID], source[taskID], parked[taskID],
 			parkedIndexes[taskID], dependencies, carried, result)
 		if err != nil {
 			return false, err
@@ -799,6 +924,7 @@ func (r *Repository) carryFromTracking(
 		if update != nil {
 			updates = append(updates, *update)
 		}
+		merged = append(merged, warnings...)
 	}
 	if len(updates) == 0 {
 		return configChanged, nil
@@ -806,12 +932,15 @@ func (r *Repository) carryFromTracking(
 	if err := r.updateCanonicalRefsFromValidated(ctx, config, canonicalRefs, updates); err != nil {
 		return false, err
 	}
+	// Only now have the refs moved onto the merges.
+	result.TaskWarnings = append(result.TaskWarnings, merged...)
 	return true, nil
 }
 
 // carryTask applies onto this checkout's history of one task the operations
 // the old place holds for it and this checkout lacks, skipping those already
-// set aside here. It returns the canonical ref update to make, if any.
+// set aside here. It returns the canonical ref update to make, if any, and the
+// description-merged warnings that hold once that update has landed.
 func (r *Repository) carryTask(
 	ctx context.Context,
 	config core.ProjectConfig,
@@ -822,19 +951,19 @@ func (r *Repository) carryTask(
 	dependencies map[string][]string,
 	carried *moveCarry,
 	result *MoveTasksResult,
-) (*canonicalRefUpdate, error) {
+) (*canonicalRefUpdate, []core.Warning, error) {
 	chains, err := r.completeTaskChains(ctx, config, []TaskHead{{TaskID: taskID, ObjectID: mine.Head}})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if chains[0] == nil {
-		return nil, core.Errorf(core.CategoryCorruptData,
+		return nil, nil, core.Errorf(core.CategoryCorruptData,
 			"this checkout cannot read the whole history of task %s, so %s's copy of it was not carried", taskID, from)
 	}
 	var exclude map[string]struct{}
 	held := heldOperations{}
 	if err := held.recordChain(chains[0]); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if checkpoint, ok := chains[0][0].Operation.Checkpoint(); ok {
 		exclude = operationIDSet(checkpoint.CompactedOperations)
@@ -846,19 +975,21 @@ func (r *Repository) carryTask(
 	// counted as held and its task reported carried.
 	sourceChains, err := r.completeTaskChains(ctx, config, []TaskHead{{TaskID: taskID, ObjectID: theirs.Head}})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, commit := range sourceChains[0] {
 		if _, err := held.match(taskID, commit.ObjectID, commit.Operation); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
+	// A pack whose only operations this history lacks are merges of an edit
+	// it holds is held (operationAccount.covers), and is not carried.
 	missing, err := r.operationsNotIn(ctx, config, taskID, theirs.Head, mine.Head, exclude)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(missing) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	// What this checkout parked earlier is set aside, not missing: a person
@@ -866,7 +997,7 @@ func (r *Repository) carryTask(
 	// if it were new.
 	setAside, err := r.parkedAccount(ctx, config, taskID, parkedHeads)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var pending []OperationCommit
 	var aside []string
@@ -883,11 +1014,11 @@ func (r *Repository) carryTask(
 		// The second copy of a run finds what its first one parked.
 		for _, earlier := range result.SetAside {
 			if earlier.TaskID == taskID {
-				return nil, nil
+				return nil, nil, nil
 			}
 		}
 		result.SetAside = append(result.SetAside, MoveSetAside{TaskID: taskID, Title: mine.State.Task.Title, Operations: aside})
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	// The replay adds what it writes to held, so whether a pack was carried
@@ -899,10 +1030,10 @@ func (r *Repository) carryTask(
 	replay, failure, err := r.replayOperations(ctx, config, taskID, mine, pending, false,
 		mine.Operation.HistoryGeneration, dependencies, held)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if failure != nil {
-		return nil, wrapKeepingCategory(fmt.Sprintf("cannot carry task %s from %s", taskID, from), failure)
+		return nil, nil, wrapKeepingCategory(fmt.Sprintf("cannot carry task %s from %s", taskID, from), failure)
 	}
 	processed := replay.replayed + replay.skipped
 	for _, commit := range pending[:processed] {
@@ -932,9 +1063,14 @@ func (r *Repository) carryTask(
 		})
 	}
 	if update.Next == update.Expected && update.ParkedRef == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
-	return update, nil
+	var warnings []core.Warning
+	for range replay.merges {
+		// The other edit is the old place's, the one being carried.
+		warnings = append(warnings, core.DescriptionMergedWarning(taskID, from))
+	}
+	return update, warnings, nil
 }
 
 // parkedAccount is the operations this checkout holds parked for one task.
@@ -990,6 +1126,17 @@ func (r *Repository) carryConfig(ctx context.Context, config core.ProjectConfig,
 			return false, nil
 		}
 		if _, err := r.Git(ctx, nil, "merge-base", "--is-ancestor", localHead, remoteHead); err != nil {
+			// The old place's configuration is not combined, but its keys are
+			// still this project's: a teammate may have added one there and
+			// created tasks or relics under it, which the verification and
+			// the clean-up must count as this project's (moveKeySet). Only
+			// this case reads the old place's configuration, so a move whose
+			// configuration has not diverged starts no Git process for it.
+			record, err := r.readConfigRecordAt(ctx, config, tracking, remoteHead)
+			if err != nil {
+				return false, wrapKeepingCategory("cannot read the configuration "+from+" holds", err)
+			}
+			r.moveSourceKeys = record.State.KeySet(config.Key)
 			result.Config = "not-carried"
 			return false, nil
 		}
@@ -1292,18 +1439,26 @@ func (r *Repository) markTasksReturned(ctx context.Context, to, from string) (st
 }
 
 // verifyMovedTasks lists both places afresh and requires the new place to
-// hold, for every task the old place holds, every one of its operation IDs,
-// or to have it set aside in this checkout. Equal commits are counted without
+// hold, for every one of this project's tasks the old place holds, every one
+// of its operation IDs, or to have it set aside in this checkout. A ref whose
+// name is not one of this project's task IDs (ownsWorkbookRef) is another
+// project's, or no project's, and is left out: the move neither carries nor
+// counts it, and says nothing about it. Equal commits are counted without
 // reading anything: a commit ID names the whole history below it. Everything
 // else is compared by operation ID, because a task carried by replay holds
-// the same operations under other commits. A history at the new place that
-// records an operation twice fails the run too.
-func (r *Repository) verifyMovedTasks(ctx context.Context, config core.ProjectConfig, from, to string, result *MoveTasksResult) error {
+// the same operations under other commits. A description merge the new place
+// does not record counts as held when the edit it merged is held there
+// (operationAccount.covers): a replay there merged that edit itself. A history at the
+// new place that records an operation twice fails the run too.
+func (r *Repository) verifyMovedTasks(
+	ctx context.Context, config core.ProjectConfig, from, to string, result *MoveTasksResult, shortfall *moveShortfall,
+) error {
 	for _, remote := range []string{from, to} {
 		if _, err := r.Git(ctx, nil, "fetch", "--no-tags", "--prune", "--no-auto-maintenance", remote,
-			"+"+taskRefPrefix+"*:"+remoteTaskRefPrefixFor(remote)+"*"); err != nil {
-			return core.Wrap(core.CategoryOperational, "cannot list the task refs "+remote+" holds", err)
+			"+"+taskRefPrefix+"*:"+remoteTaskRefPrefixFor(remote)+"*", relicFetchRefspecFor(remote)); err != nil {
+			return core.Wrap(core.CategoryOperational, "cannot list the task and relic refs "+remote+" holds", err)
 		}
+		r.noteRelicRefsMoved(remote)
 	}
 	source, err := r.trackingRefHeads(ctx, remoteTaskRefPrefixFor(from))
 	if err != nil {
@@ -1313,12 +1468,18 @@ func (r *Repository) verifyMovedTasks(ctx context.Context, config core.ProjectCo
 	if err != nil {
 		return err
 	}
+	keys, err := r.moveKeySet(ctx, config)
+	if err != nil {
+		return err
+	}
 	names := make([]string, 0, len(source))
 	for name := range source {
-		names = append(names, name)
+		if keys.owns(taskRefPrefix + name) {
+			names = append(names, name)
+		}
 	}
 	sort.Strings(names)
-	result.Tasks = len(source)
+	result.Tasks = len(names)
 	result.Identical, result.Carried = 0, 0
 
 	var differing []string
@@ -1399,12 +1560,319 @@ func (r *Repository) verifyMovedTasks(ctx context.Context, config core.ProjectCo
 			result.Carried++
 		}
 	}
-	if len(missing) > 0 {
+	shortfall.add(missing, keys.unseen(taskRefPrefix, names, destination))
+	return nil
+}
+
+// moveVerificationError is the refusal of a move whose verification found the
+// new place lacking something of this project's that the old place holds.
+// Running move-tasks again carries it, unless it is under a key only the old
+// place's diverged configuration has (unseen): nothing carries a task or a
+// relic under a key this checkout does not have, so the person is told to add
+// each such key here first, and retire again one the old place has retired.
+func moveVerificationError(from, to string, missing []string, unseen []unseenKey) error {
+	if len(missing) == 0 {
+		return nil
+	}
+	if len(unseen) == 0 {
 		return core.Errorf(core.CategoryConflict,
 			"%s does not hold everything %s holds: %s; run workbook move-tasks again",
 			to, from, strings.Join(missing, "; "))
 	}
+	names := make([]string, 0, len(unseen))
+	var commands []string
+	for _, key := range unseen {
+		names = append(names, key.key)
+		commands = append(commands, "workbook key add "+key.key)
+		if key.retired {
+			commands = append(commands, "workbook key retire "+key.key)
+		}
+	}
+	noun, verb := "project key", "it"
+	if len(names) > 1 {
+		noun, verb = "project keys", "them"
+	}
+	return core.Errorf(core.CategoryConflict,
+		"%s does not hold everything %s holds: %s; %s's configuration has %s %s, which this checkout's does not "+
+			"because the two configurations have diverged, so nothing under %s was carried; "+
+			"run %s here, then workbook move-tasks again",
+		to, from, strings.Join(missing, "; "), from, noun, strings.Join(names, ", "), verb,
+		strings.Join(commands, ", then "))
+}
+
+// moveShortfall is what the verification found the new place lacking, tasks
+// first and then relics, and the keys only the old place's configuration has
+// among them.
+type moveShortfall struct {
+	missing []string
+	unseen  []unseenKey
+}
+
+func (shortfall *moveShortfall) add(missing []string, unseen []unseenKey) {
+	shortfall.missing = append(shortfall.missing, missing...)
+	for _, key := range unseen {
+		if !slices.Contains(shortfall.unseen, key) {
+			shortfall.unseen = append(shortfall.unseen, key)
+		}
+	}
+}
+
+func (shortfall *moveShortfall) refusal(from, to string) error {
+	sort.Slice(shortfall.unseen, func(i, j int) bool { return shortfall.unseen[i].key < shortfall.unseen[j].key })
+	return moveVerificationError(from, to, shortfall.missing, shortfall.unseen)
+}
+
+// moveKeys is the key set a move decides ownership by: this checkout's, and,
+// when the configuration at the place left has diverged from it, that
+// configuration's too (Repository.moveSourceKeys). A key the old place's own
+// configuration has is this project's key even when this checkout has not
+// seen it, so its tasks and relics are counted, verified and never left
+// behind unmentioned, and the clean-up deletes nothing while they are not
+// carried.
+type moveKeys struct {
+	own, source core.KeySet
+}
+
+// moveKeySet is this checkout's key set joined with the old place's, for the
+// move running now or the clean-up after it. It starts no Git process beyond
+// the memoized read of this checkout's.
+func (r *Repository) moveKeySet(ctx context.Context, config core.ProjectConfig) (moveKeys, error) {
+	own, err := r.keySet(ctx, config)
+	if err != nil {
+		return moveKeys{}, err
+	}
+	return moveKeys{own: own, source: r.moveSourceKeys}, nil
+}
+
+// owns is ownsWorkbookRef against either set.
+func (keys moveKeys) owns(ref string) bool {
+	return ownsWorkbookRef(keys.own, ref) || (!keys.source.IsZero() && ownsWorkbookRef(keys.source, ref))
+}
+
+// unseenKey is a key only the old place's configuration has.
+type unseenKey struct {
+	key     string
+	retired bool
+}
+
+// unseen is every key, in order, that only the old place's configuration has
+// and that names one of names (under prefix) the destination lacks.
+func (keys moveKeys) unseen(prefix string, names []string, destination map[string]string) []unseenKey {
+	if keys.source.IsZero() {
+		return nil
+	}
+	found := map[string]bool{}
+	for _, name := range names {
+		if _, held := destination[name]; held || ownsWorkbookRef(keys.own, prefix+name) {
+			continue
+		}
+		var key string
+		if prefix == relicRefPrefix {
+			key, _, _ = core.ParseRelicID(name)
+		} else {
+			key, _, _ = core.ParseTaskID(name)
+		}
+		state, _ := keys.source.State(key)
+		found[key] = state == core.KeyStateRetired
+	}
+	unseen := make([]unseenKey, 0, len(found))
+	for key, retired := range found {
+		unseen = append(unseen, unseenKey{key: key, retired: retired})
+	}
+	sort.Slice(unseen, func(i, j int) bool { return unseen[i].key < unseen[j].key })
+	return unseen
+}
+
+// ownsWorkbookRef reports whether a move concerns ref: every ref outside the
+// task and relic namespaces, and, inside them, a ref whose name is one of this
+// project's task or relic IDs under any key it has, active or retired, which
+// is the rule a fetch reads a ref as this project's by. The name alone
+// decides, so nothing is read. A ref it rejects is another project's, or a
+// name that fits no project, and a move leaves it where it is.
+func ownsWorkbookRef(keys core.KeySet, ref string) bool {
+	if name, found := strings.CutPrefix(ref, taskRefPrefix); found {
+		return keys.RequireOwned(name) == nil
+	}
+	if name, found := strings.CutPrefix(ref, relicRefPrefix); found {
+		return keys.OwnsRelic(name)
+	}
+	return true
+}
+
+// verifyMovedRelics proves, after verifyMovedTasks has fetched both places'
+// relic refs into their tracking namespaces, that the new place holds every
+// operation of every relic the old place holds, or that this checkout holds
+// it in a parked relic tip. A relic at the same commit at both places counts
+// as identical without reading anything. For any other, the commits of the
+// old place's history that neither the new place's history nor a parked tip
+// reaches are read, and each operation in them must be found by ID in the
+// commits on the other side that the old place's history does not reach,
+// except a body merge derived from a save found there (core.RelicPackHeldBy).
+// A name under the relic namespace that is not one of this project's relic
+// IDs (ownsWorkbookRef) is left out, as verifyMovedTasks leaves such a task
+// ref out, and --clean-up leaves it at the old place.
+func (r *Repository) verifyMovedRelics(
+	ctx context.Context, config core.ProjectConfig, from, to string, result *MoveTasksResult, shortfall *moveShortfall,
+) error {
+	source, err := r.trackingRefHeads(ctx, relicTrackingRefPrefixFor(from))
+	if err != nil {
+		return err
+	}
+	destination, err := r.trackingRefHeads(ctx, relicTrackingRefPrefixFor(to))
+	if err != nil {
+		return err
+	}
+	keys, err := r.moveKeySet(ctx, config)
+	if err != nil {
+		return err
+	}
+	names := make([]string, 0, len(source))
+	var missing []string
+	for name := range source {
+		if keys.owns(relicRefPrefix + name) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	result.Relics, result.RelicsIdentical, result.RelicsCarried = len(names), 0, 0
+
+	var parked map[string][]string
+	for _, name := range names {
+		have, found := destination[name]
+		if found && have == source[name] {
+			result.RelicsIdentical++
+			continue
+		}
+		if parked == nil {
+			if parked, err = r.parkedRelicTips(ctx); err != nil {
+				return err
+			}
+		}
+		others := append([]string{}, parked[name]...)
+		if found {
+			others = append(others, have)
+		}
+		lacking, err := r.relicChangesNotHeld(ctx, config, name, source[name], others)
+		if err != nil {
+			return wrapKeepingCategory(fmt.Sprintf("cannot compare relic %s at %s and %s", name, from, to), err)
+		}
+		if lacking > 0 {
+			missing = append(missing, fmt.Sprintf("relic %s (lacks %d change(s))", name, lacking))
+			continue
+		}
+		result.RelicsCarried++
+	}
+	shortfall.add(missing, keys.unseen(relicRefPrefix, names, destination))
 	return nil
+}
+
+// parkedRelicTips is every parked relic tip in this checkout, by relic ID.
+func (r *Repository) parkedRelicTips(ctx context.Context) (map[string][]string, error) {
+	records, err := r.relicRefRecords(ctx, relicParkedRefPrefix)
+	if err != nil {
+		return nil, err
+	}
+	tips := map[string][]string{}
+	for _, record := range records {
+		relicID, _, found := strings.Cut(strings.TrimPrefix(record.name, relicParkedRefPrefix), "/")
+		if found && record.symbolicTarget == "" {
+			tips[relicID] = append(tips[relicID], record.objectID)
+		}
+	}
+	return tips, nil
+}
+
+// relicChangesNotHeld counts the commits of the relic's history at tip whose
+// operations are not all held by the histories at others. A commit others
+// reach is held. Any other is held when every operation ID it records is
+// held by ID on the other side: recorded by a commit others reach that tip
+// does not, or listed as replaced by a checkpoint others reach, since a
+// checkpoint holds by ID every operation it lists.
+//
+// A checkpoint at tip's side is the one operation that records no one's
+// change: it stands for the operations it lists. It is held when its own ID
+// is held, or when every operation it lists is held, so a checkpoint that was
+// superseded without being listed (two compactions of the same history, or
+// one a fetch dropped) holds nothing the other side lacks. Every other
+// operation, a real change, is held only when the other side records it or
+// a checkpoint there lists it, and a commit counts as held when
+// core.RelicPackHeldBy says so: a body merge the other side does not record
+// is held when the save it merged is, since a replay there merged that save
+// itself.
+func (r *Repository) relicChangesNotHeld(ctx context.Context, config core.ProjectConfig, relicID, tip string, others []string) (int, error) {
+	exclusive := func(include string, exclude []string) ([]string, error) {
+		input := include + "\n"
+		for _, objectID := range exclude {
+			input += "^" + objectID + "\n"
+		}
+		output, err := r.Git(ctx, []byte(input), "rev-list", "--stdin")
+		if err != nil {
+			return nil, err
+		}
+		return strings.Fields(string(output)), nil
+	}
+	theirs, err := exclusive(tip, others)
+	if err != nil || len(theirs) == 0 {
+		return 0, err
+	}
+	held := map[string]struct{}{}
+	for _, other := range others {
+		commits, err := exclusive(other, []string{tip})
+		if err != nil {
+			return 0, err
+		}
+		packs, err := r.relicChainPacks(ctx, config, relicID, commits)
+		if err != nil {
+			return 0, err
+		}
+		for _, pack := range packs {
+			for _, operation := range pack.Operations {
+				held[operation.ID] = struct{}{}
+			}
+		}
+		// A checkpoint can only be a root, so the roots are every checkpoint
+		// other reaches, the ones tip reaches too among them.
+		roots, err := r.Git(ctx, nil, "rev-list", "--max-parents=0", other)
+		if err != nil {
+			return 0, err
+		}
+		rootPacks, err := r.relicChainPacks(ctx, config, relicID, strings.Fields(string(roots)))
+		if err != nil {
+			return 0, err
+		}
+		for _, pack := range rootPacks {
+			if summary, ok := pack.Checkpoint(); ok {
+				for _, id := range summary.CompactedOperations {
+					held[id] = struct{}{}
+				}
+			}
+		}
+	}
+	allHeld := func(ids []string) bool {
+		for _, id := range ids {
+			if _, found := held[id]; !found {
+				return false
+			}
+		}
+		return true
+	}
+	packs, err := r.relicChainPacks(ctx, config, relicID, theirs)
+	if err != nil {
+		return 0, err
+	}
+	lacking := 0
+	for _, pack := range packs {
+		if summary, ok := pack.Checkpoint(); ok {
+			if _, found := held[pack.Operations[0].ID]; !found && !allHeld(summary.CompactedOperations) {
+				lacking++
+			}
+			continue
+		}
+		if !core.RelicPackHeldBy(pack, func(id string) bool { _, found := held[id]; return found }) {
+			lacking++
+		}
+	}
+	return lacking, nil
 }
 
 // trackingRefHeads lists one tracking namespace by task ID, without reading
@@ -1539,6 +2007,26 @@ func (r *Repository) checkMoveFinished(ctx context.Context, to core.TasksRemoteS
 		}
 		return notMoved(place)
 	}
+}
+
+// copyFailure says which place the tasks could not be copied to, and why. A
+// command prints only the outermost message of a refusal that is not
+// operational, and "cannot copy the tasks" alone names neither the task or
+// relic nor the reason, so the reason is said in that message. A refusal about
+// the tasks remote is left wrapped: a command finds it by its type and says it
+// as written.
+func copyFailure(to string, err error) error {
+	message := "cannot copy the tasks to " + to
+	category := core.CategoryOf(err)
+	if category == "" || category == core.CategoryOperational {
+		return wrapKeepingCategory(message, err)
+	}
+	for current := err; current != nil; current = errors.Unwrap(current) {
+		if typed, ok := current.(*core.Error); ok && typed.TasksRemote != nil {
+			return wrapKeepingCategory(message, err)
+		}
+	}
+	return core.Errorf(category, "%s: %v", message, err)
 }
 
 // wrapKeepingCategory adds context to err without changing its exit code.

@@ -150,7 +150,7 @@ func deepestPositionals(root commandMetadata) commandMetadata {
 // leaving the options behind for a scan that only understands options.
 func trimPositionals(metadata commandMetadata, args []string) []string {
 	for range metadata.Positionals {
-		if len(args) == 0 || !isRequiredFirstArgument(args[0]) {
+		if len(args) == 0 || !isRequiredFirstArgument(args[0]) && args[0] != "-" {
 			break
 		}
 		args = args[1:]
@@ -803,10 +803,13 @@ var commandSchemas = map[string]commandMetadata{
 			"checkpoint, after a backup bundle of the copy is written, as compact writes one;\n" +
 			"--no-backup and --backup <path> work as they do for compact.\n\n" +
 			"With --clean-up, once the move is complete and verified, it does to the place\n" +
-			"the tasks left what `workbook reset --remote` does there: it writes a bundle of\n" +
-			"that place's Workbook refs, unless --no-backup, and deletes every one of them\n" +
-			"but the moved marker. A move that stops early, or sets an edit aside, cleans\n" +
-			"nothing; run `workbook reset --remote <name>` afterwards instead.\n\n" +
+			"the tasks left what `workbook reset --remote` does there, for this project's\n" +
+			"refs only: it writes a bundle of them, unless --no-backup, and deletes them,\n" +
+			"keeping the moved marker. A task or relic ref there that is not this project's,\n" +
+			"another project's or a name that fits no project, is left there, unbundled.\n" +
+			"A move that stops early, or sets an edit aside, cleans\n" +
+			"nothing; run `workbook move-tasks --clean-up` again afterwards, which also\n" +
+			"finishes a clean-up a host stopped by refusing deletions.\n\n" +
 			"It refuses a new place that is the same repository as the old one, however its\n" +
 			"address is spelled, and one that holds branches unless --allow-branches is given\n" +
 			"or it is the remote named origin and holds this checkout's code; a moved\n" +
@@ -817,7 +820,7 @@ var commandSchemas = map[string]commandMetadata{
 		Options: []optionMetadata{
 			{Name: "from", Kind: stringFlag, Value: "<remote>", Description: "the Git remote the tasks are in now (default: the place the moved markers lead to)"},
 			{Name: "allow-branches", Kind: boolFlag, Description: "accept a tasks remote that holds branches; never a mirror of the code repository"},
-			{Name: "clean-up", Kind: boolFlag, Description: "after a verified move, delete the Workbook refs at the place left, all but its moved marker"},
+			{Name: "clean-up", Kind: boolFlag, Description: "after a verified move, delete this project's Workbook refs at the place left, all but its moved marker"},
 			{Name: "no-backup", Kind: boolFlag, Description: "write no backup bundle of the copies a move back replaces or a clean-up deletes"},
 			{Name: "backup", Kind: stringFlag, Value: "<path>", Description: "write the backup bundle here, or into this directory"},
 			{Name: "json", Kind: boolFlag, Description: "emit JSON"},
@@ -844,7 +847,10 @@ var commandSchemas = map[string]commandMetadata{
 			"With --remote it deletes that remote's refs under refs/workbook/ instead: the\n" +
 			"only Workbook command that deletes shared refs. At a place the tasks moved away\n" +
 			"from it keeps refs/workbook/project, which carries the moved marker, so a\n" +
-			"checkout still on old settings is still refused and told where the tasks went.\n" +
+			"checkout still on old settings is still refused and told where the tasks went,\n" +
+			"and deletes every other Workbook ref there, another project's task and relic\n" +
+			"refs included, without asking; `workbook move-tasks --clean-up` deletes only\n" +
+			"this project's.\n" +
 			"A remote that holds the project's tasks is wiped only when --confirm names it\n" +
 			"again, and always after the bundle is written. A checkout that still holds the\n" +
 			"tasks publishes them back to a wiped remote on its next sync.\n\n" +
@@ -858,6 +864,279 @@ var commandSchemas = map[string]commandMetadata{
 			{Name: "backup", Kind: stringFlag, Value: "<path>", Description: "write the backup bundle here, or into this directory"},
 			{Name: "discard-unpublished", Kind: boolFlag, Description: "with --no-backup, remove work that exists only in this checkout"},
 			{Name: "json", Kind: boolFlag, Description: "emit JSON"},
+		},
+	},
+	"relic": {
+		Name:     "relic",
+		Synopsis: "workbook relic <command> [options]",
+		Description: "Create, read and change relics: records that hold specs, plans, decisions and similar material as named parts.\n\n" +
+			"A relic ID looks like " + helpProjectKey + "-R-01M9… and a part is addressed as <relic>#<part>. Any\n" +
+			"unambiguous prefix of either works. Relics are shared through the tasks remote\n" +
+			"(origin unless configured) as tasks are: a command that changes a relic fetches\n" +
+			"first and publishes the relic after, unless --no-sync is given or auto-sync is off.",
+		Positionals:     []string{"<command>"},
+		SubcommandOrder: []string{"create", "list", "show", "diff", "update", "migrate", "delete", "restore", "retire", "unretire", "export"},
+		Subcommands: map[string]commandMetadata{
+			"create": {
+				Name:     "create",
+				Synopsis: "workbook relic create [<title>] [--type <type>] [--set <name>=<value>]... [--set-json <name>=<json>]... [--from-file <file>] [--no-sync] [--json]",
+				Description: "Create a relic.\n\n" +
+					"Without --from-file the title and --type are both required and the relic has\n" +
+					"no parts. --set stores a property as text and --set-json as any JSON value, as\n" +
+					"on relic update; one command names a property once. With --from-file, the relic\n" +
+					"is created from a whole workbook.relic document, as relic export writes one,\n" +
+					"with new IDs and the document's properties; a title or --type given here\n" +
+					"replaces the document's.\n\n" +
+					"A relic is checked against its type's newest schema. Until the project saves\n" +
+					"its own, spec and plan have the built-ins workbook:spec:1 and workbook:plan:1,\n" +
+					"which require a status, as in --set status=draft.",
+				Positionals: []string{"[<title>]"},
+				Options: []optionMetadata{
+					{Name: "type", Kind: stringFlag, Value: "<type>", Description: "relic type, such as spec or plan"},
+					{Name: "set", Kind: stringFlag, Value: "<name>=<value>", Description: "set a property to text"},
+					{Name: "set-json", Kind: stringFlag, Value: "<name>=<json>", Description: "set a property to a JSON value"},
+					{Name: "from-file", Kind: stringFlag, Value: "<file>", Description: "create from a whole relic in one JSON document (- reads standard input)"},
+					{Name: "no-sync", Kind: boolFlag, Description: "skip synchronizing refs with the tasks remote (origin unless configured)"},
+					{Name: "json", Kind: boolFlag, Description: "emit JSON"},
+				},
+			},
+			"list": {
+				Name:     "list",
+				Synopsis: "workbook relic list [--type <type>] [--retired] [--all] [--linked-to <task|relic[#part]>] [--behind] [--json]",
+				Description: "List relics in ID order, which is the order they were created in under one\n" +
+					"project key. Retired relics are left out unless --retired or --all is given,\n" +
+					"and deleted relics unless --all is given.\n\n" +
+					"--linked-to lists only the relics that link to a task, a relic or a part of one,\n" +
+					"each with its links to it. A link to a part counts as a link to its relic.\n\n" +
+					"--behind lists only the relics behind their type's newest schema version: those\n" +
+					"naming an older version, or none, of a type that has one.",
+				Options: []optionMetadata{
+					{Name: "type", Kind: stringFlag, Value: "<type>", Description: "show only relics of this type"},
+					{Name: "retired", Kind: boolFlag, Description: "include retired relics, each marked retired"},
+					{Name: "all", Kind: boolFlag, Description: "include retired and deleted relics, each marked"},
+					{Name: "linked-to", Kind: stringFlag, Value: "<task|relic[#part]>", Description: "show only relics that link to this task, relic or part"},
+					{Name: "behind", Kind: boolFlag, Description: "show only relics behind their type's newest schema version"},
+					{Name: "json", Kind: boolFlag, Description: "emit JSON"},
+				},
+			},
+			"show": {
+				Name:     "show",
+				Synopsis: "workbook relic show <relic>[#<part>] [--body] [--removed] [--history [--limit <n> | --all]] [--json]",
+				Description: "Show a relic, or one of its parts.\n\n" +
+					"Bodies are left out unless --body is given. With <relic>#<part> and --body,\n" +
+					"and without --json, only that part's body is written: byte for byte into a file\n" +
+					"or a pipe, and with control characters replaced on a terminal.\n\n" +
+					"--history lists the recorded changes instead, oldest first, the last ten unless\n" +
+					"--limit or --all is given: each change's time, author and operations, and for\n" +
+					"<relic>#<part> only the changes to that part, with every version of its body. A\n" +
+					"save from an out-of-date version is listed and marked as not applied.",
+				Positionals: []string{"<relic>[#<part>]"},
+				Options: []optionMetadata{
+					{Name: "body", Kind: boolFlag, Description: "include body text"},
+					{Name: "removed", Kind: boolFlag, Description: "include removed parts"},
+					{Name: "history", Kind: boolFlag, Description: "list this relic's changes, or one part's"},
+					{Name: "limit", Kind: stringFlag, Value: "<n>", Description: "show this many recent changes"},
+					{Name: "all", Kind: boolFlag, Description: "show every change"},
+					{Name: "json", Kind: boolFlag, Description: "emit JSON"},
+				},
+			},
+			"diff": {
+				Name:     "diff",
+				Synopsis: "workbook relic diff <relic>[#<part>] [<version> [<version>]] [--context <n>|all] [--json]",
+				Description: "Compare two versions of a relic, or of one part, line by line and field by field.\n\n" +
+					"A version is the ID of a change, as relic show --history lists it, or an\n" +
+					"unambiguous prefix of one; a Git commit ID is not a version. With two versions\n" +
+					"the first is compared with the second. With one, it is compared with the current\n" +
+					"relic. With none, the latest change is shown, for a part the latest change to it.\n" +
+					"The address and the versions come before the options.",
+				Positionals: []string{"<relic>[#<part>]", "[<version>]", "[<version>]"},
+				Options: []optionMetadata{
+					{Name: "context", Kind: stringFlag, Value: "<n>|all", Description: "lines of context around each change (3 unless given), or all"},
+					{Name: "json", Kind: boolFlag, Description: "emit JSON"},
+				},
+			},
+			"update": {
+				Name: "update",
+				// One form per kind of change. They combine freely in one command;
+				// a merged line would not show which part options follow which
+				// group option.
+				Synopsis: "workbook relic update <relic> [--title <title>] [--set <name>=<value>]... [--set-json <name>=<json>]... [--clear <name>]... [--no-sync] [--json]\n" +
+					"workbook relic update <relic> --add-part --part-type <type> [--field <name>=<value>]... [--field-json <name>=<json>]... [--body-file <file> [--body-format <label>]] [--before <part> | --after <part>] [--no-sync]\n" +
+					"workbook relic update <relic> --part <part> [--field <name>=<value>]... [--field-json <name>=<json>]... [--clear-field <name>]... [--body-file <file> [--body-format <label>] [--base <version>]] [--no-sync]\n" +
+					"workbook relic update <relic> --move-part <part> (--before <part> | --after <part>) [--no-sync]\n" +
+					"workbook relic update <relic> [--remove-part <part>]... [--restore-part <part>]... [--no-sync]\n" +
+					"workbook relic update <relic> [--link <task|relic[#part]> [--from <part>] --rel <rel> [--pointer <json object>]]... [--unlink <link>]... [--no-sync]",
+				Description: "Change a relic. Every change given in one command is recorded together, or none is.\n\n" +
+					"--add-part, --part, --move-part, --remove-part and --restore-part each start a group,\n" +
+					"and the part options after one belong to it. Changes apply in the order given.\n" +
+					"--title, --set, --set-json and --clear always act on the relic, wherever they are typed.\n" +
+					"After --part, --clear still removes a property of the relic; --clear-field removes a field of the part.\n\n" +
+					"Saving a body over an existing one needs --base <version>, the version shown by\n" +
+					"\"workbook relic show <relic>#<part>\". A save from an older version is merged onto the\n" +
+					"version the body is at now when the two changed different lines. When they overlap,\n" +
+					"nothing is saved and the command exits 8 with the three texts; save again from that version.\n\n" +
+					"A part's first body takes its format label from the file's ending. A save over a body\n" +
+					"keeps the label the body has. --body-format sets the label in either case.\n\n" +
+					"--set and --field store text. --set-json and --field-json store any JSON value.\n" +
+					"One command names a property once, and a field of a part once; naming one twice is refused.\n\n" +
+					"--link starts a group too: it links the relic, or with --from one of its parts, to a task,\n" +
+					"a relic or a part of one, named by --rel, such as implemented-by. --pointer adds a JSON\n" +
+					"object saying where in the target the link points, such as a quote or a time.\n" +
+					"Linking what is already linked changes nothing.\n" +
+					"--unlink removes one link, named by the ID relic show lists.",
+				Positionals: []string{"<relic>"},
+				Options: []optionMetadata{
+					{Name: "title", Kind: stringFlag, Value: "<title>", Description: "set the relic's title"},
+					{Name: "set", Kind: stringFlag, Value: "<name>=<value>", Description: "set a property to text"},
+					{Name: "set-json", Kind: stringFlag, Value: "<name>=<json>", Description: "set a property to a JSON value"},
+					{Name: "clear", Kind: stringFlag, Value: "<name>", Description: "remove a property"},
+					{Name: "add-part", Kind: boolFlag, Description: "add a part, described by the part options after it"},
+					{Name: "part-type", Kind: stringFlag, Value: "<type>", Description: "the new part's type, such as section or decision"},
+					{Name: "field", Kind: stringFlag, Value: "<name>=<value>", Description: "set a field of the part to text"},
+					{Name: "field-json", Kind: stringFlag, Value: "<name>=<json>", Description: "set a field of the part to a JSON value"},
+					{Name: "clear-field", Kind: stringFlag, Value: "<name>", Description: "remove a field of the part"},
+					{Name: "body-file", Kind: stringFlag, Value: "<file>", Description: "save this file's contents as the part's body"},
+					{Name: "body-format", Kind: stringFlag, Value: "<label>", Description: "body format, such as md, instead of the file's ending or the label the body has; empty for none"},
+					{Name: "base", Kind: stringFlag, Value: "<version>", Description: "the body version this save starts from"},
+					{Name: "before", Kind: stringFlag, Value: "<part>", Description: "put the part before this one"},
+					{Name: "after", Kind: stringFlag, Value: "<part>", Description: "put the part after this one"},
+					{Name: "part", Kind: stringFlag, Value: "<part>", Description: "change this part with the part options after it"},
+					{Name: "move-part", Kind: stringFlag, Value: "<part>", Description: "move this part to where --before or --after says"},
+					{Name: "remove-part", Kind: stringFlag, Value: "<part>", Description: "remove this part; --restore-part brings it back"},
+					{Name: "restore-part", Kind: stringFlag, Value: "<part>", Description: "restore this removed part"},
+					{Name: "link", Kind: stringFlag, Value: "<task|relic[#part]>", Description: "link to this task, relic or part, with --rel and, from one part, --from"},
+					{Name: "from", Kind: stringFlag, Value: "<part>", Description: "make the link from this part instead of the whole relic"},
+					{Name: "rel", Kind: stringFlag, Value: "<rel>", Description: "the link's relationship, such as implemented-by; a new link's relationship must be one of " +
+						strings.Join(core.DefaultRelicRelationNames(), ", ") + ", or one the relic's schema adds in links.relationships"},
+					{Name: "pointer", Kind: stringFlag, Value: "<json object>", Description: "where in the target the link points, such as a quote or a time"},
+					{Name: "unlink", Kind: stringFlag, Value: "<link>", Description: "remove this link"},
+					{Name: "no-sync", Kind: boolFlag, Description: "skip synchronizing refs with the tasks remote (origin unless configured)"},
+					{Name: "json", Kind: boolFlag, Description: "emit JSON"},
+				},
+			},
+			"migrate": {
+				Name:     "migrate",
+				Synopsis: "workbook relic migrate <relic> --to <N|type|type@N|built-in name> [--no-sync] [--json]",
+				Description: "Move a relic to another schema version.\n\n" +
+					"--to takes N, for version N of the relic's type; <type>, for that type's newest\n" +
+					"version, or an open relic when the type has no schema; <type>@N; or a built-in\n" +
+					"schema's name, such as workbook:spec:1. N and <type>@N name the project's own\n" +
+					"versions; a type with none has its built-in, if any, as its newest version. An\n" +
+					"older version may be the target. The whole relic, its removed parts aside, must\n" +
+					"fit the version it moves to. Moving to the version it already names changes\n" +
+					"nothing.",
+				Positionals: []string{"<relic>"},
+				Options: []optionMetadata{
+					{Name: "to", Kind: stringFlag, Value: "<N|type|type@N|built-in name>", Description: "the version to move to: N, <type>, <type>@N or a built-in schema's name"},
+					{Name: "no-sync", Kind: boolFlag, Description: "skip synchronizing refs with the tasks remote (origin unless configured)"},
+					{Name: "json", Kind: boolFlag, Description: "emit JSON"},
+				},
+			},
+			"delete": {
+				Name:        "delete",
+				Synopsis:    "workbook relic delete <relic> [--no-sync] [--json]",
+				Description: "Delete a relic. Its history is kept, and relic restore brings it back.",
+				Positionals: []string{"<relic>"},
+				Options: []optionMetadata{
+					{Name: "no-sync", Kind: boolFlag, Description: "skip synchronizing refs with the tasks remote (origin unless configured)"},
+					{Name: "json", Kind: boolFlag, Description: "emit JSON"},
+				},
+			},
+			"restore": {
+				Name:        "restore",
+				Synopsis:    "workbook relic restore <relic> [--no-sync] [--json]",
+				Description: "Restore a deleted relic.",
+				Positionals: []string{"<relic>"},
+				Options: []optionMetadata{
+					{Name: "no-sync", Kind: boolFlag, Description: "skip synchronizing refs with the tasks remote (origin unless configured)"},
+					{Name: "json", Kind: boolFlag, Description: "emit JSON"},
+				},
+			},
+			"retire": {
+				Name:     "retire",
+				Synopsis: "workbook relic retire <relic> [--no-sync] [--json]",
+				Description: "Retire a relic that is no longer relevant. It keeps its content and can still\n" +
+					"be read and changed, but leaves relic list unless --retired or --all is given.\n" +
+					"relic unretire takes the mark off.",
+				Positionals: []string{"<relic>"},
+				Options: []optionMetadata{
+					{Name: "no-sync", Kind: boolFlag, Description: "skip synchronizing refs with the tasks remote (origin unless configured)"},
+					{Name: "json", Kind: boolFlag, Description: "emit JSON"},
+				},
+			},
+			"unretire": {
+				Name:        "unretire",
+				Synopsis:    "workbook relic unretire <relic> [--no-sync] [--json]",
+				Description: "Take a relic's retired mark off.",
+				Positionals: []string{"<relic>"},
+				Options: []optionMetadata{
+					{Name: "no-sync", Kind: boolFlag, Description: "skip synchronizing refs with the tasks remote (origin unless configured)"},
+					{Name: "json", Kind: boolFlag, Description: "emit JSON"},
+				},
+			},
+			"export": {
+				Name:     "export",
+				Synopsis: "workbook relic export <relic> [--json]",
+				Description: "Write a relic, with its live parts and their bodies, as one workbook.relic\n" +
+					"document that relic create --from-file reads. A compacted relic also lists the\n" +
+					"parts whose content compaction dropped, which create leaves out.",
+				Positionals: []string{"<relic>"},
+				Options: []optionMetadata{
+					{Name: "json", Kind: boolFlag, Description: "emit JSON"},
+				},
+			},
+		},
+	},
+	"schema": {
+		Name:     "schema",
+		Synopsis: "workbook schema <command> [options]",
+		Description: "Read and save the project's relic schemas, which say what each relic type holds.\n\n" +
+			"Schemas are project settings, recorded in their own synchronized history and\n" +
+			"shared with everyone who fetches. Saving one adds a version to its type, and\n" +
+			"every version is kept: a relic names the version it was written under and is\n" +
+			"checked against it when it is saved, until relic migrate moves it to another.\n" +
+			"The types spec and plan have a built-in schema, named workbook:<type>:<n>, until\n" +
+			"the project saves its own. A type with no schema accepts anything. Reading or\n" +
+			"synchronizing a relic never refuses it for not fitting its schema.",
+		Positionals:     []string{"<command>"},
+		SubcommandOrder: []string{"list", "show", "put"},
+		Subcommands: map[string]commandMetadata{
+			"list": {
+				Name:     "list",
+				Synopsis: "workbook schema list [--json]",
+				Description: "List the relic types that have a schema, with each one's newest version, or its\n" +
+					"built-in schema where the project has saved none.",
+				Options: []optionMetadata{{Name: "json", Kind: boolFlag, Description: "emit JSON"}},
+			},
+			"show": {
+				Name:     "show",
+				Synopsis: "workbook schema show <type|built-in name> [--version <n>] [--json]",
+				Description: "Show a relic type's schema: its newest version, or the one --version names. A\n" +
+					"type with no version of the project's own shows its built-in, if it has one.\n" +
+					"A built-in schema's name, such as workbook:spec:1, shows that built-in, also\n" +
+					"after the project has saved its own; it takes no --version.",
+				Positionals: []string{"<type|built-in name>"},
+				Options: []optionMetadata{
+					{Name: "version", Kind: stringFlag, Value: "<n>", Description: "show this version instead of the newest"},
+					{Name: "json", Kind: boolFlag, Description: "emit JSON"},
+				},
+			},
+			"put": {
+				Name:     "put",
+				Synopsis: "workbook schema put <type> <file|-> [--no-sync] [--no-docs] [--json]",
+				Description: "Save the schema in a file (- reads standard input) as a relic type's next\n" +
+					"version.\n\n" +
+					"A reference to another type's definition is fixed to that type's newest version.\n" +
+					"Saving the schema the newest version already holds changes nothing. Where two\n" +
+					"people save a version for one type at once, both are kept, and the one that\n" +
+					"synchronizes second takes the next number.",
+				Positionals: []string{"<type>", "<file|->"},
+				Options: []optionMetadata{
+					{Name: "no-sync", Kind: boolFlag, Description: "skip synchronizing refs with the tasks remote (origin unless configured)"},
+					{Name: "no-docs", Kind: boolFlag, Description: "skip regenerating .workbook/guidelines.md"},
+					{Name: "json", Kind: boolFlag, Description: "emit JSON"},
+				},
+			},
 		},
 	},
 	"hooks": {
@@ -955,6 +1234,8 @@ var commandSchemas = map[string]commandMetadata{
 		// combinations the command rejects.
 		Synopsis: "workbook compact [--done-only [<duration>] | --deleted-only [<duration>]] [--since <duration>] " +
 			"[--keep-attachments] [--no-backup | --backup <path>] [--dry-run] [--no-sync] [--json]\n" +
+			"workbook compact --relics [--retired-only | --deleted-only] [--dry-run] [--backup <path> | --no-backup] " +
+			"[--no-sync] [--json]\n" +
 			"workbook compact --adopt <task> [--discard-local] [--no-backup | --backup <path>] [--json]",
 		Description: "Replace the history of Done and Deleted tasks with one checkpoint each.\n\n" +
 			"A real run first writes a verified backup bundle of the history it drops.\n" +
@@ -962,6 +1243,12 @@ var commandSchemas = map[string]commandMetadata{
 			"given. A duration such as 30d limits the run to tasks that finished more\n" +
 			"than that long ago. --dry-run reports what a run would do and changes\n" +
 			"nothing.\n\n" +
+			"--relics compacts relics instead of tasks: each retired or deleted relic's\n" +
+			"history becomes one checkpoint, which drops the content of removed parts, or\n" +
+			"of every part of a deleted relic. It writes the backup bundle first, and\n" +
+			"publishes each checkpoint. --retired-only or --deleted-only narrows the\n" +
+			"selection; a --deleted-only duration, --since, --done-only,\n" +
+			"--keep-attachments and --adopt do not apply.\n\n" +
 			"--adopt <task> settles one task a compaction left stuck: one origin\n" +
 			"compacted while this clone had changes that would not replay onto it, or\n" +
 			"one this clone compacted and deleted while origin changed it. It fetches,\n" +
@@ -969,13 +1256,15 @@ var commandSchemas = map[string]commandMetadata{
 			"version, after saving the local history to a bundle.",
 		Options: []optionMetadata{
 			{Name: "done-only", Kind: optionalStringFlag, Value: "[<duration>]", Description: "compact only Done tasks, optionally only those done longer ago than this"},
-			{Name: "deleted-only", Kind: optionalStringFlag, Value: "[<duration>]", Description: "compact only Deleted tasks, optionally only those deleted longer ago than this"},
+			{Name: "deleted-only", Kind: optionalStringFlag, Value: "[<duration>]", Description: "compact only Deleted tasks, optionally only those deleted longer ago than this; with --relics, only deleted relics, with no duration"},
+			{Name: "relics", Kind: boolFlag, Description: "compact retired and deleted relics instead of tasks"},
+			{Name: "retired-only", Kind: boolFlag, Description: "with --relics, compact only retired relics"},
 			{Name: "since", Kind: stringFlag, Value: "<duration>", Description: "compact only tasks that became Done or Deleted longer ago than this"},
 			{Name: "keep-attachments", Kind: boolFlag, Description: "keep attachment contents in the checkpoints"},
 			{Name: "no-backup", Kind: boolFlag, Description: "write no backup bundle"},
 			{Name: "backup", Kind: stringFlag, Value: "<path>", Description: "write the backup bundle here, or into this directory"},
 			{Name: "dry-run", Kind: boolFlag, Description: "report what would be compacted and change nothing"},
-			{Name: "no-sync", Kind: boolFlag, Description: "skip synchronizing task refs with the tasks remote (origin unless configured)"},
+			{Name: "no-sync", Kind: boolFlag, Description: "skip synchronizing refs with the tasks remote (origin unless configured)"},
 			{Name: "adopt", Kind: stringFlag, Value: "<task>", Description: "settle one task a compaction left stuck, retrying the replay"},
 			{Name: "discard-local", Kind: boolFlag, Description: "with --adopt, take the tasks remote's version after saving the local history to a bundle"},
 			{Name: "json", Kind: boolFlag, Description: "emit JSON"},
@@ -1002,7 +1291,7 @@ var commandSchemas = map[string]commandMetadata{
 }
 
 var commandOrder = []string{
-	"setup", "create", "list", "show", "update", "delete", "restore", "move", "depend", "free", "next", "rebuild", "validate", "compact", "version", "fetch", "push", "sync", "move-tasks", "reset", "status", "priority", "key", "config", "docs", "hooks", "serve", "completion",
+	"setup", "create", "list", "show", "update", "delete", "restore", "move", "depend", "free", "next", "rebuild", "validate", "compact", "version", "fetch", "push", "sync", "move-tasks", "reset", "relic", "schema", "status", "priority", "key", "config", "docs", "hooks", "serve", "completion",
 }
 
 type commandFlagSet struct {

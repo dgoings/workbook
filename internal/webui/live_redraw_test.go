@@ -302,7 +302,7 @@ func TestClientRedrawsTheThemeWhenTheAccentChanges(t *testing.T) {
 	saved := core.DisplaySettings{Name: "Atlas", PrimaryColor: "#7f1a4b", TextColor: "#3b2a1a"}
 	runConfigClient(t, "redrawing the theme on a save", vocabulary, "head-1", `
   vocabularyRead = `+configuredVocabularyJSON(t, vocabulary, "head-9")+`;
-  await openStatuses();
+  await openBoardSettings();
 
   const before = boardThemeStyle.textContent;
   displayField("primaryColor").value = "#7f1a4b";

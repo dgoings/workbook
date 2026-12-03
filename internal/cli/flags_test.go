@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dgoings/workbook/internal/core"
+	"github.com/dgoings/workbook/internal/testrepo"
 )
 
 func TestGlobalHelpListsHelpAndTopLevelCommands(t *testing.T) {
@@ -92,14 +93,16 @@ func TestCommandHelp(t *testing.T) {
 			options:     []string{"full", "json"},
 		},
 		{
-			// Two forms, the second lined up under the first.
+			// Three forms, the later ones lined up under the first.
 			name:   "compact",
 			target: []string{"compact"},
 			synopsis: "Usage: workbook compact [--done-only [<duration>] | --deleted-only [<duration>]] " +
 				"[--since <duration>] [--keep-attachments] [--no-backup | --backup <path>] [--dry-run] [--no-sync] [--json]\n" +
+				"       workbook compact --relics [--retired-only | --deleted-only] [--dry-run] " +
+				"[--backup <path> | --no-backup] [--no-sync] [--json]\n" +
 				"       workbook compact --adopt <task> [--discard-local] [--no-backup | --backup <path>] [--json]\n",
 			options: []string{
-				"done-only", "deleted-only", "since", "keep-attachments", "no-backup", "backup",
+				"done-only", "deleted-only", "relics", "retired-only", "since", "keep-attachments", "no-backup", "backup",
 				"dry-run", "no-sync", "adopt", "discard-local", "json",
 			},
 		},
@@ -228,9 +231,11 @@ func TestHelpMetadataMatchesSchemas(t *testing.T) {
 		"setup":    {"key": stringFlag, "no-docs": boolFlag, "no-sync": boolFlag, "skill-dir": stringFlag, "no-skill": boolFlag, "force": boolFlag, "tasks-only": stringFlag, "json": boolFlag},
 		"config":   {},
 		"docs":     {},
+		"schema":   {},
 		"status":   {},
 		"priority": {},
 		"key":      {},
+		"relic":    {},
 		"create":   {"description": stringFlag, "status": stringFlag, "priority": stringFlag, "due": stringFlag, "key": stringFlag, "label": stringFlag, "no-sync": boolFlag, "json": boolFlag},
 		"list":     {"status": stringFlag, "priority": stringFlag, "key": stringFlag, "label": stringFlag, "find": stringFlag, "all": boolFlag, "overdue": boolFlag, "due-before": stringFlag, "sort": stringFlag, "json": boolFlag},
 		"show": {
@@ -266,6 +271,7 @@ func TestHelpMetadataMatchesSchemas(t *testing.T) {
 		"validate": {"full": boolFlag, "json": boolFlag},
 		"compact": {
 			"done-only": optionalStringFlag, "deleted-only": optionalStringFlag, "since": stringFlag,
+			"relics": boolFlag, "retired-only": boolFlag,
 			"keep-attachments": boolFlag, "no-backup": boolFlag, "backup": stringFlag,
 			"dry-run": boolFlag, "no-sync": boolFlag, "adopt": stringFlag, "discard-local": boolFlag, "json": boolFlag,
 		},
@@ -332,5 +338,31 @@ func assertInOrder(t *testing.T, output string, values []string) {
 			t.Errorf("output = %q, %q appears before its predecessor", output, value)
 		}
 		previous = index
+	}
+}
+
+// relic --help gives its example ID in the project's own key, and still works,
+// with a sensible example, where there is no project to read one from.
+func TestRelicHelpExampleUsesTheProjectKey(t *testing.T) {
+	t.Parallel()
+	repository := testrepo.New(t)
+	if code, _, stderr := run(t, repository, "setup", "--key", "AW"); code != 0 {
+		t.Fatalf("setup code = %d; stderr = %q", code, stderr)
+	}
+	for _, args := range [][]string{{"relic", "--help"}, {"help", "relic"}} {
+		code, stdout, stderr := run(t, repository, args...)
+		if code != 0 || stderr != "" || !strings.Contains(stdout, "A relic ID looks like AW-R-01M9… and") || strings.Contains(stdout, "WB-R-") {
+			t.Fatalf("%v in a project keyed AW = (%d, %q, %q), want the example in its key", args, code, stdout, stderr)
+		}
+	}
+
+	outside := t.TempDir()
+	code, stdout, stderr := run(t, outside, "relic", "--help")
+	if code != 0 || stderr != "" || !strings.Contains(stdout, "A relic ID looks like WB-R-01M9… and") {
+		t.Fatalf("relic --help outside a repository = (%d, %q, %q), want the help with a WB example", code, stdout, stderr)
+	}
+	if code, stdout, stderr := run(t, testrepo.New(t), "relic", "--help"); code != 0 || stderr != "" ||
+		!strings.Contains(stdout, "A relic ID looks like WB-R-01M9… and") {
+		t.Fatalf("relic --help in a repository with no project = (%d, %q, %q), want the help with a WB example", code, stdout, stderr)
 	}
 }

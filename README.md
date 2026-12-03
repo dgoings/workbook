@@ -146,6 +146,53 @@ every project in the user configuration; the
 policy layers, divergence reconciliation, and the explicit `fetch`, `push`,
 and `sync` commands.
 
+Workbook also keeps relics: records for specs, plans and decisions, each made
+of typed parts with fields and bodies. `workbook relic` creates, shows and
+edits them. Relics are shared with the tasks: `workbook fetch`, `push` and
+`sync` carry them, a relic command synchronizes the relic it changes, and a
+fresh clone gets them from `workbook setup`. A task command's own
+synchronization carries no relic, so run `workbook sync` or `workbook fetch` to
+get the latest ones. Two clones' changes to one relic
+are combined. Two saves over one body version that changed different lines are
+[merged](docs/reference.md#merged-bodies). What cannot be combined, such as two
+saves that changed the same lines or an edit to a relic deleted elsewhere, is
+reported as a [relic conflict](docs/reference.md#a-relic-conflict) that keeps
+the change that did not apply. A relic, or one of its
+parts, links to a task, a relic or a part of a relic with `workbook relic update
+<relic> --link <task|relic[#part]> --rel <rel>`, and an optional `--pointer` says
+where in the target it points. A link is followed from both ends: `workbook relic
+show` lists links going out and coming in, `workbook relic list --linked-to
+<task|relic[#part]>` lists what links to something, and `workbook show <task>`
+lists the relics that link to a task; see [Links](docs/reference.md#links).
+The generated `.workbook/guidelines.md` and the Workbook skill teach agents to
+use them: to find the relics linked to their task, read one part with `workbook relic show
+<relic>#<part> --body --json`, and save an edit with `--base` naming the
+version they read; see [Relics for agents](docs/reference.md#relics-for-agents).
+`workbook relic show <relic> --history` lists the changes to a
+relic or one of its parts, and `workbook relic diff <relic>` compares two of
+its versions; see [History and diffs](docs/reference.md#history-and-diffs).
+The `spec` and `plan` types each have a [built-in schema](docs/reference.md#built-in-schemas),
+so every project checks them with no setup until it saves its own.
+A project can give a relic type a versioned schema with `workbook schema put
+<type> <file>`, and a relic save is then checked against the version the relic
+names; `workbook relic migrate <relic> --to <target>` moves it to another, and
+`workbook relic list --behind` finds those behind. A schema guides honest tools
+and is not a security boundary; see
+[Relic schemas](docs/reference.md#relic-schemas).
+`workbook relic retire <relic>` takes a relic that is no longer in use out of
+`relic list`, and `workbook relic unretire` brings it back; see
+[Retiring a relic](docs/reference.md#retiring-a-relic).
+`workbook compact --relics`, run by hand, replaces the history of retired and
+deleted relics with one checkpoint each, after saving it to a backup bundle,
+and keeps every link into them resolving; see
+[Compacting relics](docs/reference.md#compacting-relics).
+[The web board](docs/reference.md#relics-on-the-board) shows relics, read only,
+and its settings page's **Relics** sub-page lists, shows and saves relic
+schemas; see [Relic schemas on the board](docs/reference.md#relic-schemas-on-the-board).
+Upgrade every Workbook on a machine before creating relics there,
+because a `workbook reset` run by a Workbook from before relics can lose a
+change not yet published. See [Relics](docs/reference.md#relics).
+
 ## Target workflows
 
 ### Solo development
@@ -158,8 +205,10 @@ Team members explicitly share task refs through the repository's `origin`
 remote. Workbook fetches only its private task namespace, validates current
 task tips and their safe ancestry relationships in isolated tracking refs, and
 leaves the checked-out code branch untouched. Local work that `origin` does not
-have is replayed onto the fetched tip and published; the few concurrent
-situations Workbook will not decide are reported rather than resolved for you.
+have is replayed onto the fetched tip and published, and a task description both
+sides changed on different lines is
+[merged](docs/reference.md#merged-descriptions); the few concurrent situations
+Workbook will not decide are reported rather than resolved for you.
 A team can require synchronization by committing a tracked project policy that
 outranks personal preferences.
 
@@ -219,8 +268,9 @@ from the code, move the tasks to a repository of their own first: `workbook
 config set tasks-remote tasks --url <address>`, then `workbook move-tasks`,
 then commit `.workbook/config.json`; everyone else runs `workbook setup` after
 pulling it. The tasks move back the same way, with `workbook config unset
-tasks-remote` and `workbook move-tasks`. Add `--clean-up` to remove the copies the move leaves at
-the old place, keeping only the marker that points to the new one. See [Keep the tasks in their own repository](docs/hosting.md#keep-the-tasks-in-their-own-repository).
+tasks-remote` and `workbook move-tasks`. Add `--clean-up` to remove the copies of this project's tasks and relics the
+move leaves at the old place, keeping the marker that points to the new one
+and any other project's task and relic refs there. See [Keep the tasks in their own repository](docs/hosting.md#keep-the-tasks-in-their-own-repository).
 
 The board works on a phone. On a screen that narrow it shows one column at a
 time, under a row of the columns' names and counts, and a task's page takes
@@ -233,6 +283,14 @@ its own window with its own sign-in unless "Open as Web App" is switched off
 when adding it; switch it off to have it open in the browser. Neither has been tried
 on a real phone. See [On a phone](docs/reference.md#on-a-phone).
 
+The board's **Relics** page has a sidebar of the project's relics, searchable by
+title and filterable by type, beside the open relic with its parts, links,
+history and diffs, and a task's page lists the relics that link
+to it. All of it is read only. **Open in new tab** shows one body by itself under
+a browser sandbox, which keeps an HTML body's scripts from reading or changing
+the board; a file saved from there and opened from disk has no such protection.
+See [Relics on the board](docs/reference.md#relics-on-the-board).
+
 Any board, hosted or not, shows an edit its sync had to set aside because a
 conflicting change reached the remote first: the card says so, and the task's
 page shows the edit until somebody copies it back or dismisses it.
@@ -244,18 +302,20 @@ Workbook separates its data model, transport, and query engine:
 - **Operation model** — task history is a chain of immutable, append-only
   operations with tip checkpoints; deletes are tombstones, and history is
   inspectable and mergeable. `workbook compact`, run by hand, replaces the
-  history of Done and Deleted tasks with one new checkpoint commit each, after
-  saving the old history to a local backup bundle; it changes no existing
-  commit. `workbook reset`, also run by hand, removes Workbook's refs and
-  caches from one checkout, or its refs from one remote, after saving them to a
-  bundle: to start a checkout over, to clear the copies a move left behind, or
-  to [leave Workbook](docs/reference.md#leaving-workbook).
+  history of Done and Deleted tasks, or with `--relics` of retired and deleted
+  relics, with one new checkpoint commit each, after saving the old history to a
+  local backup bundle; it changes no existing commit. `workbook reset`, also
+  run by hand, removes Workbook's refs and caches from one checkout, or its refs
+  from one remote, after saving them to a bundle: to start a checkout over, to
+  clear the copies a move left behind, or to
+  [leave Workbook](docs/reference.md#leaving-workbook).
 - **Git storage** — operations live in tool-private refs under
   `refs/workbook/`, synchronized explicitly and only with `origin`. Task state
   never touches the checked-out code branch.
 - **SQLite projection** — a disposable materialized view accelerates reads and
-  filtering; it can be deleted at any time and rebuilt entirely from Git refs,
-  which remain canonical.
+  filtering of tasks and relics; it can be deleted at any time and rebuilt
+  entirely from Git refs, which remain canonical. It holds no relic body text:
+  a body is read from Git by its object ID when it is shown.
 
 [docs/architecture.md](docs/architecture.md) covers the storage model in
 detail: ref layout, operation packs, concurrency and synchronization
@@ -272,6 +332,9 @@ directory:
 ```sh
 scripts/benchmark.sh
 ```
+
+`scripts/benchmark.sh --relics` runs the relic family instead, on a set of
+1,000 relics; its setup takes minutes.
 
 Reports are descriptive — no thresholds, no pass/fail — and name the commit
 they measured; comparing a run's report with an earlier one is how a baseline

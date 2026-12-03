@@ -1038,7 +1038,7 @@ func runStatusMutation(
 	if position := result.Change.Position; position != nil {
 		position.Order = after.Order(plan.change.Status) + 1
 	}
-	docs, docsErr := regenerateGuidelines(session, after, session.service.Priorities, session.service.KeySet(), noDocs)
+	docs, docsErr := regenerateGuidelines(ctx, session, after, session.service.Priorities, session.service.KeySet(), noDocs)
 	result.Docs = docs
 	writeStatusMutation(stdout, stderr, command, result, session, docsErr, jsonMode)
 	return nil
@@ -1746,7 +1746,9 @@ func writeStatusMutation(
 	writeSyncReport(stdout, &session.report)
 	writeConflicts(stdout, session.conflicts)
 	writeConfigConflicts(stdout, session.report.configConflicts)
+	writeRelicConflicts(stdout, session.relicConflicts)
 	writeWarnings(stderr, warnings)
+	writeRelicWarnings(stderr, session.relicWarnings)
 	writeIdentityWarning(stderr, session.report.Identity)
 	writeConfigWarning(stderr, session.report.Config)
 }
@@ -1765,7 +1767,8 @@ func writeStatusEnvelope(
 		Data:           result,
 		Conflict:       session.conflicts,
 		ConfigConflict: session.report.configConflicts,
-		Warnings:       warnings,
+		RelicConflict:  session.relicConflicts,
+		Warnings:       withRelicWarnings(warnings, session.relicWarnings),
 		Sync:           &session.report,
 	}
 	_ = json.NewEncoder(stdout).Encode(envelope)

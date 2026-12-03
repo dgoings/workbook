@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -103,6 +104,20 @@ type browserPage struct {
 	// answers what it found beside the script's own result: the result is
 	// then {"page": <the script's value>, "manifest": <Page.getAppManifest>}.
 	Manifest bool
+	// Opened, when set, follows a page that Script opens in a window of its
+	// own. Script is then evaluated as if a reader's click ran it, so the
+	// browser lets it open a window.
+	Opened *openedPage
+}
+
+// openedPage is a window the page's script opened: Script is evaluated in it
+// once its address holds URL, and Then is evaluated back in the first page
+// after that. The result is then {"page": <Script's value>, "opened": <the
+// opened page's value>, "then": <Then's value>}.
+type openedPage struct {
+	URL    string
+	Script string
+	Then   string
 }
 
 // browserLaunches caps how many Chromes the package runs at once. The layout
@@ -179,14 +194,24 @@ func driveBrowser(node, chrome, profile, base string, page browserPage, deadline
 		arguments = append([]string{"--no-sandbox"}, arguments...)
 	}
 	browser := exec.Command(chrome, arguments...)
+	// Chrome's helper processes hold its stderr too, and can outlive it for a
+	// moment; the wait for Chrome does not wait longer than this for them.
+	var browserSaid bytes.Buffer
+	browser.Stderr = &browserSaid
+	browser.WaitDelay = 2 * time.Second
 	if err := browser.Start(); err != nil {
 		return nil, fmt.Errorf("start Chrome: %w", err)
 	}
 	// Stopped before this returns, and so before the profile directory is
 	// removed: Windows cannot remove it while Chrome still holds it open.
+	browserGone := make(chan error, 1)
+	go func() { browserGone <- browser.Wait() }()
+	reaped := false
 	defer func() {
-		_ = browser.Process.Kill()
-		_ = browser.Wait()
+		if !reaped {
+			_ = browser.Process.Kill()
+			<-browserGone
+		}
 	}()
 
 	request, err := json.Marshal(map[string]any{
@@ -202,6 +227,7 @@ func driveBrowser(node, chrome, profile, base string, page browserPage, deadline
 		"beforeLoad": page.BeforeLoad,
 		"reload":     page.Reload,
 		"manifest":   page.Manifest,
+		"opened":     page.Opened,
 	})
 	if err != nil {
 		return nil, err
@@ -222,6 +248,20 @@ func driveBrowser(node, chrome, profile, base string, page browserPage, deadline
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			stderr = string(exit.Stderr)
+		}
+		// A driver that failed because Chrome went away fails a moment before
+		// Chrome's exit can be collected, so it is given that moment. A Chrome
+		// that crashed or was killed by the system is the machine's failure,
+		// not the page's, and the report has to let a reader tell the two apart.
+		select {
+		case gone := <-browserGone:
+			reaped = true
+			said := browserSaid.String()
+			if len(said) > 4000 {
+				said = said[len(said)-4000:]
+			}
+			stderr += fmt.Sprintf("\nChrome had exited by itself (%v); its last words were:\n%s", gone, said)
+		case <-time.After(2 * time.Second):
 		}
 		return nil, fmt.Errorf("measure %s at %dx%d: %w\n%s", page.Path, page.Width, page.Height, err, stderr)
 	}
@@ -296,6 +336,31 @@ const phoneInput = ` + "`" + `
 })();
 ` + "`" + `;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Finds the page another page opened, by its address, and evaluates
+// opened.Script in it.
+async function evaluateInOpened(port, openerID, opened) {
+  let found = null;
+  for (let attempt = 0; attempt < 400 && !found; attempt++) {
+    try {
+      const targets = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
+      found = targets.find((candidate) => candidate.type === "page" && candidate.id !== openerID && candidate.url.includes(opened.URL));
+    } catch (_) {}
+    if (!found) await sleep(50);
+  }
+  if (!found) throw new Error("no page was opened at " + opened.URL);
+  const socket = new WebSocket(found.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = () => reject(new Error("the opened page's DevTools socket did not open")); });
+  const answer = new Promise((resolve) => { socket.onmessage = (event) => { const message = JSON.parse(event.data); if (message.id === 1) resolve(message); }; });
+  socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: opened.Script, awaitPromise: true, returnByValue: true } }));
+  const message = await answer;
+  socket.close();
+  if (message.error) throw new Error(message.error.message);
+  if (message.result.exceptionDetails) {
+    const details = message.result.exceptionDetails;
+    throw new Error((details.exception && details.exception.description) || details.text);
+  }
+  return message.result.result.value === undefined ? null : message.result.result.value;
+}
 (async () => {
   if (typeof WebSocket !== "function") throw new Error("this node has no WebSocket client; node 22 or later is needed");
   let port = "";
@@ -317,6 +382,15 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   let next = 0;
   const pending = new Map();
   const waiters = [];
+  // A socket Chrome closes leaves every answer below waiting for ever, and a
+  // node with nothing left to wait for exits 0 having printed nothing. So a
+  // close before the answer is written is reported as the failure it is.
+  let answering = false;
+  socket.onclose = (event) => {
+    if (answering) return;
+    process.stderr.write("Chrome closed the DevTools socket (code " + event.code + (event.reason ? ", " + event.reason : "") + ") before the page answered\n");
+    process.exit(1);
+  };
   socket.onmessage = (event) => {
     const message = JSON.parse(event.data);
     if (message.method === "Runtime.bindingCalled" && message.params.name === "__workbookTouch") {
@@ -394,8 +468,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const loaded = once("Page.loadEventFired");
   await send("Page.navigate", { url: request.url });
   await loaded;
-  const evaluate = async (expression) => {
-    const evaluated = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+  const evaluate = async (expression, userGesture = false) => {
+    const evaluated = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture });
     if (evaluated.exceptionDetails) {
       const details = evaluated.exceptionDetails;
       throw new Error((details.exception && details.exception.description) || details.text);
@@ -422,12 +496,22 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     await reloaded;
   }
   const manifest = request.manifest ? await send("Page.getAppManifest", {}) : null;
-  const evaluated = await evaluate(request.expression);
+  const evaluated = await evaluate(request.expression, !!request.opened);
   if (request.screenshot) {
     const shot = await send("Page.captureScreenshot", { format: "png" });
     fs.writeFileSync(request.screenshot, Buffer.from(shot.data, "base64"));
   }
   const value = evaluated.result.value === undefined ? null : evaluated.result.value;
+  if (request.opened) {
+    const valueOf = (result) => result.result.value === undefined ? null : result.result.value;
+    const opened = await evaluateInOpened(port, target.id, request.opened);
+    const then = request.opened.Then ? valueOf(await evaluate(request.opened.Then)) : null;
+    answering = true;
+    process.stdout.write(JSON.stringify({ page: value, opened, then }));
+    socket.close();
+    process.exit(0);
+  }
+  answering = true;
   process.stdout.write(JSON.stringify(request.manifest ? { page: value, manifest } : value));
   socket.close();
   process.exit(0);
@@ -435,10 +519,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 `
 
 // pageGeometryHelpers is prepended to a page script: waitFor polls until a
-// condition holds, and box reads an element's rectangle as plain numbers.
+// condition holds, for fifteen seconds unless the caller allows longer, and
+// box reads an element's rectangle as plain numbers.
 const pageGeometryHelpers = `
-const waitFor = async (check, what) => {
-  const deadline = Date.now() + 15000;
+const waitFor = async (check, what, within = 15000) => {
+  const deadline = Date.now() + within;
   while (!check()) {
     if (Date.now() > deadline) throw new Error("timed out waiting for " + what);
     await new Promise((resolve) => setTimeout(resolve, 25));

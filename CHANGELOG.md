@@ -25,6 +25,369 @@ version order rather than at the top; a heading no newer than the previous
 release counts as no entry, so it never blocks the next release. See
 [Patch releases to an older line](CONTRIBUTING.md#patch-releases-to-an-older-line).
 
+## Unreleased
+
+Workbook has a second kind of record, the relic, for specs, plans, decisions
+and similar material. A relic has a title, a type, properties and an ordered
+list of parts, and a part has a type, fields and an optional body. Relics are
+shared through the tasks remote as tasks are, can link to tasks, and are taught
+to agents by the generated guidelines and the skill. The web board shows relics
+and cannot change them. A relic can be retired, and `workbook compact --relics`
+compacts retired and deleted relics. Upgrade
+every Workbook on a machine before creating one; see Compatibility across
+versions below.
+
+### Added
+- **The board's relic pages have a sidebar.** Every `/relics` address lists the
+  relics beside the open one, newest change first. Opening a relic, or following
+  a link to one, leaves the sidebar where it is and marks the relic. A search
+  field narrows the sidebar by title as you type, with a count and a **Clear**
+  control, and the type menu, **Show retired**, **Show deleted** and the search
+  text travel in the address, so Back, Forward and a copied link restore the
+  view. A phone shows one pane at a time. See [Relics on the
+  board](docs/reference.md#relics-on-the-board).
+- **Task description edits on different lines merge automatically.** When a
+  synchronization replays a description edit onto another clone's edit and the
+  two changed different lines, Workbook stores the combined text once, as a
+  recorded `description.merge` operation, with a `description-merged` warning.
+  Other clones read the stored text. Changes to the same or adjacent lines, and
+  descriptions that cannot be merged safely, stay a `description` conflict,
+  unchanged. `show --history` marks a merge, with a `merge` member in JSON. The
+  generated guidelines and the skill say what an agent does; run `workbook docs
+  update` to refresh them. See [Merged
+  descriptions](docs/reference.md#merged-descriptions) and [the stored
+  format](docs/architecture.md#description-merges).
+- **Body edits on different lines merge automatically.** When two saves of one
+  part's body started from the same version and changed different lines,
+  Workbook stores the combined text once, as a recorded merge, in a sync or in
+  `relic update --base <older version>`, with a `relic-body-merged` warning.
+  Other clones read the stored text. Changes to the same or adjacent lines, and
+  bodies that cannot be merged safely, stay a `body` conflict. `relic show
+  --history`, `relic diff` and the board mark a merge. See [Merged
+  bodies](docs/reference.md#merged-bodies) and [the stored
+  format](docs/architecture.md#merged-bodies).
+- **Relics on the web board.** `workbook serve`, and the desktop app that loads
+  it, show a list of relics filtered by type, retired and deleted; a page for
+  each relic with its parts, links both ways, history and diffs; and a
+  **Relics** section on the page of a task that relics link to. All of it is read
+  only, and whoever can open the board can read every relic, deleted and retired
+  ones included, with older body texts and authors' email addresses. **Open in
+  new tab** shows one body by itself under a sandbox content policy. The same
+  data is at new `GET` routes under `/api/relics` and at
+  `/api/tasks/<id>/relics`, as versioned JSON. See
+  [Relics on the board](docs/reference.md#relics-on-the-board).
+- **Relic schemas on the board, and a settings page in three parts.** The
+  board's settings page is now three sub-pages with links of their own:
+  **Tasks** at `/config` and `/config/tasks` (statuses and priorities),
+  **Board** at `/config/board` (board settings and keys) and **Relics** at
+  `/config/relics`. The Relics sub-page lists each relic type's schema, opens
+  one in a plain text editor, shows older versions read-only and saves a new
+  version through the same code as `workbook schema put`, with the same
+  refusals and warnings and the count of relics now behind it. The same data is
+  at new `GET /api/schemas`, `GET /api/schemas/<type>` and
+  `POST /api/schemas/<type>` routes. See
+  [Relic schemas on the board](docs/reference.md#relic-schemas-on-the-board).
+- **Built-in schemas for specs and plans.** Every project, new or upgraded, has
+  `workbook:spec:1` and `workbook:plan:1` with no setup. A new `spec` or `plan`
+  relic names the built-in and is checked against it: both require a `status`
+  property, and every part needs a `title`. A project that saves its own schema
+  for a type takes over for new relics, and relics already on the built-in keep
+  it. `schema list` and `schema show` show built-ins, with `builtIn` in JSON, and
+  `relic migrate --to` takes a built-in's name. Existing relics stay open until
+  `relic migrate <relic> --to spec` adopts one. See
+  [Built-in schemas](docs/reference.md#built-in-schemas).
+- **Relationship names.** Workbook knows `implemented-by`, `derived-from`,
+  `summarizes`, `decided-at`, `modifies`, `supersedes` and `relates-to`, and a
+  schema's `links.relationships` adds names. The generated guidelines list them
+  and show how to write a spec and a plan. Run `workbook docs update` to
+  refresh them. See
+  [Relationship names](docs/reference.md#relationship-names).
+- **Properties when creating a relic.** `relic create --set <name>=<value>` and
+  `--set-json <name>=<json>` set properties, as on `relic update`; they cannot be
+  combined with `--from-file`.
+- **Retiring a relic.** `workbook relic retire <relic>` and `relic unretire`
+  record a reversible mark. `relic list --retired` and `--all` show retired
+  relics, and `workbook show <task>` lists the links of a retired relic marked
+  `(retired)`. A retired relic can still be edited and linked. See
+  [Retiring a relic](docs/reference.md#retiring-a-relic).
+- **Compacting relics.** `workbook compact --relics [--retired-only |
+  --deleted-only]` replaces the history of retired and deleted relics with one
+  parentless checkpoint each, after writing a verified backup bundle, and
+  publishes each with a leased push. Removed parts, and every part of a deleted
+  relic, stay as stubs with their IDs and dates, so links still resolve; their
+  content is only in the bundle. Other clones adopt the checkpoint at their next
+  fetch, replaying their own changes onto it or parking one that names a dropped
+  part, as a `dropped` relic conflict. A compaction not yet published is dropped,
+  with a `relic-compaction-dropped` warning, when origin changed the relic
+  first, and restoring a relic compacted while deleted warns
+  `relic-content-dropped`. `move-tasks` carries compacted relics. The cache moves
+  to schema version 13, which is rebuilt once. See
+  [Compacting relics](docs/reference.md#compacting-relics) and
+  [Compacted relics](docs/architecture.md#compacted-relics).
+- **Relic schemas.** `workbook schema put <type> <file|->` saves a versioned
+  schema for a relic type in the project's settings, and `schema list` and
+  `schema show` read them. A schema is a file of properties, part types and
+  links whose rules use a closed list of JSON Schema words. `relic create`,
+  `update` and `migrate` hold a relic to the version it names and refuse a save
+  that breaks it, with exit 5; no read or sync ever refuses one, and a relic
+  naming a version this checkout lacks cannot be updated until it syncs (exit
+  6). Two clones that save a version at once both keep theirs, and the one
+  renumbered is reported as `relic-schema-renumbered`. A version is at most
+  64 KiB, a type has at most 500 versions and a project 1,000. A schema guides
+  honest tools and is not a security boundary. The generated guidelines list
+  each type with a schema. See [Relic schemas](docs/reference.md#relic-schemas)
+  and [the stored format](docs/architecture.md#relic-schemas).
+- **Moving a relic to another schema version.** `workbook relic migrate <relic>
+  --to <target>` moves a relic to a version of its type, or to another type,
+  if the whole relic fits, and `relic diff` shows a type change. It synchronizes
+  as `relic update` does.
+- **Relics behind and not fitting.** `relic list --behind` lists the relics
+  behind their type's newest version. In JSON, `relic list`, `show`, `export`,
+  `create` and `migrate` report `conformance` (`open`, `conforms`,
+  `not-conforming` with `schemaProblem`, or `unknown-schema`), a relic's
+  `schema` names its version, and `relic list` adds `behind`.
+- **Relic history and diffs.** `relic show <relic>[#<part>] --history` lists the
+  changes with author and time, a part's body versions, and a stale body save
+  marked as not applied. `relic diff <relic>[#<part>] [<version> [<version>]]`
+  compares two versions, line by line for a text body and field by field, in
+  text or `--json`. A version is a change ID, so one noted before a sync still
+  works, and nothing new is stored. See
+  [History and diffs](docs/reference.md#history-and-diffs).
+- **Relics.** `workbook relic create`, `list`, `show`, `update`, `delete`,
+  `restore` and `export` work with them, and `relic create --from-file` creates
+  one from the document `relic export` writes. Each relic is one ref under
+  `refs/workbook/relics/`, a chain of immutable commits in new formats that
+  declare writer-format generation 6. See [Relics](docs/reference.md#relics)
+  and [Relic refs](docs/architecture.md#relic-refs).
+- **A save over a part's body names the version it started from.** `--base
+  <version>` is required, and a save from an older version never overwrites the
+  newer text: it is merged or refused. The body keeps its format label
+  unless `--body-format` gives another. `relic show <relic>#<part> --body`
+  writes the body byte for byte into a file or a pipe, and on a terminal prints
+  it with its indentation and line breaks kept and its control characters
+  replaced.
+- **A relic's limits are part of its stored format.** A body is at most 1 MiB,
+  one property value 64 KiB and one field value 16 KiB, measured on the stored
+  JSON, where each `<`, `>` or `&` in a string counts six bytes. A value nests
+  lists and objects at most 32 levels deep. A property or field name is 1 to
+  100 bytes of valid UTF-8 with no `=`, no control character, no format
+  character (such as U+200B or U+202E) and no white space at either end, and
+  names are compared byte for byte. A relic's properties together, one part's
+  fields together, its part counts and its live bodies together are totals: a
+  change is refused only when it leaves a total over its limit and larger than
+  it was, and a total is never checked when a relic is read. Text that is not
+  valid UTF-8 and an object that names a member twice are refused, never
+  repaired, and `relic create --from-file` reads at most 64 MiB.
+- **Relics are shared with the tasks.** `workbook fetch`, `push`, `sync`,
+  `setup`, `move-tasks` and `sync --watch` carry relic refs to and from the
+  tasks remote, through tracking refs under
+  `refs/workbook/remotes/<remote>/relics/`. `relic create`, `update`, `delete`
+  and `restore` fetch first, push the one relic they changed, and print a
+  `Sync:` line; `--no-sync` skips both, and the read commands contact no
+  remote. The synchronization a task command runs before and after its change
+  carries no relic ref, so its cost does not grow with the number of relics.
+- **A relic changed in two clones is combined** by replaying one clone's
+  commits onto the other's, operation by operation. Two saves over the same
+  body version that cannot be merged, and an edit to a relic the remote has
+  deleted, stop the replay:
+  the remote's version stands, the local tip is parked under
+  `refs/workbook/reconciled-relics/`, and the command reports a relic conflict,
+  exit 8, in text and in a new `relicConflict` envelope member that carries all
+  three bodies. A deletion that synchronizes second applies with no report. Two
+  changes that each fit a total but pass it together are both kept, with a
+  `relic-over-limit` warning, and an edit to a part removed elsewhere gives
+  `relic-edit-on-removed-part`. `workbook sync --status` lists the relic
+  conflicts a running watcher holds, as `relicConflicts` in JSON, without body
+  text.
+- **Links between relics and parts.** `relic update --link <task|relic[#part]>`
+  now also links a relic, or one of its parts, to another relic or to one part
+  of one, with an optional `--pointer`: a JSON object of at most 512 bytes, such
+  as a quote or a time, which a schema's `links.pointer` can constrain. A link to
+  a relic records `seen`, the target's version when it was made, so `relic diff
+  <target> <seen>` shows what changed since. `relic show` lists links coming in
+  (`linkedFrom` in JSON), `relic list --linked-to <task|relic[#part]>` answers
+  what links to something, from one index query, and a link whose target is
+  deleted, removed or not in this clone is marked (`targetState`, on task links
+  too) and fails no command. Relic links are stored in the existing
+  `links.json`, at writer-format generation 6, and the cache moves to schema
+  version 12, which is rebuilt once. See [Links](docs/reference.md#links) and
+  [Relic refs](docs/architecture.md#relic-refs).
+- **A relic, or one of its parts, can link to a task.** `relic update --link
+  <task> --rel <rel>`, with `--from <part>` for a link from a part, adds a
+  link, and `--unlink <link>` removes one by its ID. `rel` is up to 100 bytes
+  of lowercase words joined by hyphens, such as `implemented-by`, and a relic
+  holds at most 2,000 live links, checked only when one is added. A link is
+  stored once, on the relic, in `links.json` and as `link.add` and
+  `link.remove` operations; the task's history does not change. Linking what is
+  already linked and unlinking a full ID already gone record nothing, so
+  retries are safe, and every link two clones add survives their sync. A
+  new link to a deleted task or a missing task is refused, and
+  `relic create --from-file` still refuses a document with links.
+- **Links show from both ends.** `relic show` lists links under `Links:`, and
+  marks a link whose task was deleted since `(removed)`, `targetRemoved` in
+  JSON. `relic list --linked-to <task>` lists the relics that link to a task,
+  with `linkedBy` in JSON, and `workbook show <task>` ends with a `Relics:`
+  section, `relics` in JSON, listing the linked relics this checkout holds; a
+  relic it cannot read gives a `relic-links-unread` warning instead of a
+  failure. On the web board, `/api/tasks/<id>` does not list links;
+  `/api/tasks/<id>/relics` does.
+- **Relic reads are served from the SQLite cache.** `relic list`, `relic show`
+  and `relic export` answer from four new relic tables and a `relic_links`
+  table, refreshing only the relics whose ref changed since, so a change made
+  in another clone or worktree is seen without a rebuild. The cache holds each
+  body's object ID, never its bytes; a body is read from Git when it is shown.
+  A relic the cache cannot hold, damaged or written by a newer Workbook, is
+  read from Git as before, and a relic read answers from Git when the cache
+  cannot be built at all. Task commands other than `workbook show` read no
+  relic, and the automatic rebuild a missing cache triggers leaves the relic
+  tables to the first relic read.
+- **Relic refs are packed after a run that moved one.** Such a run ends by
+  packing the relic refs, their tracking refs and parked relic tips with `git
+  pack-refs --include`, and no other ref, so a task command's fetch no longer
+  reads a file per relic. A run that moved none runs nothing for it, and a task
+  command, `push` and the relic reads never pack. A failed pack, a Git without
+  `--include` and the reftable backend change nothing about the command's
+  output or exit code. A bare origin you host yourself keeps its refs loose
+  until `git gc` or `git pack-refs --all` runs there; see [A self-hosted origin
+  keeps its refs
+  loose](docs/hosting.md#a-self-hosted-origin-keeps-its-refs-loose).
+- **`workbook validate` and `workbook reset` cover relics.** `validate` checks
+  every commit of every relic history, and refuses a relic in which two commits
+  record the same operation ID. `reset` measures a relic as it measures a task:
+  a change the tasks remote lacks is work that exists only in the checkout, and
+  a parked relic tip is set aside. It writes relic refs and parked relic tips
+  to its bundle, a damaged relic ref that still resolves to a commit included,
+  and `--no-backup` is refused while such work exists unless
+  `--discard-unpublished` is given. In a checkout with no tasks remote to check
+  against, which a local-only project is, `--no-backup` is refused with
+  `--discard-unpublished` or without it.
+- **The generated guidelines and the Workbook skill teach agents to use
+  relics.** `.workbook/guidelines.md` gains a `Relics` section: what a relic
+  is, its ID under the project's current key, the four commands that find the
+  relics linked to a task, read one part and save an edit with `--base`, and
+  what to do when that save is merged, is refused as `stale-write` (exit 6), or
+  cannot be merged and is reported as a relic conflict (exit 8). Its exit-code table says a
+  relic save refused for its `--base` needs a fresh read first. The skill tells
+  an agent to read each linked part before editing files. Run `workbook docs
+  update` to refresh both. See [Relics for
+  agents](docs/reference.md#relics-for-agents).
+- **Relics are measured.** `scripts/benchmark.sh --relics` runs a relic
+  benchmark family on 1,000 relics of 20 parts, a 2,000-part relic and bodies
+  at the 1 MiB and 16 MiB limits, and compares every task command without and
+  with that set; `--relic-scale smoke` runs a small set. On the measured run
+  the first relic read on a fresh clone took 1,487 ms, a reverse lookup from a
+  task 118 ms, and every task command kept its P95 count of Git processes, with
+  a median within 10 % of its time without relics in every scenario but one, a
+  burst of ten commands at +10.6 %. Four budgets were not met, three of them
+  for a synchronization that merges; [Relic
+  benchmarks](docs/architecture.md#relic-benchmarks) lists them. Three
+  outcomes follow. The relic limits are confirmed as starting limits: a later
+  release may raise one and will lower none. Bodies are not cached; a body read
+  is one more Git process. Part positions are not renumbered; a placement that
+  would need a position over 256 bytes is refused with exit 5, which in the
+  benchmark only repeated placement into one narrowing gap reached. A checkout
+  whose objects are loose files, as Workbook leaves them until a `git gc` or
+  another Git command's automatic maintenance packs them, makes a synchronizing
+  command slower, with tasks or relics; `git gc` removes the cost. See [Relic
+  benchmarks](docs/architecture.md#relic-benchmarks).
+
+### Changed
+- **Two description edits in a row no longer conflict** when the other clone
+  changed only something else, such as the status. A replay now compares each
+  local edit with the text it started from, in its own parent commit, rather than
+  with the last text the two clones shared.
+- **`relic update --base <older version>` merges, or exits 8,** where it was
+  refused with exit 6. It merges when the file and the newer body changed
+  different lines. Otherwise it records nothing and reports a relic conflict
+  with the three texts. Exit 6 remains for a `--base` that is not a version of
+  the part, for no `--base` when the part has a body, and for a `--base` when it
+  has none. A save repeated from the version it replaced now records nothing and
+  exits 0.
+- **A `body` relic conflict says why.** It carries a `reason`, and for
+  `overlap` the lines in `overlaps`. Its `base` is the text the save started
+  from, and a sync's line also names the command that writes it to a file.
+- The board's header has a **Relics** link between **Board** and **Config**.
+- **New `spec` and `plan` relics are checked.** `relic create <title> --type spec`
+  alone is now refused, exit 5, because the built-in requires `status`; add `--set
+  status=draft`. `relic list --behind` lists every earlier `spec` and `plan`
+  relic that names no schema.
+- **A new link's `--rel` is checked.** It must be one of the relationship names,
+  or one the relic's schema adds, or `relic update --link` refuses it with exit
+  5. Links already held under other names stay readable.
+- **`relic migrate` and `conformance` judge links** as well as properties and
+  parts: each link's relationship, then its pointer, including links from removed
+  parts. A relic under a schema that holds another relationship name reads
+  `not-conforming`.
+- **The cache moves to schema version 15**, which is rebuilt once, because stored
+  judgments now cover links and built-ins, and a stored task operation now keeps
+  a description merge.
+- **A move concerns this project's refs only.** A task or relic ref at the old
+  place whose name is not one of this project's task or relic IDs, under any
+  key it has had, is another project's or no project's, and `workbook
+  move-tasks` and its `--clean-up` leave it there without a word, where it used
+  to leave the move unverified; `reset --remote` still deletes it. A key the
+  old place's configuration has, when it has diverged from this checkout's,
+  counts as this project's too: a task or relic under it leaves the move
+  unverified, exit 8, naming the key and the `workbook key add` that lets the
+  next run carry it, and `--clean-up` deletes nothing meanwhile.
+- **`workbook rebuild` indexes relics too.** Its text line now reads `Rebuilt
+  <n> task(s) and <m> relic(s) at <path>.`, and its JSON gains `relicCount`.
+  The cache's schema is version 11, so the first command run by this build
+  replaces an older cache.
+- **A relic push that fails on the wire after the task push** now leaves the
+  push phase `completed`, says so in its `detail`, and names the task errors of
+  the same run before it instead of hiding them.
+- **The watcher's status document is now version 2.** A command does not hand a
+  change to an older watcher.
+- **`relic list` leaves retired relics out**, as does `relic list --linked-to`,
+  unless `--retired` or `--all` is given.
+- **A compacted relic's history and diffs start at its checkpoint.** `relic show
+  --history` and `relic diff` say so, with a `compacted` member in JSON, and
+  refuse a version the compaction dropped as `not-found`.
+
+### Compatibility across versions
+- **A task with a merged description needs a build with this change to be
+  changed.** A merge is written at writer-format generation 10. v0.5.0 through
+  v0.7.0, and any build from before merged descriptions, show the task with the
+  merged text and refuse to change it (exit 9, `newer-writer`), until they are
+  upgraded. One that holds its own unpublished change to the task reports
+  `needs-upgrade` and moves nothing, and publishes the change after the upgrade,
+  so nothing is lost. A task that never had a merge is written as before, and
+  compacting a merged task makes it changeable again by a build that reads
+  compacted tasks, v0.7.0 included.
+- **A merged relic needs a build with this change to be changed.** A merge is
+  written at writer-format generation 9. A build from before merging shows the
+  relic from its stored state, refuses `relic update` and `relic diff` as
+  `newer-writer`, and reports a clone that holds its own change to the relic as
+  `needs-upgrade`, moving nothing. v0.7.0 and earlier never fetch relics.
+- **Upgrade every Workbook on the machine before creating relics.** A Workbook
+  from before relics does not know the refs that hold them. Its `workbook reset
+  --no-backup` deletes the relic refs without writing a bundle, and the restore
+  command its plain `workbook reset` prints does not fetch them back from the
+  bundle it wrote. A relic the tasks remote holds comes back with the next
+  sync; a change not yet published can be lost.
+- **A retired or compacted relic needs a build with this change to be
+  changed.** Both are written at writer-format generation 7. A build from before
+  retiring and compaction reads them and refuses to change them as
+  `newer-writer`; v0.7.0 and earlier never fetch relics.
+- **A project's first relic schema makes its settings read-only to an older
+  Workbook.** `schema put` marks the settings history as writer-format
+  generation 6. A release from before relics, v0.6.1 and v0.7.0 among them,
+  still reads the settings, tasks and statuses, and is told to upgrade when it
+  tries to change a status, a priority, a key or another setting kept there.
+  Upgrade every clone before saving a schema.
+- **A relic written under a built-in schema needs a build with this change to be
+  changed.** It is written at writer-format generation 8. A build from before the
+  built-ins reads it, refuses to change it as `newer-writer` and never pushes
+  over it; such a build creates `spec` and `plan` relics as open
+  ones. v0.7.0 and earlier never fetch relics.
+- **Releases can disagree about `--behind`.** A later release can add a newer
+  built-in, and a relic on the older one is behind only for whoever runs it.
+- **A Workbook from before relics works beside them otherwise.** v0.6.1 and
+  v0.7.0 read, change and synchronize tasks in a checkout that holds relics,
+  and leave the relics at a remote alone. A task with a merged description is the
+  exception to changing them, as above.
+
 ## v0.7.0 — 2026-11-23
 
 A project can now keep its tasks in a repository of their own, finished tasks

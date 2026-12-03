@@ -69,13 +69,13 @@ somebody who can push to both repositories:
    say so; nothing is lost.
 
 `move-tasks` copies every task, marks the code repository as the place the
-tasks moved away from, and checks that the new repository holds everything the
-old one did. If it stops partway, run it again; a move back stopped partway
+tasks moved away from, and checks that the new repository holds every task and
+relic of this project's the old one did. If it stops partway, run it again; a move back stopped partway
 leaves both repositories refusing every publication until it is run again,
 from any clone. The old repository keeps its copy. To remove that copy, once
 the last `move-tasks` below has run, give that run `--clean-up` or run
 `workbook reset --remote origin`; only the marker saying where the tasks went
-stays (see [Cleaning up after a move](reference.md#cleaning-up-after-a-move)). Commit and push the setting
+stays, and, with `--clean-up`, any other project's task and relic refs (see [Cleaning up after a move](reference.md#cleaning-up-after-a-move)). Commit and push the setting
 after `move-tasks` finishes, as above; committing it first is safe too, since
 a teammate who pulls it before the move ran is refused and publishes nothing
 until the move has run. Tell the team before you move, and run `workbook move-tasks` once more
@@ -571,7 +571,8 @@ service restarts:
 - The task's card says **1 edit set aside**, or how many.
 - The task's page shows a notice above the form: who made each set-aside edit
   and when, which field it changed, and the text it would have saved, with a
-  **Copy text** button beside a description or a comment.
+  **Copy text** button beside a description, a merged one included, or a
+  comment.
 
 To deal with one, either:
 
@@ -734,6 +735,25 @@ were:
   update` (exit `1`). Nothing was recorded.
 
 Run the command again. Prefer the board, or your own clone, for edits.
+
+### A self-hosted origin keeps its refs loose
+
+A bare repository you host yourself, such as one on a server reached over
+SSH, keeps each ref a push creates or moves as a file of its own until a
+`git gc` runs there, by hand or automatically after a push once enough loose
+objects have collected, or until somebody runs `git pack-refs --all` there.
+Every push makes that repository list every ref it holds, so with many
+relics, each one a ref, every push from the board and from every clone
+takes longer while those refs are loose. Workbook packs its relic refs in
+the checkouts it runs in (see [Relic refs](architecture.md#relic-refs)) but
+never touches a remote's. Run, now and then, in the bare repository:
+
+```sh
+git pack-refs --all
+```
+
+This is about a bare repository you host. How a hosted service such as GitHub
+stores a repository's refs is not covered here.
 
 ## Updating and retiring
 

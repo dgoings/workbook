@@ -107,6 +107,13 @@ async function openStatuses() {
   link.href = window.location.origin + "/config";
   await follow(link);
 }
+// Walks to the settings page's Board sub-page, which holds the board settings
+// and the keys, by the sub-link the settings page draws.
+async function openBoardSettings() {
+  const link = new TestElement("a");
+  link.href = window.location.origin + "/config/board";
+  await follow(link);
+}
 // The board settings form the configuration route draws, and the value in one
 // of its fields.
 function displayForm() {
@@ -468,7 +475,7 @@ func TestClientStatusesRouteReadsTheProjectsStatusesOnEntry(t *testing.T) {
 
   if (window.location.href.indexOf("/config") < 0) throw new Error("the link did not go to /config: " + window.location.href);
   if (historyPaths[historyPaths.length - 1] !== "/config") throw new Error("the walk pushed " + JSON.stringify(historyPaths));
-  if (document.title !== "Configuration · Workbook") throw new Error("the page is titled " + JSON.stringify(document.title));
+  if (document.title !== "Tasks · Configuration · Workbook") throw new Error("the page is titled " + JSON.stringify(document.title));
   if (!statusesRoute()) throw new Error("the route drew no statuses page into main");
   if (vocabularyPanel.hidden !== false) throw new Error("the route left its own body hidden");
   if (main.children.length !== 1 || main.children[0] !== statusesRoute()) {
@@ -1571,7 +1578,7 @@ func TestClientStatusesRouteRendersOnADirectLoad(t *testing.T) {
 		vocabulary, "head-7", []core.Task{task}, `
   await settle();
   if (!statusesRoute()) throw new Error("the first render drew no statuses page into main");
-  if (document.title !== "Configuration · Workbook") throw new Error("the page is titled " + JSON.stringify(document.title));
+  if (document.title !== "Tasks · Configuration · Workbook") throw new Error("the page is titled " + JSON.stringify(document.title));
   if (vocabularyCalls.length !== 1 || vocabularyCalls[0].url !== "/api/vocabulary") {
     throw new Error("the load asked for " + JSON.stringify(vocabularyCalls.map((call) => call.url)));
   }

@@ -175,7 +175,7 @@ func runMoveTasks(ctx context.Context, args []string, cwd string, stdout, stderr
 	flags := newFlagSet("move-tasks")
 	from := flags.String("from", "", "the remote the tasks are in now (default: the place the moved markers lead to)")
 	allowBranches := flags.Bool("allow-branches", false, "accept a tasks remote that holds branches; never a mirror of the code repository")
-	cleanUp := flags.Bool("clean-up", false, "after a verified move, delete the Workbook refs at the place left, all but its moved marker")
+	cleanUp := flags.Bool("clean-up", false, "after a verified move, delete this project's Workbook refs at the place left, all but its moved marker")
 	noBackup := flags.Bool("no-backup", false, "write no backup bundle of the copies a move back replaces")
 	backup := flags.String("backup", "", "write the backup bundle here, or into this directory")
 	jsonMode := flags.Bool("json", false, "emit JSON")
@@ -224,37 +224,59 @@ func runMoveTasks(ctx context.Context, args []string, cwd string, stdout, stderr
 		for _, bundle := range result.Bundles {
 			fmt.Fprintf(stderr, "Backup:\t%s\n", bundle)
 		}
+		// So is a description or relic body it merged before it stopped:
+		// running the command again does not make that merge again.
+		writeRelicWarnings(stderr, moveWarnings(result))
 		return err
 	}
 	summary := moveTasksSummary{MoveTasksResult: result}
+	// Running the clean-up again is what finishes it: a later run reports
+	// edits it set aside without stopping, and plans the same deletions.
+	// Plain reset --remote would also delete the refs that are not this
+	// project's, which the clean-up leaves.
+	finish := "workbook move-tasks --clean-up"
+	if typed["from"] {
+		finish += " --from " + result.From.Remote
+	}
 	if err != nil && *cleanUp {
 		// The move finished but set edits aside: the place left is not
 		// cleaned up until the person has looked at them.
-		summary.CleanUpNext = "workbook reset --remote " + result.From.Remote
+		summary.CleanUpNext = finish
 	}
 	if err == nil && *cleanUp {
-		cleaned, cleanErr := cleanUpAfterMove(ctx, repository, config.ProjectID, result, gitstore.ResetOptions{
+		cleaned, cleanErr := cleanUpAfterMove(ctx, repository, config, result, finish, gitstore.ResetOptions{
 			NoBackup: *noBackup, Backup: *backup, Flags: given,
 		})
 		if cleanErr != nil {
-			err = core.Wrap(core.CategoryOf(cleanErr),
-				fmt.Sprintf("the move is complete, but cleaning up %s did not finish; run workbook reset --remote %s to finish it",
-					result.From.Remote, result.From.Remote), cleanErr)
 			var refusal *gitstore.ResetRefusalError
-			if errors.As(cleanErr, &refusal) && refusal.Refusal.Bundle != "" {
-				fmt.Fprintf(stderr, "Backup:\t%s\n", refusal.Refusal.Bundle)
+			if errors.As(cleanErr, &refusal) {
+				// The refusal names the command already.
+				err = core.Wrap(core.CategoryOf(cleanErr),
+					fmt.Sprintf("the move is complete, but cleaning up %s did not finish", result.From.Remote), cleanErr)
+				if refusal.Refusal.Bundle != "" {
+					fmt.Fprintf(stderr, "Backup:\t%s\n", refusal.Refusal.Bundle)
+				}
+			} else {
+				err = core.Wrap(core.CategoryOf(cleanErr),
+					fmt.Sprintf("the move is complete, but cleaning up %s did not finish; run %s again to finish it",
+						result.From.Remote, finish), cleanErr)
 			}
 		} else {
 			summary.CleanUp = &cleaned
 		}
 	}
 	if *jsonMode {
-		writeResult(stdout, "move-tasks", summary)
+		writeResultWithWarnings(stdout, "move-tasks", summary, moveWarnings(result))
 		return err
 	}
+	writeRelicWarnings(stderr, moveWarnings(result))
 	fmt.Fprintf(stdout, "Moved:\t%s (%s)\t->\t%s (%s)\n", result.From.Remote, result.From.URL, result.To.Remote, result.To.URL)
 	fmt.Fprintf(stdout, "Tasks:\t%d\t(%d at the same commit, %d holding every operation under other commits)\n",
 		result.Tasks, result.Identical, result.Carried)
+	if result.Relics > 0 {
+		fmt.Fprintf(stdout, "Relics:\t%d\t(%d at the same commit, %d holding every operation under other commits or parked in this checkout)\n",
+			result.Relics, result.RelicsIdentical, result.RelicsCarried)
+	}
 	switch result.Marked {
 	case "marked":
 		fmt.Fprintf(stdout, "Marked:\t%s\t(checkouts still using it are refused and told where the tasks went)\n", result.From.Remote)
@@ -289,7 +311,8 @@ func runMoveTasks(ctx context.Context, args []string, cwd string, stdout, stderr
 	}
 	if result.Config == "not-carried" {
 		fmt.Fprintf(stdout, "Config:\tnot carried\t(%s holds configuration changes this checkout's have diverged from; "+
-			"make them again with workbook config set)\n", result.From.Remote)
+			"make the ones still wanted again here with the command that made them, such as workbook key add or workbook status add)\n",
+			result.From.Remote)
 	}
 	if summary.CleanUpNext != "" {
 		fmt.Fprintf(stdout, "Cleaned up:\tnothing, because edits were set aside\t(once they are dealt with, run %s)\n", summary.CleanUpNext)
@@ -306,6 +329,12 @@ func runMoveTasks(ctx context.Context, args []string, cwd string, stdout, stderr
 	return err
 }
 
+// moveWarnings is what a move-tasks run warns of: its description merges and
+// then its relic warnings, the order a sync reports them in.
+func moveWarnings(result gitstore.MoveTasksResult) []core.Warning {
+	return withRelicWarnings(result.TaskWarnings, result.RelicWarnings)
+}
+
 // moveTasksSummary is move-tasks' JSON result: the move, and what
 // --clean-up removed at the place the tasks left.
 type moveTasksSummary struct {
@@ -317,15 +346,18 @@ type moveTasksSummary struct {
 }
 
 // cleanUpAfterMove does to the place a finished move left what reset
-// --remote does there. The place is marked by then, so its identity ref is
-// kept and no confirmation is needed; a place that somehow is not marked is
-// refused as reset refuses a live remote. A --backup file the move itself
-// wrote is never overwritten: the clean-up's bundle goes beside it.
+// --remote does there, for this project's refs only: a task or relic ref that
+// is not this project's is left there and not mentioned (PlanMoveCleanUp).
+// The place is marked by then, so its identity ref is kept and no
+// confirmation is needed; a place that somehow is not marked is refused as
+// reset refuses a live remote. A --backup file the move itself wrote is never
+// overwritten: the clean-up's bundle goes beside it.
 func cleanUpAfterMove(
 	ctx context.Context,
 	repository *gitstore.Repository,
-	projectID string,
+	config core.ProjectConfig,
 	result gitstore.MoveTasksResult,
+	finish string,
 	options gitstore.ResetOptions,
 ) (resetSummary, error) {
 	if options.Backup != "" {
@@ -334,11 +366,11 @@ func cleanUpAfterMove(
 			options.Backup = strings.TrimSuffix(options.Backup, extension) + "-clean-up" + extension
 		}
 	}
-	plan, err := repository.PlanRemoteReset(ctx, result.From.Remote)
+	plan, err := repository.PlanMoveCleanUp(ctx, config, result.From.Remote, finish)
 	if err != nil {
 		return resetSummary{}, err
 	}
-	return resetRemote(ctx, repository, projectID, plan, "", false, options)
+	return resetRemote(ctx, repository, config.ProjectID, plan, "", false, options)
 }
 
 // sameAddress reports two spellings of one address: equal once a trailing

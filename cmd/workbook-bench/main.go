@@ -54,6 +54,9 @@ type options struct {
 	storage           bool
 	storageOperations string
 	storageDepths     []int
+
+	relics     bool
+	relicScale string
 }
 
 type stringListFlag []string
@@ -153,7 +156,7 @@ func newFlagSet(stderr io.Writer) (*flag.FlagSet, *options) {
 	flags.IntVar(&options.tombstones, "tombstones", 0, "tombstoned task refs (default depends on --tasks)")
 	flags.IntVar(&options.operations, "operations", 20, "operations per task")
 	flags.IntVar(&options.samples, "samples", 1, "samples per scenario")
-	flags.DurationVar(&options.timeout, "timeout", 60*time.Second, "per-command timeout")
+	flags.DurationVar(&options.timeout, "timeout", 60*time.Second, "per-command timeout; with --relics the default is 5m0s")
 	flags.StringVar(&options.objectFormat, "object-format", "sha1", "Git object format (sha1 or sha256)")
 	flags.StringVar(&options.outputJSON, "output-json", "", "JSON report path")
 	flags.StringVar(&options.outputMarkdown, "output-markdown", "", "Markdown report path")
@@ -162,6 +165,8 @@ func newFlagSet(stderr io.Writer) (*flag.FlagSet, *options) {
 	flags.Var(&options.scalingPointFlags, "scaling-point", "scaling matrix point as <active tasks>x<history depth> (repeatable, requires --scaling)")
 	flags.BoolVar(&options.storage, "storage-resources", false, "measure storage and peak resource growth instead of scenarios")
 	flags.StringVar(&options.storageOperations, "storage-operations", "20,100", "comma-separated operations-per-task depths for --storage-resources")
+	flags.BoolVar(&options.relics, "relics", false, "build the relic benchmark set and measure the relic scenarios instead")
+	flags.StringVar(&options.relicScale, "relic-scale", relicScaleFull, "relic benchmark scale for --relics: full or smoke")
 	return flags, options
 }
 
@@ -220,6 +225,9 @@ func validateOptions(flags *flag.FlagSet, options *options) error {
 	}
 	if options.outputMarkdown == "" {
 		return fmt.Errorf("--output-markdown is required")
+	}
+	if relicRun, err := configureRelicOptions(flags, options); relicRun || err != nil {
+		return err
 	}
 	if options.storage {
 		if len(options.scenarioFlags) != 0 {
@@ -368,6 +376,9 @@ func runBenchmark(ctx context.Context, options options) (perf.Report, error) {
 	}
 	if options.storage {
 		return runStorageResourceBenchmark(ctx, options, environment)
+	}
+	if options.relics {
+		return runRelicBenchmark(ctx, options, environment)
 	}
 
 	fixtureRoot, err := os.MkdirTemp("", "workbook-benchmark-")
@@ -633,7 +644,7 @@ func selectedRemoteScenarioNames(scenarios []string) []string {
 	remote := make([]string, 0, len(scenarios))
 	for _, scenario := range scenarios {
 		switch scenario {
-		case "sync-fresh-checkout", "sync-initial-publication", "sync-already-synchronized", "sync-small-changed-ref-set", "sync-divergent-tips", "sync-malformed-local-tip", "sync-malformed-remote-tip":
+		case "sync-fresh-checkout", "sync-initial-publication", "sync-already-synchronized", "sync-small-changed-ref-set", "sync-divergent-tips", "sync-divergent-descriptions", "sync-malformed-local-tip", "sync-malformed-remote-tip":
 			remote = append(remote, scenario)
 		}
 	}

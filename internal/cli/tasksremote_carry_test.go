@@ -3,9 +3,14 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/dgoings/workbook/internal/core"
+	"github.com/dgoings/workbook/internal/testenv"
 	"github.com/dgoings/workbook/internal/testrepo"
 )
 
@@ -492,4 +497,395 @@ func TestMoveTasksSetAsideEditsAreReportedWhereMoveTasksRuns(t *testing.T) {
 	}
 	requireEachOperationOnce(t, project.tasks)
 	requireFreshCloneValidates(t, project.tasks)
+}
+
+// move-tasks --clean-up deletes the relics at the place left only once the
+// new place has been shown to hold every one of them. A run whose new place
+// lost a relic fails its verification, naming the relic, and deletes nothing
+// at the old place; once the new place keeps it, the next run carries it,
+// verifies, and cleans the old place up.
+func TestMoveTasksCleanUpRemovesRelicsOnlyAfterTheyAreCarried(t *testing.T) {
+	t.Parallel()
+	project := codeProject(t, testrepo.FormatSHA1)
+	relics := createThreeRelics(t, project.seed)
+	if code, stdout, stderr := run(t, project.seed, "push"); code != 0 {
+		t.Fatalf("push = (%d, %q, %q)", code, stdout, stderr)
+	}
+	published := refsUnder(t, project.code, "refs/workbook/relics/")
+	if strings.Count(published, "\n")+1 != len(relics) {
+		t.Fatalf("origin holds before the move:\n%s", published)
+	}
+
+	// The new place drops the last relic every time it is pushed there.
+	lost := relicRef(relics[len(relics)-1])
+	hook := filepath.Join(project.tasks, "hooks", "post-receive")
+	testenv.WriteExecutable(t, hook, []byte("#!/bin/sh\nwhile read old new ref; do\n"+
+		"  if [ \"$ref\" = \""+lost+"\" ]; then git update-ref -d \"$ref\"; fi\ndone\n"))
+	if code, stdout, stderr := run(t, project.seed, "config", "set", "tasks-remote", "tasks", "--url", project.tasks); code != 0 {
+		t.Fatalf("config set tasks-remote = (%d, %q, %q)", code, stdout, stderr)
+	}
+	code, stdout, stderr := run(t, project.seed, "move-tasks", "--clean-up", "--json")
+	if code != 8 || stdout != "" || !strings.Contains(stderr, "relic "+relics[len(relics)-1]+" (lacks 1 change(s))") {
+		t.Fatalf("move-tasks --clean-up with a relic lost at the new place = (%d, %q, %q), want 8 naming the relic", code, stdout, stderr)
+	}
+	if got := refsUnder(t, project.code, "refs/workbook/relics/"); got != published {
+		t.Fatalf("origin's relic refs after the stopped run:\n%s\nwant\n%s", got, published)
+	}
+
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr = run(t, project.seed, "move-tasks", "--clean-up", "--json")
+	if code != 0 {
+		t.Fatalf("move-tasks --clean-up = (%d, %q, %q)", code, stdout, stderr)
+	}
+	var moved moveTasksSummary
+	if err := json.Unmarshal(assertJSONResult(t, stdout, "move-tasks").Data, &moved); err != nil {
+		t.Fatal(err)
+	}
+	if !moved.Verified || moved.Relics != len(relics) || moved.CleanUp == nil {
+		t.Fatalf("move-tasks --clean-up = %+v, cleanUp %+v", moved.MoveTasksResult, moved.CleanUp)
+	}
+	if got := refsUnder(t, project.code, "refs/workbook/relics/"); got != "" {
+		t.Fatalf("origin still holds relic refs after the clean-up:\n%s", got)
+	}
+	if got := refsUnder(t, project.tasks, "refs/workbook/relics/"); got != published {
+		t.Fatalf("the new place's relic refs after the clean-up:\n%s\nwant\n%s", got, published)
+	}
+}
+
+// workbookRefTips is every ref repository holds under refs/workbook/, by name, at
+// its commit.
+func workbookRefTips(t *testing.T, repository string) map[string]string {
+	t.Helper()
+	refs := map[string]string{}
+	for _, line := range strings.Split(refsUnder(t, repository, "refs/workbook/"), "\n") {
+		if name, tip, found := strings.Cut(line, " "); found {
+			refs[name] = tip
+		}
+	}
+	return refs
+}
+
+// otherProject is a second, real Workbook project under key, whose task and
+// relic refs are pushed into the code repository this project shares tasks
+// through. It returns the two refs.
+func otherProject(t *testing.T, project tasksRemoteProject, key string) []string {
+	t.Helper()
+	other := testrepo.New(t, testrepo.WithObjectFormat(testrepo.FormatSHA1))
+	if code, _, stderr := run(t, other, "setup", "--key", key, "--no-sync"); code != 0 {
+		t.Fatalf("other project's setup = %d; stderr = %q", code, stderr)
+	}
+	refs := []string{
+		"refs/workbook/tasks/" + cliCreateTask(t, other, "Another project's task").ID,
+		relicRef(mustCreateRelic(t, other, "Another project's relic", "--type", "paper").Relic.ID),
+	}
+	for _, ref := range refs {
+		cliGit(t, other, "push", "--quiet", "--no-verify", project.code, ref+":"+ref)
+	}
+	return refs
+}
+
+// A move concerns this project's refs only. A ref under the task or relic
+// namespace at the place left that is not this project's, another real
+// project's or a name that fits no project, nested names among them, is left
+// where it is: the move verifies and exits 0, counts only this project's
+// tasks and relics, and neither its text nor its JSON mentions such a ref;
+// --clean-up deletes this project's refs there and leaves exactly those, and
+// says nothing about them either. Plain reset --remote still deletes them.
+func TestMoveTasksLeavesRefsThatAreNotThisProjects(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		refs func(t *testing.T, project tasksRemoteProject, relics []string) []string
+	}{
+		{"another project's", func(t *testing.T, project tasksRemoteProject, _ []string) []string {
+			return otherProject(t, project, "CD")
+		}},
+		{"no project's", func(t *testing.T, project tasksRemoteProject, relics []string) []string {
+			task := cliGitOutput(t, project.code, "rev-parse", "refs/workbook/tasks/"+project.ids[0])
+			relic := cliGitOutput(t, project.code, "rev-parse", relicRef(relics[0]))
+			refs := map[string]string{
+				"refs/workbook/tasks/notes":                    task,
+				"refs/workbook/tasks/nested/" + project.ids[0]: task,
+				"refs/workbook/relics/not-a-relic":             relic,
+				"refs/workbook/relics/nested/" + relics[0]:     relic,
+			}
+			names := make([]string, 0, len(refs))
+			for name, tip := range refs {
+				cliGit(t, project.code, "update-ref", name, tip)
+				names = append(names, name)
+			}
+			return names
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			project := codeProject(t, testrepo.FormatSHA1)
+			relics := createThreeRelics(t, project.seed)
+			if code, stdout, stderr := run(t, project.seed, "push"); code != 0 {
+				t.Fatalf("push = (%d, %q, %q)", code, stdout, stderr)
+			}
+			names := tc.refs(t, project, relics)
+			held := workbookRefTips(t, project.code)
+			left := map[string]string{}
+			for _, name := range names {
+				if held[name] == "" {
+					t.Fatalf("origin does not hold %s", name)
+				}
+				left[name] = held[name]
+			}
+			// Each ref is named in output by its full name or the name below
+			// its namespace, so neither may appear.
+			mentions := func(output string) string {
+				for name := range left {
+					short := strings.TrimPrefix(strings.TrimPrefix(name, "refs/workbook/tasks/"), "refs/workbook/relics/")
+					if strings.Contains(output, short) {
+						return name
+					}
+				}
+				return ""
+			}
+			if code, stdout, stderr := run(t, project.seed, "config", "set", "tasks-remote", "tasks", "--url", project.tasks); code != 0 {
+				t.Fatalf("config set tasks-remote = (%d, %q, %q)", code, stdout, stderr)
+			}
+			for _, args := range [][]string{
+				{"move-tasks", "--json"},
+				{"move-tasks"},
+				{"move-tasks", "--clean-up", "--json"},
+				{"move-tasks", "--clean-up"},
+			} {
+				code, stdout, stderr := run(t, project.seed, args...)
+				if code != 0 {
+					t.Fatalf("%v = (%d, %q, %q), want exit 0", args, code, stdout, stderr)
+				}
+				if name := mentions(stdout + stderr); name != "" {
+					t.Fatalf("%v mentions %s: (%q, %q)", args, name, stdout, stderr)
+				}
+				if args[len(args)-1] == "--json" {
+					var moved moveTasksSummary
+					if err := json.Unmarshal(assertJSONResult(t, stdout, "move-tasks").Data, &moved); err != nil {
+						t.Fatal(err)
+					}
+					if !moved.Verified || moved.Tasks != len(project.ids) || moved.Relics != len(relics) {
+						t.Fatalf("%v = %+v, want %d tasks and %d relics verified", args, moved.MoveTasksResult, len(project.ids), len(relics))
+					}
+					if args[1] == "--clean-up" {
+						cleaned := moved.CleanUp
+						if cleaned == nil || cleaned.Tasks != len(project.ids) ||
+							len(cleaned.Refs) != len(project.ids)+len(relics)+1 ||
+							!reflect.DeepEqual(cleaned.Kept, []string{"refs/workbook/project"}) {
+							t.Fatalf("%v cleanUp = %+v, want this project's %d tasks, %d relics and configuration deleted, the marker kept",
+								args, cleaned, len(project.ids), len(relics))
+						}
+					}
+				}
+				for name := range left {
+					if got := refsUnder(t, project.tasks, name); got != "" {
+						t.Fatalf("the new place holds %s after %v: %s", name, args, got)
+					}
+				}
+			}
+
+			// The move marked origin, so its marker is read afresh.
+			want := map[string]string{"refs/workbook/project": cliGitOutput(t, project.code, "rev-parse", "refs/workbook/project")}
+			for name, tip := range left {
+				want[name] = tip
+			}
+			if got := workbookRefTips(t, project.code); !reflect.DeepEqual(got, want) {
+				t.Fatalf("origin holds after the clean-up:\n%v\nwant\n%v", got, want)
+			}
+
+			resetJSON(t, project.seed, "--remote", "origin")
+			if got := workbookRefTips(t, project.code); !reflect.DeepEqual(got, map[string]string{"refs/workbook/project": want["refs/workbook/project"]}) {
+				t.Fatalf("origin holds after reset --remote:\n%v\nwant only its marker", got)
+			}
+		})
+	}
+}
+
+// A project that changed keys owns every task and relic under each key it has
+// had, retired ones included: the move carries and verifies all of them, and
+// --clean-up deletes all of them at the place left, none read as another
+// project's or as no project's.
+func TestMoveTasksCarriesTasksAndRelicsUnderARetiredKey(t *testing.T) {
+	t.Parallel()
+	project := codeProject(t, testrepo.FormatSHA1)
+	old, _, _ := strings.Cut(project.ids[0], "-")
+	relics := []string{mustCreateRelic(t, project.seed, "Under the old key", "--type", "paper").Relic.ID}
+	for _, args := range [][]string{{"key", "add", "NEW", "--current"}, {"key", "retire", old}} {
+		mustRunKey(t, project.seed, args...)
+	}
+	if got, want := keyStates(t, project.seed), []string{old + " retired", "NEW current"}; !equalStrings(got, want) {
+		t.Fatalf("keys = %v, want %v", got, want)
+	}
+	ids := append(append([]string(nil), project.ids...), cliCreateTask(t, project.seed, "Under the new key").ID)
+	relics = append(relics, mustCreateRelic(t, project.seed, "Under the new key", "--type", "paper").Relic.ID)
+	if !strings.HasPrefix(ids[len(ids)-1], "NEW-") || !strings.HasPrefix(relics[0], old+"-R-") || !strings.HasPrefix(relics[1], "NEW-R-") {
+		t.Fatalf("tasks %v and relics %v, want the last of each under NEW and the first relic under %s", ids, relics, old)
+	}
+	if code, stdout, stderr := run(t, project.seed, "push"); code != 0 {
+		t.Fatalf("push = (%d, %q, %q)", code, stdout, stderr)
+	}
+	before := workbookRefTips(t, project.code)
+	if code, stdout, stderr := run(t, project.seed, "config", "set", "tasks-remote", "tasks", "--url", project.tasks); code != 0 {
+		t.Fatalf("config set tasks-remote = (%d, %q, %q)", code, stdout, stderr)
+	}
+	code, stdout, stderr := run(t, project.seed, "move-tasks", "--clean-up", "--json")
+	if code != 0 {
+		t.Fatalf("move-tasks --clean-up = (%d, %q, %q)", code, stdout, stderr)
+	}
+	var moved moveTasksSummary
+	if err := json.Unmarshal(assertJSONResult(t, stdout, "move-tasks").Data, &moved); err != nil {
+		t.Fatal(err)
+	}
+	if !moved.Verified || moved.Tasks != len(ids) || moved.Relics != len(relics) || moved.CleanUp == nil || moved.CleanUp.Tasks != len(ids) {
+		t.Fatalf("move-tasks --clean-up = %+v, cleanUp %+v; want %d tasks and %d relics", moved.MoveTasksResult, moved.CleanUp, len(ids), len(relics))
+	}
+	carried := workbookRefTips(t, project.tasks)
+	var refs []string
+	for _, id := range ids {
+		refs = append(refs, "refs/workbook/tasks/"+id)
+	}
+	for _, id := range relics {
+		refs = append(refs, relicRef(id))
+	}
+	for _, ref := range refs {
+		if carried[ref] == "" || carried[ref] != before[ref] {
+			t.Fatalf("the new place holds %s at %q, want %q", ref, carried[ref], before[ref])
+		}
+	}
+	if got := workbookRefTips(t, project.code); len(got) != 1 || got["refs/workbook/project"] == "" {
+		t.Fatalf("origin holds after the clean-up: %v, want only its marker", got)
+	}
+}
+
+// Ownership is decided by name alone, so a ref whose name is one of this
+// project's task IDs is never left out silently. Another project sharing
+// origin under this project's own key has such a ref there, whose documents a
+// fetch reads as the other project's, so the move cannot carry it: it stops
+// before the copy, naming the ref, and --clean-up deletes nothing at the
+// place left.
+func TestMoveTasksCleanUpDeletesNothingWhileARefNamedForThisProjectCannotBeCarried(t *testing.T) {
+	t.Parallel()
+	project := codeProject(t, testrepo.FormatSHA1)
+	key, _, _ := strings.Cut(project.ids[0], "-")
+	ref := otherProject(t, project, key)[0]
+	id := strings.TrimPrefix(ref, "refs/workbook/tasks/")
+	if code, stdout, stderr := run(t, project.seed, "config", "set", "tasks-remote", "tasks", "--url", project.tasks); code != 0 {
+		t.Fatalf("config set tasks-remote = (%d, %q, %q)", code, stdout, stderr)
+	}
+	held := func() string {
+		return refsUnder(t, project.code, "refs/workbook/tasks/") + "\n" + refsUnder(t, project.code, "refs/workbook/relics/")
+	}
+	before := held()
+	want := "origin holds task " + id + " at a commit this checkout cannot read, so it was not carried"
+	for _, args := range [][]string{{"move-tasks", "--clean-up", "--json"}, {"move-tasks", "--clean-up"}} {
+		code, stdout, stderr := run(t, project.seed, args...)
+		if code != 7 || !strings.Contains(stderr, want) {
+			t.Fatalf("%v with %s at the old place = (%d, %q, %q), want 7 naming it", args, ref, code, stdout, stderr)
+		}
+		if after := held(); after != before {
+			t.Fatalf("origin's task and relic refs after %v:\n%s\nwant\n%s", args, after, before)
+		}
+	}
+}
+
+// The run that carries a straggler moves the mover's task ref onto the
+// replayed history, and the projection still names the tip before it. Moving
+// the tasks back then replays the mover's history onto the old place's and
+// parks the carried tip, which the projection never recorded. The checkout
+// still reads and writes the task straight afterwards: the tip the projection
+// last recorded is an ancestor of the parked one, which is as good evidence
+// of a reconciliation as the parked tip itself.
+func TestMoveTasksBackOverACarriedStragglerLeavesTheCheckoutReadable(t *testing.T) {
+	t.Parallel()
+	project := codeProject(t, testrepo.FormatSHA1)
+	teammate := cloneCode(t, project)
+	if code, stdout, stderr := run(t, teammate, "setup"); code != 0 {
+		t.Fatalf("teammate setup = (%d, %q, %q)", code, stdout, stderr)
+	}
+	edited := project.ids[0]
+	straggler(t, teammate, edited, "--title", "Retitled by the teammate before they heard about the move")
+	project.moveTasks(t)
+	if code, _, stderr := run(t, project.seed, "update", edited, "--description", "Described at the new place"); code != 0 {
+		t.Fatalf("seed update = %d; stderr = %q", code, stderr)
+	}
+	publishStraggler(t, teammate, edited)
+	if carried := moveTasksAgain(t, project, 0); carried.Stragglers == nil {
+		t.Fatalf("move-tasks = %+v, want the teammate's edit carried", carried)
+	}
+
+	if code, stdout, stderr := run(t, project.seed, "config", "unset", "tasks-remote"); code != 0 {
+		t.Fatalf("config unset = (%d, %q, %q)", code, stdout, stderr)
+	}
+	moveTasksAgain(t, project, 0)
+	for _, args := range [][]string{
+		{"list", "--json"},
+		{"show", edited, "--json"},
+		{"update", edited, "--priority", "high", "--no-sync", "--json"},
+	} {
+		if code, stdout, stderr := run(t, project.seed, args...); code != 0 {
+			t.Fatalf("%v after the move back = (%d, %q, %q), want it to succeed", args, code, stdout, stderr)
+		}
+	}
+	shown := cliShowTask(t, project.seed, edited)
+	if shown.Title != "Retitled by the teammate before they heard about the move" || shown.Description != "Described at the new place" {
+		t.Fatalf("task after the move back = %+v, want both edits", shown)
+	}
+}
+
+// A teammate's relic body save that reached the old place just as the tasks
+// moved is merged onto the mover's when the next run carries it, and the run
+// says so in its envelope, once, as a sync does; a further run says nothing.
+func TestMoveTasksReportsARelicBodyMergeInItsEnvelope(t *testing.T) {
+	t.Parallel()
+	project := codeProject(t, testrepo.FormatSHA1)
+	id := mustCreateRelic(t, project.seed, "Merge plan", "--type", "paper").Relic.ID
+	part := mustUpdateRelic(t, project.seed, id, "--add-part", "--part-type", "section",
+		"--body-file", writeRelicBodyFile(t, "v1.md", updateMergeV1)).Parts[0].ID
+	v1 := shownPartBodyVersion(t, project.seed, id, part)
+	teammate := cloneCode(t, project)
+	if code, stdout, stderr := run(t, teammate, "setup"); code != 0 {
+		t.Fatalf("teammate setup = (%d, %q, %q)", code, stdout, stderr)
+	}
+	mustUpdateRelic(t, teammate, id, "--part", part, "--body-file", writeRelicBodyFile(t, "v2.md", updateMergeV2),
+		"--base", v1, "--no-sync")
+	project.moveTasks(t)
+	mustUpdateRelic(t, project.seed, id, "--part", part, "--body-file", writeRelicBodyFile(t, "line5.md", updateMergeLine5),
+		"--base", v1)
+	ref := "refs/workbook/relics/" + id
+	cliGit(t, teammate, "push", "--quiet", "--no-verify", "origin", ref+":"+ref)
+
+	code, stdout, stderr := run(t, project.seed, "move-tasks", "--json")
+	if code != 0 {
+		t.Fatalf("move-tasks = (%d, %q, %q)", code, stdout, stderr)
+	}
+	envelope := decodeRelicSyncEnvelope(t, stdout, "move-tasks")
+	if len(envelope.Warnings) != 1 || envelope.Warnings[0].Code != core.WarningRelicBodyMerged ||
+		!strings.Contains(envelope.Warnings[0].Message, "relic "+id+": part "+part+": ") {
+		t.Fatalf("move-tasks warnings = %+v, want one relic-body-merged for %s", envelope.Warnings, id)
+	}
+	if text := relicBodyText(t, project.seed, id, part); text != updateMergeMerged {
+		t.Fatalf("body = %q, want both saves", text)
+	}
+	code, stdout, stderr = run(t, project.seed, "move-tasks", "--json")
+	if code != 0 {
+		t.Fatalf("move-tasks again = (%d, %q, %q)", code, stdout, stderr)
+	}
+	if again := decodeRelicSyncEnvelope(t, stdout, "move-tasks"); len(again.Warnings) != 0 {
+		t.Fatalf("move-tasks again warnings = %+v, want none", again.Warnings)
+	}
+}
+
+// shownPartBodyVersion is the version of a part's body as relic show reports it.
+func shownPartBodyVersion(t *testing.T, repository, id, part string) string {
+	t.Helper()
+	for _, shown := range shownRelic(t, repository, id).Parts {
+		if shown.ID == part && shown.Body != nil {
+			return shown.Body.Version
+		}
+	}
+	t.Fatalf("relic %s has no part %s with a body", id, part)
+	return ""
 }

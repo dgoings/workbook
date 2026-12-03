@@ -44,6 +44,9 @@ type Repository struct {
 	identityVerified bool
 	configLoaded     bool
 	config           core.ProjectConfig
+	// emptyRelicFields memoizes the object ID of the canonical empty
+	// fields.json, which a relic checkpoint's stubs store.
+	emptyRelicFields string
 	// identityLoaded and the fields below memoize the canonical project
 	// identity for an opened repository, exactly as configLoaded does for the
 	// tracked configuration. Resolving it can publish a ref, so doing it once
@@ -75,6 +78,11 @@ type Repository struct {
 	// every task tip a leased push replaces at its destination
 	// (tasksmove_backup.go).
 	moveBackup *moveBackup
+	// moveSourceKeys is the key set of the configuration a move found at the
+	// place it leaves, when that configuration has diverged from this
+	// checkout's (carryConfig): its keys are this project's too, so a move
+	// and its clean-up decide ownership by both sets (moveKeySet).
+	moveSourceKeys core.KeySet
 	// requireFinishedMove makes synchronization check a remote the tasks
 	// came back to (RequireFinishedMove).
 	requireFinishedMove bool
@@ -100,6 +108,17 @@ type Repository struct {
 	// trackedIdentity is where this checkout last saw its tasks remote's
 	// identity ref, as resolving the identity listed it.
 	trackedIdentity trackedIdentityHead
+	// relicPackMu guards the fields below, which decide whether a run packs
+	// the relic namespaces (relicpack.go): relicRefsMoved is set when this
+	// handle moved a relic ref since it last packed, relicPackFormatKnown once
+	// the ref backend was read, and relicPackRefused when that backend has no
+	// loose refs or this Git refuses pack-refs --include. relicPackRemotes
+	// names the remotes whose relic tracking refs the next pack covers.
+	relicPackMu          sync.Mutex
+	relicRefsMoved       bool
+	relicPackRemotes     map[string]bool
+	relicPackFormatKnown bool
+	relicPackRefused     bool
 	// moveStepHook, set only by tests, runs before each step of MoveTasks and
 	// stops the run where it returns an error, standing in for a process
 	// killed at that point.
@@ -153,6 +172,11 @@ type Repository struct {
 	// configuration that changes once a month.
 	stateHead   string
 	stateConfig decodedConfig
+	// relicSchemaCache holds compiled relic schema versions by the object ID
+	// of their stored document. A blob never changes, so an entry is never
+	// stale; ReadRelicSchema fills it.
+	relicSchemaMu    sync.Mutex
+	relicSchemaCache map[string]cachedRelicSchema
 	// The four fields below record what this command last saw of the
 	// configuration ledger on each side. The synchronization stage sets both
 	// from the ref listing it already makes, and Push sets the remote side from
@@ -188,6 +212,12 @@ type Repository struct {
 	actor            string
 	actorErr         error
 	commandObserver  gitCommandObserver
+	// relicObjectObserver is told every object a relic reader asks Git for
+	// with its content, as the request Git was given: an object ID, or a
+	// commit and a path. An object whose size and type alone are asked for is
+	// not reported. It is nil outside tests, which use it to prove what a
+	// read opened and what it left closed, a part's body above all.
+	relicObjectObserver func(request string)
 }
 
 // Open discovers the repository containing startDir without changing the

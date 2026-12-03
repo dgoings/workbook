@@ -154,6 +154,12 @@
       const keyPanel = document.querySelector("[data-key-panel]");
       const keyPanelBody = document.querySelector("[data-key-panel-body]");
       const keyPanelStatus = document.querySelector("[data-key-panel-status]");
+      // The relic schemas section, the one section of the settings page's
+      // Relics sub-page. It is served only to a board that can read relic
+      // schemas and relics, and its presence is that sub-page's whole gate.
+      const schemaPanel = document.querySelector("[data-schema-panel]");
+      const schemaPanelBody = document.querySelector("[data-schema-panel-body]");
+      const schemaPanelStatus = document.querySelector("[data-schema-panel-status]");
       // This project's keys, read out of the attribute the server published
       // them in rather than kept as a list of its own — the same rule the
       // priorities follow, and for the same reason: a project that added a key

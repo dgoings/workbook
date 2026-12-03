@@ -577,7 +577,7 @@ func runKeyMutation(
 	// their own change did not touch. Keys is the fresh set this write just
 	// produced, not the session's pre-write one, for the reason status and
 	// priority mutations pass their own freshly-written vocabulary.
-	docs, docsErr := regenerateGuidelines(session, session.service.Vocabulary, session.service.Priorities, after, noDocs)
+	docs, docsErr := regenerateGuidelines(ctx, session, session.service.Vocabulary, session.service.Priorities, after, noDocs)
 	result.Docs = docs
 	writeKeyMutation(stdout, stderr, command, result, session, docsErr, jsonMode)
 	return nil
@@ -978,7 +978,9 @@ func writeKeyMutation(
 	writeSyncReport(stdout, &session.report)
 	writeConflicts(stdout, session.conflicts)
 	writeConfigConflicts(stdout, session.report.configConflicts)
+	writeRelicConflicts(stdout, session.relicConflicts)
 	writeWarnings(stderr, warnings)
+	writeRelicWarnings(stderr, session.relicWarnings)
 	writeIdentityWarning(stderr, session.report.Identity)
 	writeConfigWarning(stderr, session.report.Config)
 }
@@ -997,7 +999,8 @@ func writeKeyEnvelope(
 		Data:           result,
 		Conflict:       session.conflicts,
 		ConfigConflict: session.report.configConflicts,
-		Warnings:       warnings,
+		RelicConflict:  session.relicConflicts,
+		Warnings:       withRelicWarnings(warnings, session.relicWarnings),
 		Sync:           &session.report,
 	}
 	_ = json.NewEncoder(stdout).Encode(envelope)

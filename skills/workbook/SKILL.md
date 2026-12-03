@@ -28,6 +28,12 @@ SQLite projections, or configuration directly.
    entry and keep its `data.title`; never invent one. Exit code 4 there is not
    the step 3 stop: this clone cannot resolve that one dependency, so name it
    by ID, say it is unresolved, and keep working rather than stopping.
+7. When `data.relics` is not empty, read each linked part with
+   `workbook relic show <relic>#<part> --body --json` before editing files, and
+   treat it as part of the task's context. Read the part the link names, not
+   the whole relic; an entry with no `part` links from the whole relic, so run
+   `workbook relic show <relic> --json` and read the parts that bear on the
+   task.
 
 ## IDs are for commands, titles are for humans
 
@@ -52,6 +58,76 @@ active keys; without it, a task is minted under the current key.
   resolved through step 6 above.
 - Mention an ID only when it adds something: disambiguating similarly titled
   tasks, or giving a human a command to run themselves.
+
+## Relics
+
+A relic holds a spec, a plan, a decision record or similar material, made of
+typed parts with fields and an optional body. A relic ID is `<KEY>-R-<ULID>`
+and a task ID `<KEY>-<ULID>`; a part is addressed as `<relic>#<part>`, and any
+unambiguous prefix of either ID works. Parts added by one command start alike,
+so a part prefix may need 16 characters or more. `workbook next` and
+`workbook list` never return relics. Task commands and the relic read commands
+(`workbook relic list`, `workbook relic show`, `workbook relic export`) do not
+fetch relics, so they show the relics this checkout holds; run `workbook sync`
+or `workbook fetch` first to get the latest relics.
+
+Read a part with `workbook relic show <relic>#<part> --body --json`: the body
+is at `data.parts[0].body.text` (`base64` when it is not text) and its version
+at `data.parts[0].body.version`. To change it, write the whole new body to a
+file and save it naming the version you read:
+
+```sh
+workbook relic update <relic> --part <part> --body-file <file> --base <version> --json
+```
+
+Two edits to one body that changed different lines are
+merged, both when your `--base` is an older version and when a sync meets
+another clone's save. You have nothing to do then; the warning
+`relic-body-merged` says it happened. A save repeated from the version it
+replaced records nothing for the body and exits 0, so a retried save is safe;
+if the body was saved again in between, the repeat is merged or refused like
+any older save.
+
+Edits to the same or adjacent lines, and a few other cases, are not merged.
+`workbook relic update` or the sync then exits 8 and reports each such part in
+the result envelope's `relicConflict` list: an entry of `type` `body` whose
+`body` carries `reason`, `base` (the text the save started from), `ours` (the
+saved text) and `theirs` (the text that stands), such as:
+
+```json
+{"type":"body","part":"<part>","body":{"reason":"overlap","base":{"text":"Run it.\n"},"ours":{"text":"Run it by hand.\n"},"theirs":{"version":"<version>","text":"Run it nightly.\n"}}}
+```
+
+`base` is absent when the part had no body there, or a compaction dropped that
+version. A sync keeps your text at `parkedRef`, and lists other local changes
+it did not apply in `unapplied`; make them again after saving the body. A
+`relic update` that could not merge your file keeps nothing. When a relic change
+exits 8 this way, it recorded nothing, its other changes included; make it
+again after you resolve the body.
+
+When your intent is clear, combine your edit with the text of `theirs` and save
+with `--base` set to its `version`. Otherwise show the user both versions and
+ask; never save over text you have not read. A `--base` that is not a version of
+the part, or none for a part with a body, exits 6 (`stale-write`) and writes
+nothing; read the part again, because repeating the command fails the same way.
+
+The types `spec` and `plan` have built-in schemas, and a project may save its
+own schema for any type; `.workbook/guidelines.md` lists the types with one,
+with the commands that write a spec or a plan. Both built-ins require a
+`status`, so start one with `--set status=draft`. A relic created before the
+defaults names no schema; `workbook relic migrate <relic> --to spec` (or
+`--to plan`) adopts one. A new link's `--rel` must be one of the default names
+the guidelines list, or one the relic's schema adds in `links.relationships`.
+
+A save is checked against the version the relic names, and a refusal names the
+rule it broke: change the input rather than retrying. Read the full rules with
+`workbook schema show <type> --json`. To move a relic to a newer version, run `workbook relic migrate <relic> --to <target>`, where the
+target is a version number, a type, `<type>@<number>` or a built-in schema's name.
+`workbook relic list --behind` lists the relics behind their type's newest schema.
+
+For other edits (the title, a property or field, or adding, moving, removing or
+restoring a part), run `workbook relic update --help`; for export, see
+`workbook relic --help`.
 
 ## Statuses belong to the project
 
@@ -143,11 +219,24 @@ with `workbook config set auto-sync <true|false>`, never by editing
 `.workbook/config.json`. Read the `sync` member of the
 result envelope to confirm what happened: `status` is `completed`, `skipped`, or
 `failed`. A `failed` status still means the change was recorded locally, and the
-command exits 0. Exit code 6 means the task diverged from `origin` and was not
-published; report that rather than retrying the mutation.
+command exits 0. For a task command, exit code 6 means the task diverged from
+`origin` and was not published; report that rather than retrying the mutation.
+A relic body save refused for its `--base` also exits 6: follow
+[Relics](#relics), reading the part again and saving from its current version,
+or asking the user.
 
 Run `workbook fetch`, `workbook sync`, or `workbook push` only when explicitly
-asked, or to reconcile after exit code 6.
+asked, to reconcile after exit code 6, or to get the latest relics before
+reading one.
+
+A task description changed here and on `origin` on different lines is merged,
+with the warning `description-merged`; you have nothing to do then. A
+`description` conflict (exit 8, in the envelope's `conflict` list) means the two
+edits changed the same or adjacent lines, or could not be merged otherwise. Its
+`base`, `ours` and `theirs` hold the three texts, and `theirs` stands. When your
+intent is clear, combine your edit with `theirs` and save it with
+`workbook update <full-id> --description "<text>" --json`; otherwise show the
+user both versions and ask. Make again any other change the conflict dropped.
 
 ## Common mistakes
 
@@ -159,4 +248,5 @@ asked, or to reconcile after exit code 6.
   reporting a blocker or a failure.
 - Resolve a dependency ID with `workbook show` before naming the blocker.
 - Check every JSON command result; do not assume a mutation succeeded.
+- Save a relic body only with the `--base` you read.
 - Do not claim that Workbook creates branches, pull requests, or merges code.
