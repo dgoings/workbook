@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -64,6 +65,33 @@ type syncReport struct {
 	// watcher recorded (see probeWatcher).
 	relicConflicts []core.RelicConflict
 	relicWarnings  []core.Warning
+	// unreadRelicBodies is set while the relic conflicts a watcher holds are
+	// listed without their bodies. Text never prints a body, so only what
+	// carries them reads them: JSON output, or a relic change on a relic one
+	// of them names (see readRelicBodies).
+	unreadRelicBodies *unreadRelicBodies
+}
+
+// unreadRelicBodies is what reading the bodies of held relic conflicts needs:
+// the command's context and the repository that holds the blobs.
+type unreadRelicBodies struct {
+	ctx        context.Context
+	repository *gitstore.Repository
+}
+
+// readRelicBodies fills in, once, the body of every relic conflict the report
+// carries from a watcher, as an inline fetch's are filled. A body that cannot
+// be read is left without content and said in a warning, as relicReport says
+// it.
+func (report *syncReport) readRelicBodies() {
+	if report == nil || report.unreadRelicBodies == nil {
+		return
+	}
+	unread := report.unreadRelicBodies
+	report.unreadRelicBodies = nil
+	conflicts, warnings := relicReport(unread.ctx, unread.repository, gitstore.SyncResult{RelicConflicts: report.relicConflicts})
+	report.relicConflicts = conflicts
+	report.relicWarnings = append(report.relicWarnings, warnings...)
 }
 
 // taskSession carries the repository, service, and resolved synchronization
@@ -251,18 +279,31 @@ func (session *taskSession) probeWatcher(ctx context.Context) {
 	for _, entry := range status.Conflicts {
 		session.conflicts = append(session.conflicts, entry.Conflict)
 	}
-	// Its relic conflicts too, with each body read from this clone as an
-	// inline fetch's are: the watcher keeps no body text. Its relic and task
-	// warnings are not carried; they were said on the watcher's terminal.
+	// Its relic conflicts too. The watcher keeps no body text, and each body
+	// is read from this clone only when something carries it: JSON output,
+	// or a relic change on the relic the conflict names (readRelicBodies).
+	// Its relic and task warnings are not carried; they were said on the
+	// watcher's terminal.
 	if len(status.RelicConflicts) > 0 {
-		var fetched gitstore.SyncResult
 		for _, entry := range status.RelicConflicts {
-			fetched.RelicConflicts = append(fetched.RelicConflicts, entry.RelicConflict)
+			session.relicConflicts = append(session.relicConflicts, entry.RelicConflict)
 		}
-		session.relicConflicts, session.relicWarnings = relicReport(ctx, session.repository, fetched)
-		session.report.relicConflicts = session.relicConflicts
-		session.report.relicWarnings = session.relicWarnings
+		session.report.relicConflicts = slices.Clone(session.relicConflicts)
+		session.report.unreadRelicBodies = &unreadRelicBodies{ctx: ctx, repository: session.repository}
 	}
+}
+
+// readRelicBodies fills in the bodies of the relic conflicts a watcher holds,
+// for output that carries them or a relic change on a relic one names. The
+// conflicts a command added after them, which carry their bodies, are kept.
+func (session *taskSession) readRelicBodies() {
+	if session.report.unreadRelicBodies == nil {
+		return
+	}
+	held := len(session.report.relicConflicts)
+	session.report.readRelicBodies()
+	session.relicConflicts = append(slices.Clone(session.report.relicConflicts), session.relicConflicts[held:]...)
+	session.relicWarnings = slices.Clone(session.report.relicWarnings)
 }
 
 // nudge asks the watcher to publish, waiting for receipt rather than for

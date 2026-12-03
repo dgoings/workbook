@@ -264,3 +264,40 @@ func TestATaskCommandHandedToAWatcherRunsNoRelicGitWork(t *testing.T) {
 		t.Errorf("relicConflict = %+v, want the conflict the watcher recorded", envelope.RelicConflict)
 	}
 }
+
+// A task command in text mode with a relic conflict a watcher holds reads no
+// body: text never prints one. The conflict is still listed, and JSON output,
+// which carries the bodies, reads them with one object batch.
+func TestATaskCommandReadsAHeldRelicConflictsBodiesOnlyForJSON(t *testing.T) {
+	t.Parallel()
+	binary := buildWorkbookBinary(t)
+	state := newRelicBodyConflict(t, "Contested while watched", "base\n", "theirs\n", "ours\n", "body.md")
+	output := startCLIWatcher(t, state.second, "1h")
+	if !strings.Contains(output.String(), "conflict on relic "+state.relicID) {
+		t.Fatalf("the watcher's terminal does not name the relic conflict:\n%s", output.String())
+	}
+
+	batches := func(cost gitCost) int {
+		count := 0
+		for _, command := range cost.commands {
+			if command == "cat-file --batch" {
+				count++
+			}
+		}
+		return count
+	}
+	textCost, stdout := tracedCommand(t, binary, state.second, nil, "create", "Handed over in text")
+	if !strings.Contains(string(stdout), "Relic conflict:\t"+state.relicID+"\t") {
+		t.Fatalf("text create = %q, want the held relic conflict listed", stdout)
+	}
+	jsonCost, stdout := tracedCommand(t, binary, state.second, nil, "create", "Handed over in JSON", "--json")
+	envelope := decodeRelicSyncEnvelope(t, string(stdout), "create")
+	if len(envelope.RelicConflict) != 1 || envelope.RelicConflict[0].Body == nil ||
+		textOf(&envelope.RelicConflict[0].Body.Ours) != "ours\n" || textOf(&envelope.RelicConflict[0].Body.Theirs) != "theirs\n" {
+		t.Fatalf("relicConflict = %+v, want the held conflict with its bodies", envelope.RelicConflict)
+	}
+	if text, json := batches(textCost), batches(jsonCost); text != json-1 {
+		t.Fatalf("object batches: text %d, JSON %d; want the text create to read no body (%q, %q)",
+			text, json, textCost.commands, jsonCost.commands)
+	}
+}

@@ -6661,7 +6661,8 @@ meets is written as `workbook: conflict on relic <relic-id>: ...`, with the
 detail a foreground sync prints and never any body text. The next command
 that hands the watcher a change reports that conflict in its own output and
 `relicConflict`, reading the three texts of a body conflict from this
-checkout, since the watcher keeps none. The watcher's status document is
+checkout, since the watcher keeps none, and only when it carries them: with
+`--json`, or when it changes the relic the conflict names. The watcher's status document is
 version 2, the first that shares relics. A command finds a watcher that
 serves version 1, an older Workbook's, not worth trusting and synchronizes
 inline instead, so a relic change is never handed to a watcher that would not
@@ -6674,8 +6675,10 @@ relic conflicts are the `relicConflicts` member of `data`, each in the shape
 of an entry in a command's `relicConflict` list, and in text each is a
 `Relic conflict:` line, as a relic command prints it. Neither carries body
 text: the watcher keeps none and the status reads none, so a body conflict
-names each version's blob and size, and the next command that hands the
-watcher a change shows the three texts. The refs skipped are what the watcher observed rather
+names each version's blob and size. A later command that hands the watcher
+a change reads the three texts only to carry them: with `--json`, or when it
+changes the relic the conflict names. In text it lists the conflict and reads
+no body, since text never prints one. The refs skipped are what the watcher observed rather
 than an accumulating memory: the tracking namespace is pruned against `origin`
 on every fetch, so a name `origin` no longer holds leaves the report on the next
 synchronization. `workbook serve` runs the same loop, so the board reflects

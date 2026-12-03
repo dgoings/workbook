@@ -489,6 +489,7 @@ func writeSchemaPut(
 	}
 	warnings = append(warnings, schemaDocsWarning(docs, docsErr)...)
 	if jsonMode {
+		session.readRelicBodies()
 		_ = json.NewEncoder(stdout).Encode(ResultEnvelope{
 			Format:         "workbook.result",
 			Version:        1,

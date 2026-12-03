@@ -362,6 +362,10 @@ func writeThreadMutationResult(
 	var configConflicts []core.ConfigConflict
 	var relicConflicts []core.RelicConflict
 	var relicWarnings []core.Warning
+	if jsonMode {
+		// JSON carries the bodies of the relic conflicts a watcher holds.
+		sync.readRelicBodies()
+	}
 	if sync != nil {
 		configConflicts = sync.configConflicts
 		relicConflicts, relicWarnings = sync.relicConflicts, sync.relicWarnings
@@ -439,6 +443,9 @@ func writeThreadMutationOutcome(
 		}
 		// The warnings are said here too: a merge the stopping fetch made is not
 		// made again by a later one.
+		if jsonMode {
+			session.readRelicBodies()
+		}
 		writeSyncPhaseResultWithConfig(stdout, command, nil, session.conflicts, nil, session.relicConflicts,
 			session.relicWarnings, jsonMode, func(io.Writer) {})
 		if !jsonMode {
@@ -512,6 +519,7 @@ func writeSyncedResult(
 	var configConflicts []core.ConfigConflict
 	var relicConflicts []core.RelicConflict
 	var relicWarnings []core.Warning
+	sync.readRelicBodies()
 	if sync != nil {
 		configConflicts = sync.configConflicts
 		relicConflicts, relicWarnings = sync.relicConflicts, sync.relicWarnings

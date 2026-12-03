@@ -112,6 +112,8 @@ func (session *taskSession) relicConflictFor(ctx context.Context, service core.R
 	}
 	for index := range session.relicConflicts {
 		if session.relicConflicts[index].RelicID == named.RelicID {
+			// The change stops on this conflict, which carries its bodies.
+			session.readRelicBodies()
 			return &session.relicConflicts[index], nil
 		}
 	}
@@ -262,6 +264,9 @@ func writeRelicMutationOutcome(
 	err error,
 	jsonMode bool,
 ) error {
+	if jsonMode {
+		session.readRelicBodies()
+	}
 	if err != nil {
 		if core.CategoryOf(err) != core.CategoryConflict {
 			return err
