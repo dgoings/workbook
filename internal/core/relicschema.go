@@ -166,6 +166,10 @@ type schemaParser struct {
 	relicType  string
 	currentDef string
 	refs       []*schemaNode
+	// saving refuses words that contradict each other, so no relic could
+	// fit. A stored version is compiled without it, so one saved before the
+	// check still reads.
+	saving bool
 }
 
 // CompileRelicSchema parses a schema file for relicType, refuses anything the
@@ -210,7 +214,7 @@ func CompileRelicSchema(relicType string, source []byte, newest RelicSchemaLooku
 		pins[other] = version.ID
 		return schema, nil
 	}
-	schema, err := compileRelicSchemaSource(relicType, canonical, resolve)
+	schema, err := compileRelicSchemaSource(relicType, canonical, resolve, true)
 	if err != nil {
 		return RelicSchemaDocument{}, nil, refuse(err)
 	}
@@ -309,7 +313,7 @@ func LoadRelicSchema(version RelicSchemaVersion, stored []byte, pinned RelicSche
 		used[other] = true
 		return schema, nil
 	}
-	schema, err := compileRelicSchemaSource(version.Type, document.Schema, resolve)
+	schema, err := compileRelicSchemaSource(version.Type, document.Schema, resolve, false)
 	if err != nil {
 		var pathError *schemaPathError
 		if errors.As(err, &pathError) {
@@ -332,15 +336,16 @@ func RelicSchemaRefusal(version RelicSchemaVersion, problem RelicSchemaProblem) 
 }
 
 // compileRelicSchemaSource compiles canonical schema text. A problem with the
-// text is a *schemaPathError; any other error comes from resolve.
-func compileRelicSchemaSource(relicType string, canonical []byte, resolve schemaResolve) (*RelicSchema, error) {
+// text is a *schemaPathError; any other error comes from resolve. saving also
+// refuses words that contradict each other.
+func compileRelicSchemaSource(relicType string, canonical []byte, resolve schemaResolve, saving bool) (*RelicSchema, error) {
 	decoder := json.NewDecoder(bytes.NewReader(canonical))
 	decoder.UseNumber()
 	var value any
 	if err := decoder.Decode(&value); err != nil {
 		return nil, schemaFail("", "the schema is not valid JSON: %s", err.Error())
 	}
-	parser := &schemaParser{relicType: relicType}
+	parser := &schemaParser{relicType: relicType, saving: saving}
 	schema, err := parser.envelope(value)
 	if err != nil {
 		return nil, err
@@ -482,6 +487,9 @@ func (p *schemaParser) partRule(value any, path string) (*relicPartRule, error) 
 		if err != nil {
 			return nil, err
 		}
+	}
+	if p.saving && rule.body == relicPartBodyNone && rule.bodyFormats != nil {
+		return nil, schemaFail(path, `body is "none" but bodyFormats lists formats for a body; keep one of them`)
 	}
 	return rule, nil
 }
@@ -678,7 +686,33 @@ func (p *schemaParser) schema(value any, path string) (*schemaNode, error) {
 			return nil, err
 		}
 	}
+	if p.saving {
+		if err := node.contradiction(path); err != nil {
+			return nil, err
+		}
+	}
 	return node, nil
+}
+
+// contradiction refuses a node whose lower bound is above its upper bound,
+// naming both words.
+func (n *schemaNode) contradiction(path string) error {
+	counts := []struct {
+		low, high       string
+		lowest, highest int64
+	}{
+		{"minItems", "maxItems", n.minItems, n.maxItems},
+		{"minLength", "maxLength", n.minLength, n.maxLength},
+	}
+	for _, count := range counts {
+		if count.lowest >= 0 && count.highest >= 0 && count.lowest > count.highest {
+			return schemaFail(path, "%s %d is above %s %d, so no value fits", count.low, count.lowest, count.high, count.highest)
+		}
+	}
+	if n.minimum != nil && n.maximum != nil && n.minimum.compare(*n.maximum) > 0 {
+		return schemaFail(path, "minimum %s is above maximum %s, so no value fits", n.minimumText, n.maximumText)
+	}
+	return nil
 }
 
 func schemaTypes(value any, path string) ([]string, error) {

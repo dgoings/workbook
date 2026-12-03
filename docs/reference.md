@@ -2107,6 +2107,12 @@ is saved.
 As in JSON Schema, a word about one kind of value says nothing about another:
 `maxLength` does not refuse a number. Use `type` for that.
 
+A schema whose words contradict each other, so that no relic could fit it, is
+refused when it is saved, and the refusal names the two words: `minimum` above
+`maximum`, `minLength` above `maxLength` or `minItems` above `maxItems` in one
+schema, or a part rule with `body` `"none"` and a `bodyFormats` list. Equal
+bounds are allowed. A version saved before Workbook made this check still reads.
+
 #### References between schemas
 
 A `$ref` has one of two forms:
