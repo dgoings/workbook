@@ -584,14 +584,15 @@ func TestServeDamagedRelicIsReported(t *testing.T) {
 	gitInput(t, repository, nil, "update-ref", "refs/workbook/relics/"+created.Relic.ID, forged, tip)
 	address := startServeBoard(t, repository)
 
-	for path, command := range map[string][]string{
-		"/api/relics/" + created.Relic.ID: {"relic", "show", created.Relic.ID, "--json"},
-		"/api/relics":                     {"relic", "list", "--json"},
-	} {
+	for _, path := range []string{"/api/relics/" + created.Relic.ID, "/api/relics"} {
 		message := assertBoardError(t, address, path, http.StatusInternalServerError, core.CategoryCorruptData)
 		if !strings.Contains(message, created.Relic.ID) {
 			t.Errorf("GET %s message = %q, want the relic named", path, message)
 		}
+		if path != "/api/relics/"+created.Relic.ID {
+			continue
+		}
+		command := []string{"relic", "show", created.Relic.ID, "--json"}
 		code, stdout, stderr := run(t, repository, command...)
 		var refused errorDocument
 		if err := json.Unmarshal([]byte(stderr), &refused); err != nil || code != 7 {
@@ -600,6 +601,16 @@ func TestServeDamagedRelicIsReported(t *testing.T) {
 		if message != refused.Error.Message {
 			t.Errorf("GET %s message = %q, want the command's %q", path, message, refused.Error.Message)
 		}
+	}
+	// The board's list fails as a whole, where relic list leaves the
+	// damaged relic out with a relic-unread warning that names it.
+	code, stdout, stderr := run(t, repository, "relic", "list", "--json")
+	var listed resultDocument
+	if err := json.Unmarshal([]byte(stdout), &listed); err != nil || code != 0 {
+		t.Fatalf("relic list --json = (%d, %q, %q), want exit 0", code, stdout, stderr)
+	}
+	if len(listed.Warnings) != 1 || listed.Warnings[0].Code != "relic-unread" || !strings.Contains(listed.Warnings[0].Message, created.Relic.ID) {
+		t.Errorf("relic list --json warnings = %+v, want one relic-unread naming %s", listed.Warnings, created.Relic.ID)
 	}
 }
 
