@@ -24,7 +24,8 @@ import (
 //	                  its fields.json exactly as stored and the object ID,
 //	                  format, version and size of its body
 //	relic_operations  one row per recorded operation along the first-parent
-//	                  chain, its pack's scalars beside it
+//	                  chain, its pack's scalars, its version among them,
+//	                  beside it
 //
 // Body text is never copied in. A body is read from Git by the object ID its
 // row holds, once per body shown. Every row is derived from a relic ref, and a
@@ -111,7 +112,7 @@ var relicSchemaChecks = [4]string{
 	`SELECT relic_id, head, project_id, state_version, min_reader, history_generation, compacted_from, logical_clock, title, type, schema, author, retired, deleted, created_at, updated_at, part_count, link_count, conformance, schema_problem, compacted_run, compacted_at, compacted_boundary, compacted_since, history_truncation FROM relics LIMIT 0`,
 	`SELECT relic_id, name, value FROM relic_properties LIMIT 0`,
 	`SELECT relic_id, part_id, ordinal, type, position, removed, fields_object, fields, body_object, body_format, body_version, body_bytes, dropped_removed_at, dropped_at FROM relic_parts LIMIT 0`,
-	`SELECT relic_id, commit_id, chain_index, pack_index, operation_id, logical_clock, history_generation, min_reader, actor, wall_time, type, part, payload FROM relic_operations LIMIT 0`,
+	`SELECT relic_id, commit_id, chain_index, pack_index, operation_id, logical_clock, history_generation, min_reader, actor, wall_time, type, part, payload, pack_version FROM relic_operations LIMIT 0`,
 }
 
 func errNoRelicSource() error {
@@ -635,8 +636,8 @@ func prepareRelicWriter(ctx context.Context, transaction *sql.Tx) (*relicWriter,
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`},
 		{&writer.insertOperation, `INSERT INTO relic_operations (
 			relic_id, commit_id, chain_index, pack_index, operation_id, logical_clock,
-			history_generation, min_reader, actor, wall_time, type, part, payload
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`},
+			history_generation, min_reader, actor, wall_time, type, part, payload, pack_version
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`},
 		{&writer.tailStmt, `SELECT commit_id, chain_index FROM relic_operations WHERE relic_id = ? ORDER BY chain_index DESC, pack_index DESC LIMIT 1`},
 		{&writer.deleteOperations, `DELETE FROM relic_operations WHERE relic_id = ?`},
 	} {
@@ -850,7 +851,7 @@ func (w *relicWriter) insertOperations(ctx context.Context, relicID string, star
 			if _, err := w.insertOperation.ExecContext(ctx,
 				relicID, commit.ObjectID, start+offset, packIndex, operation.ID, int64(pack.LogicalClock),
 				pack.HistoryGeneration, pack.MinReader, pack.Actor.ID, formatTime(pack.WallTime),
-				string(operation.Type), relicOperationPart(operation), string(payload),
+				string(operation.Type), relicOperationPart(operation), string(payload), pack.Version,
 			); err != nil {
 				return cacheError("index relic operation", err)
 			}

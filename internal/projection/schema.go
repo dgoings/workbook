@@ -1,6 +1,11 @@
 package projection
 
-// schemaVersion is bumped to 16 because a relic row now records when Git
+// schemaVersion is bumped to 17 because an operation row now keeps its pack's
+// version in pack_version, so a chain rebuilt from the rows carries the
+// version Git stored rather than the one this build writes. A version 16 cache
+// has no column for it, so it is discarded and Git read again.
+//
+// Version 16 was bumped because a relic row now records when Git
 // could not follow the relic's history: history_truncation holds the
 // truncation as JSON, NULL for a history read whole, and the operation rows
 // hold the chain below it. A version 15 cache dropped every row of such a
@@ -96,7 +101,7 @@ package projection
 // checkpoint and every recorded pack, where a missing column reads as
 // generation zero — a claim rather than an absence, and the one claim that must
 // never be made wrongly.
-const schemaVersion = "16"
+const schemaVersion = "17"
 
 const schema = `
 CREATE TABLE projection_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -164,6 +169,7 @@ CREATE TABLE relic_operations (
   logical_clock INTEGER NOT NULL, history_generation TEXT NOT NULL,
   min_reader INTEGER NOT NULL, actor TEXT NOT NULL, wall_time TEXT NOT NULL,
   type TEXT NOT NULL, part TEXT NOT NULL, payload TEXT NOT NULL,
+  pack_version INTEGER NOT NULL,
   PRIMARY KEY (relic_id, chain_index, pack_index)
 );
 CREATE INDEX relic_operations_by_id ON relic_operations (operation_id);

@@ -16,13 +16,10 @@ import (
 // stored, so a chain rebuilt from them is the one Git gives. The versions a
 // diff compares are always read from Git by commit.
 
-// relicOperationPackFormat and relicOperationPackVersion are what every relic
-// pack this build indexes declares, which a pack rebuilt from rows carries:
-// only packs this build can read are rebuilt.
-const (
-	relicOperationPackFormat  = "workbook.relic-operation-pack"
-	relicOperationPackVersion = 1
-)
+// relicOperationPackFormat is what every relic pack this build indexes
+// declares, which a pack rebuilt from rows carries: a pack of any other format
+// cannot be decoded. Its version is kept in each row, as Git stored it.
+const relicOperationPackFormat = "workbook.relic-operation-pack"
 
 var _ core.RelicHistoryReader = (*relicIndexReader)(nil)
 
@@ -98,7 +95,7 @@ func (r *relicIndexReader) ReadRelicVersions(
 // and the chain carries the truncation as a read from Git does.
 func (s *Store) queryRelicChain(ctx context.Context, head core.RelicHead) (core.RelicChain, bool, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT o.commit_id, o.chain_index, o.pack_index, o.logical_clock,
-		o.history_generation, o.min_reader, o.actor, o.wall_time, o.payload, r.head, r.project_id, r.history_truncation
+		o.history_generation, o.min_reader, o.actor, o.wall_time, o.payload, o.pack_version, r.head, r.project_id, r.history_truncation
 		FROM relics r LEFT JOIN relic_operations o ON o.relic_id = r.relic_id
 		WHERE r.relic_id = ? ORDER BY o.chain_index, o.pack_index`, head.RelicID)
 	if err != nil {
@@ -110,9 +107,9 @@ func (s *Store) queryRelicChain(ctx context.Context, head core.RelicHead) (core.
 	for rows.Next() {
 		var row relicOperationRow
 		var commit, generation, actor, wallTime, payload sql.NullString
-		var chainIndex, packIndex, clock, minReader sql.NullInt64
+		var chainIndex, packIndex, clock, minReader, packVersion sql.NullInt64
 		if err := rows.Scan(&commit, &chainIndex, &packIndex, &clock, &generation, &minReader,
-			&actor, &wallTime, &payload, &row.head, &row.project, &truncation); err != nil {
+			&actor, &wallTime, &payload, &packVersion, &row.head, &row.project, &truncation); err != nil {
 			rows.Close()
 			return core.RelicChain{}, false, s.databaseError("read indexed relic operation", err)
 		}
@@ -126,7 +123,7 @@ func (s *Store) queryRelicChain(ctx context.Context, head core.RelicHead) (core.
 		}
 		row.commit, row.chainIndex, row.packIndex, row.clock = commit.String, chainIndex.Int64, packIndex.Int64, clock.Int64
 		row.generation, row.minReader, row.actor = generation.String, int(minReader.Int64), actor.String
-		row.wallTime, row.payload = wallTime.String, payload.String
+		row.wallTime, row.payload, row.packVersion = wallTime.String, payload.String, int(packVersion.Int64)
 		// The rest of the rows are read only to close the query cleanly.
 		complete = complete && row.extend(&chain, head)
 	}
@@ -160,7 +157,7 @@ type relicOperationRow struct {
 	commit                       string
 	chainIndex, packIndex, clock int64
 	generation, actor, wallTime  string
-	minReader                    int
+	minReader, packVersion       int
 	payload, head, project       string
 }
 
@@ -183,7 +180,7 @@ func (row relicOperationRow) extend(chain *core.RelicChain, head core.RelicHead)
 		pack := &last.Operation
 		if row.commit != last.Commit || row.packIndex != int64(len(pack.Operations)) ||
 			uint64(row.clock) != pack.LogicalClock || row.generation != pack.HistoryGeneration ||
-			row.minReader != pack.MinReader || row.actor != pack.Actor.ID || row.wallTime != formatTime(pack.WallTime) {
+			row.minReader != pack.MinReader || row.packVersion != pack.Version || row.actor != pack.Actor.ID || row.wallTime != formatTime(pack.WallTime) {
 			return false
 		}
 		pack.Operations = append(pack.Operations, operation)
@@ -202,7 +199,7 @@ func (row relicOperationRow) extend(chain *core.RelicChain, head core.RelicHead)
 	}
 	pack := core.RelicOperationPack{
 		Format:            relicOperationPackFormat,
-		Version:           relicOperationPackVersion,
+		Version:           row.packVersion,
 		MinReader:         row.minReader,
 		ProjectID:         row.project,
 		RelicID:           head.RelicID,

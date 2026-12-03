@@ -2289,7 +2289,7 @@ answer from Git when their pass cannot use the cache.
 | `relics` | relic | the head commit it was read from, title, type, `schema` (the version ID, or `''`), `conformance` and `schema_problem`, author, times, retired, deleted, `compacted_run`, `compacted_at`, `compacted_boundary` and `compacted_since` (all `NULL` for a relic never compacted), `history_truncation` (`NULL` unless Git could not follow the relic's history: then the truncation, its commit, message and category, as JSON), and `part_count` and `link_count`, the number of part and link rows it must have |
 | `relic_properties` | property | the name and the stored JSON value |
 | `relic_parts` | part | order, type, position, removed, the `fields.json` object ID and bytes, the body's format, version, size and `body_object`, and `dropped_removed_at` and `dropped_at` (both `NULL` unless the part is a stub) |
-| `relic_operations` | recorded operation | commit, place in the chain, operation ID, actor, wall time, type, the part it names and its payload |
+| `relic_operations` | recorded operation | commit, place in the chain, operation ID, actor, wall time, type, the part it names, its payload and `pack_version`, the version its pack declares |
 | `relic_links` | live link | the link ID, the part it is from or `''`, the target as `to_kind` (`task` or `relic`), `to_id` (the task or relic) and `to_part` (the part, or `''`), `rel`, and `seen` and `pointer`, each `''` when the link has none (a pointer as its canonical text) |
 
 Body bytes are never copied into the cache. A part row holds the ID of the
@@ -2364,9 +2364,9 @@ WB-R-01M8FNC4Y9ZSCQ6E309E1H65GQ|01M8FNC6ZRCDBFDN2Y8MMKD43C|01M8FNC5BNK2SV4A47G38
 WB-R-01M8FNC4Y9ZSCQ6E309E1H65GQ|01M8FNC7256KH6HRKR57JKYA3D|01M8FNC5BNK2SV4A47G38AB5Y2|relic|WB-R-01M8FNC5V9NMQTZ105DPV173BC|01M8FNC69QHEMTG2FA0F80KBKR|modifies|01M8FNC69QHEMTG2FA0F80KBKR|
 ```
 
-The cache, with the relic tables and `relic_links`, is schema version 16; a
+The cache, with the relic tables and `relic_links`, is schema version 17; a
 cache of another version is replaced by the first command this build runs, and
-an older build replaces a version 16 cache the same way. Version 13 added the
+an older build replaces a version 17 cache the same way. Version 13 added the
 compaction and stub columns above. Version 14 changed no table: a stored judgment
 now covers a relic's links and the built-in schemas, so the cache of an earlier
 build, which could say `conforms` for a relic whose links do not fit, is
@@ -2376,7 +2376,9 @@ build that indexed a merged task kept its operation without that member, which
 cannot be folded, so its cache is replaced. Version 16 added
 `history_truncation`: an earlier build dropped every operation row of a relic
 whose history Git could not follow and recorded nothing, so its cache could not
-tell a history cut short from one not yet indexed.
+tell a history cut short from one not yet indexed. Version 17 added
+`pack_version`, so a history rebuilt from the rows carries each pack's version
+as Git stored it rather than the one this build writes.
 A relic the index cannot hold is reported by a reverse lookup as unread, with
 a `relic-links-unread` warning, rather than read from Git, so the lookup stays
 one query and a damaged relic's links stay out of sight from the task until it

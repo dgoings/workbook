@@ -251,3 +251,46 @@ func TestRelicIndexMarksAHistoryCutShortByAMissingCommit(t *testing.T) {
 		}
 	})
 }
+
+// A chain rebuilt from the rows carries each pack's version as Git stored it,
+// not the version this build writes, so a later pack version that a build can
+// still read rebuilds as Git gives it.
+func TestRelicChainFromIndexKeepsThePackVersion(t *testing.T) {
+	t.Parallel()
+	repository, config := initializeRelicWorkbook(t, testrepo.FormatSHA1)
+	service := relicServiceForIndex(repository, config, 1000)
+	relicID := createIndexRelic(t, service, "Versioned", 2)
+	updateIndexRelicTitle(t, service, relicID, "Versioned, two")
+	store := openRelicStore(t, newCountingRelicSource(repository), config, filepath.Join(t.TempDir(), "cache.sqlite"))
+	runRelicPass(t, store)
+	if got := countRows(t, store, `SELECT COUNT(*) FROM relic_operations WHERE relic_id = ? AND pack_version = 1`, relicID); got == 0 {
+		t.Fatal("no operation row records its pack's version")
+	}
+
+	head := core.RelicHead{RelicID: relicID, ObjectID: relicIndexGit(t, repository, nil, "rev-parse", relicRefOf(relicID))}
+	query := func() (core.RelicChain, bool) {
+		t.Helper()
+		var chain core.RelicChain
+		var complete bool
+		if err := store.withActiveDatabase(context.Background(), func(ctx context.Context) error {
+			var err error
+			chain, complete, err = store.queryRelicChain(ctx, head)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return chain, complete
+	}
+	// What a later build that reads version 2 would have stored for the head.
+	execCache(t, store, `UPDATE relic_operations SET pack_version = 2 WHERE relic_id = ? AND commit_id = ?`, relicID, head.ObjectID)
+	chain, complete := query()
+	if !complete || len(chain.Commits) != 2 || chain.Commits[0].Operation.Version != 1 || chain.Commits[1].Operation.Version != 2 {
+		t.Fatalf("rebuilt chain = %+v (complete %t), want the root at version 1 and the head at version 2", chain, complete)
+	}
+
+	// Rows of one commit that disagree about its pack are not a chain.
+	execCache(t, store, `UPDATE relic_operations SET pack_version = 3 WHERE relic_id = ? AND chain_index = 0 AND pack_index = 1`, relicID)
+	if _, complete := query(); complete {
+		t.Fatal("rows that disagree about a pack's version rebuilt a chain")
+	}
+}

@@ -260,8 +260,8 @@ func TestPreviousSchemaVersionCacheIsReplaced(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `SELECT value FROM projection_meta WHERE key = 'schema_version'`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != schemaVersion || schemaVersion != "16" {
-		t.Fatalf("schema version = %s (built %s), want 16", version, schemaVersion)
+	if version != schemaVersion || schemaVersion != "17" {
+		t.Fatalf("schema version = %s (built %s), want 17", version, schemaVersion)
 	}
 	runRelicPass(t, store)
 	if got, want := relicTargetRowsInIndex(t, store), relicTargetRowsFromGit(t, repository, config); got != want {
