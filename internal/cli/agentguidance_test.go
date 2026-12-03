@@ -19,8 +19,10 @@ import (
 // code of a Markdown text against the command schemas: each inline code span
 // and each line of a fenced block. An invocation must name a command that
 // exists, and a subcommand when its command has them; every --option given in
-// the same span or line must be one that command takes. `help` and --help are
-// always allowed. Prose outside code is not checked.
+// the same span or line must be one that command takes, whether written
+// --name or -name. `help`, and --help or -h right after `workbook` or after a
+// command path the schemas know, are allowed. Prose outside code is not
+// checked.
 //
 // Each violation names the line the code starts on and the invocation.
 func guidanceCommandViolations(text string) []string {
@@ -35,10 +37,12 @@ func guidanceCommandViolations(text string) []string {
 	return violations
 }
 
-// guidanceCode is one piece of code in a Markdown text and the line it starts on.
+// guidanceCode is one piece of code in a Markdown text, the line it starts on,
+// and whether it is a line of a fenced block rather than an inline span.
 type guidanceCode struct {
-	line int
-	code string
+	line   int
+	code   string
+	fenced bool
 }
 
 // guidanceCodeUnits returns each line of every fenced block and every inline
@@ -63,7 +67,7 @@ func guidanceCodeUnits(text string) []guidanceCode {
 				proseStart = index + 2
 				continue
 			}
-			units = append(units, guidanceCode{line: index + 1, code: line})
+			units = append(units, guidanceCode{line: index + 1, code: line, fenced: true})
 			continue
 		}
 		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
@@ -122,31 +126,45 @@ func guidanceCodeSpans(prose string, first int) []guidanceCode {
 }
 
 // guidanceInvocations splits code into the `workbook` invocations it holds,
-// each the words after `workbook` up to the end of the code or a shell
-// operator.
+// each the words after `workbook` up to the end of the code, a shell operator,
+// a shell comment, or a word that ends in a comma, as prose quoted in code
+// does. A command substitution inside an invocation, such as
+// `--set notes="$(head -c 4 file)"`, is a value, so its words are left out.
 func guidanceInvocations(code string) [][]string {
 	var invocations [][]string
 	var current []string
 	inside := false
+	depth := 0
+	end := func() {
+		if inside {
+			invocations = append(invocations, current)
+		}
+		inside, current = false, nil
+	}
 	for _, word := range strings.Fields(code) {
+		if depth > 0 {
+			depth = max(0, depth+strings.Count(word, "$(")-strings.Count(word, ")"))
+			continue
+		}
 		switch {
+		case strings.HasPrefix(word, "#"):
+			end()
+			return invocations
 		case guidanceShellOperator(word):
-			if inside {
-				invocations = append(invocations, current)
-			}
-			inside, current = false, nil
+			end()
 		case strings.TrimLeft(word, `"'$(`) == "workbook":
-			if inside {
-				invocations = append(invocations, current)
-			}
+			end()
 			inside, current = true, []string{}
 		case inside:
 			current = append(current, word)
+			if strings.Contains(word, "$(") {
+				depth = max(0, strings.Count(word, "$(")-strings.Count(word, ")"))
+			} else if strings.HasSuffix(word, ",") {
+				end()
+			}
 		}
 	}
-	if inside {
-		invocations = append(invocations, current)
-	}
+	end()
 	return invocations
 }
 
@@ -158,22 +176,27 @@ func guidanceShellOperator(word string) bool {
 	return false
 }
 
-var guidanceOptionName = regexp.MustCompile(`^--([a-z0-9][a-z0-9-]*)`)
+var guidanceOptionName = regexp.MustCompile(`^(--?)([a-zA-Z][a-zA-Z0-9-]*)`)
+
+// guidanceHelp reports whether word asks for help, as --help and -h do.
+func guidanceHelp(word string) bool {
+	return word == "--help" || word == "-h"
+}
 
 // guidanceInvocationViolation says what is wrong with one invocation, the
 // words after `workbook`, or returns "" when nothing is.
 func guidanceInvocationViolation(words []string) string {
-	for _, word := range words {
-		if word == "--help" || word == "-h" {
-			return ""
-		}
+	if len(words) > 0 && guidanceHelp(words[0]) {
+		return ""
 	}
 	// The command path is the longest run of leading words the schemas know.
 	var path []string
 	var metadata commandMetadata
 	rest := words
 	for len(rest) > 0 {
-		word := rest[0]
+		// A command quoted in a message, as `run "workbook validate" for
+		// details` does, carries the punctuation around it.
+		word := strings.TrimRight(rest[0], `"'),.:;`)
 		if strings.HasPrefix(word, "-") || strings.HasPrefix(word, "<") || strings.HasPrefix(word, "[") {
 			break
 		}
@@ -194,19 +217,33 @@ func guidanceInvocationViolation(words []string) string {
 			break
 		}
 	}
-	if len(path) > 0 && len(metadata.Subcommands) > 0 {
-		return fmt.Sprintf("%q needs one of its subcommands: %s", strings.Join(path, " "), strings.Join(metadata.SubcommandOrder, ", "))
+	if len(path) == 0 {
+		for _, word := range rest {
+			if match := guidanceOptionName.FindStringSubmatch(word); match != nil && !guidanceHelp(word) {
+				return fmt.Sprintf("%s names no command", word)
+			}
+		}
+		return ""
+	}
+	if len(metadata.Subcommands) > 0 {
+		switch {
+		case len(rest) > 0 && guidanceHelp(rest[0]):
+			return ""
+		case len(rest) > 0 && strings.HasPrefix(rest[0], "<"):
+			// A placeholder stands for any subcommand, so an option any of
+			// them takes may follow it.
+			metadata, rest = subcommandUnion(metadata), rest[1:]
+		default:
+			return fmt.Sprintf("%q needs one of its subcommands: %s", strings.Join(path, " "), strings.Join(metadata.SubcommandOrder, ", "))
+		}
 	}
 	for _, word := range rest {
 		match := guidanceOptionName.FindStringSubmatch(word)
-		if match == nil || match[1] == "help" {
+		if match == nil || guidanceHelp(word) {
 			continue
 		}
-		if len(path) == 0 {
-			return fmt.Sprintf("--%s names no command", match[1])
-		}
-		if _, exists := metadata.optionKind(match[1]); !exists {
-			return fmt.Sprintf("%q takes no --%s", strings.Join(path, " "), match[1])
+		if _, exists := metadata.optionKind(match[2]); !exists {
+			return fmt.Sprintf("%q takes no %s%s", strings.Join(path, " "), match[1], match[2])
 		}
 	}
 	return ""
@@ -222,6 +259,13 @@ func TestGuidanceScannerReportsUnbuiltCommands(t *testing.T) {
 		"```sh\nworkbook relic show <relic>#<part> --pointer <path> --json\n```",
 		"Run `workbook relic update <relic>\n--part <part> --body-file <file> --made-up --json`.",
 		"```sh\ngit cat-file -p HEAD | workbook relic create --from-file - --template\n```",
+		// Help is allowed only once the command path resolves.
+		"Ask with `workbook frobnicate --help`.",
+		"Ask with `workbook relic frobnicate -h`.",
+		"Ask with `workbook frobnicate show --help`.",
+		// A short option is held to the command's options too.
+		"Read it with `workbook relic show <relic> -x`.",
+		"Read it with `workbook show <id> -Z --json`.",
 	} {
 		if violations := guidanceCommandViolations(text); len(violations) != 1 {
 			t.Errorf("guidanceCommandViolations(%q) = %q, want one violation", text, violations)
@@ -241,6 +285,10 @@ func TestGuidanceScannerReportsUnbuiltCommands(t *testing.T) {
 		"Use the `workbook` CLI, `workbook help relic` or `workbook relic --help`.",
 		"Run `workbook update <id> --status <status> --assign self\n--json` first.",
 		"`refs/workbook/relics/` and `.workbook/config.json` are not commands.",
+		"Ask with `workbook -h`, `workbook show <id> -h` or `workbook relic <command> --help`.",
+		"Set it with `workbook update <id> --due +3d  # then list --overdue`.",
+		"Fill it with `workbook relic update <relic> --set notes=\"$(head -c 4 file | tr a b)\" --json`.",
+		"The board logs `workbook serve: skipped parked ref <ref>`.",
 	} {
 		if violations := guidanceCommandViolations(text); len(violations) != 0 {
 			t.Errorf("guidanceCommandViolations(%q) = %q, want none", text, violations)

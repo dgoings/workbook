@@ -1199,6 +1199,12 @@ func TestREADMECommandPolicyRejectsUnimplementedCommandOutsideProposedSection(t 
 	for _, unbuilt := range []string{
 		"## Relics\n\nMerge two versions with `workbook relic merge <relic>`.\n",
 		"## Relics\n\n```sh\nworkbook relic history <relic> --json\n```\n",
+		// The full check: help only after a known path, and every option,
+		// long or short, one the command takes.
+		"## Relics\n\nAsk with `workbook relic frobnicate --help`.\n",
+		"## Relics\n\nRead one with `workbook relic show <relic> --made-up`.\n",
+		"## Relics\n\nRead one with `workbook relic show <relic> -x`.\n",
+		"## Relics\n\nRead one with `workbook relic show\n<relic> --made-up`.\n",
 	} {
 		if violations := readmeCommandPolicyViolations(unbuilt); len(violations) != 1 || !strings.Contains(violations[0], `"relic`) {
 			t.Errorf("violations of %q = %q, want one for the relic subcommand", unbuilt, violations)
@@ -1224,24 +1230,11 @@ func readmeCommandPolicyViolations(readme string) []string {
 		implemented[name] = true
 	}
 	commandPattern := regexp.MustCompile(`\bworkbook ([a-z][a-z0-9-]*)\b`)
-	subcommandPattern := regexp.MustCompile(`\bworkbook ([a-z][a-z0-9-]*) ([a-z][a-z0-9-]*)\b`)
 	var h2, h3 string
 	var violations []string
-	fenced := false
-	for index, line := range strings.Split(readme, "\n") {
-		// The code on this line: all of it inside a fenced block, and the
-		// inline code spans outside one. Only code is held to subcommands,
-		// since prose may name a command group in passing.
-		var code []string
-		if strings.HasPrefix(strings.TrimLeft(line, " "), "```") {
-			fenced = !fenced
-		} else if fenced {
-			code = []string{line}
-		} else {
-			for _, span := range guidanceCodeSpans(line, index+1) {
-				code = append(code, span.code)
-			}
-		}
+	lines := strings.Split(readme, "\n")
+	headings := make([]string, len(lines))
+	for index, line := range lines {
 		switch {
 		case strings.HasPrefix(line, "## "):
 			h2 = strings.TrimSpace(strings.TrimPrefix(line, "## "))
@@ -1249,22 +1242,43 @@ func readmeCommandPolicyViolations(readme string) []string {
 		case strings.HasPrefix(line, "### "):
 			h3 = strings.TrimSpace(strings.TrimPrefix(line, "### "))
 		}
-
-		headingPath := strings.TrimSpace(strings.Join([]string{h2, h3}, " / "))
-		isProposed := strings.Contains(strings.ToLower(headingPath), "proposed")
+		headings[index] = strings.TrimSpace(strings.Join([]string{h2, h3}, " / "))
+	}
+	proposed := func(headingPath string) bool {
+		return strings.Contains(strings.ToLower(headingPath), "proposed")
+	}
+	// reported holds each line and command the check below has already
+	// reported, so the code check does not report it a second time.
+	reported := map[string]bool{}
+	for index, line := range lines {
 		for _, match := range commandPattern.FindAllStringSubmatch(line, -1) {
-			if !implemented[match[1]] && !isProposed {
+			if !implemented[match[1]] && !proposed(headings[index]) {
+				reported[fmt.Sprint(index+1, " ", match[1])] = true
 				violations = append(violations,
-					fmt.Sprintf("line %d under %q uses %q", index+1, headingPath, match[1]))
+					fmt.Sprintf("line %d under %q uses %q", index+1, headings[index], match[1]))
 			}
 		}
-		for _, text := range code {
-			for _, match := range subcommandPattern.FindAllStringSubmatch(text, -1) {
-				subcommands := commandSchemas[match[1]].Subcommands
-				if _, exists := subcommands[match[2]]; len(subcommands) > 0 && !exists && !isProposed {
-					violations = append(violations,
-						fmt.Sprintf("line %d under %q uses %q", index+1, headingPath, match[1]+" "+match[2]))
-				}
+	}
+	// Code, in a span or a fenced block, gets the check the agent guidance
+	// gets: a command path the schemas know, a subcommand where one is
+	// needed, and only the options that command takes. Prose, and a span
+	// that is only a command group's name, may still name the group in
+	// passing.
+	for _, unit := range guidanceCodeUnits(readme) {
+		headingPath := headings[unit.line-1]
+		if proposed(headingPath) {
+			continue
+		}
+		for _, invocation := range guidanceInvocations(unit.code) {
+			if !unit.fenced && len(invocation) == 1 && len(commandSchemas[invocation[0]].Subcommands) > 0 {
+				continue
+			}
+			if len(invocation) > 0 && reported[fmt.Sprint(unit.line, " ", invocation[0])] {
+				continue
+			}
+			if reason := guidanceInvocationViolation(invocation); reason != "" {
+				violations = append(violations, fmt.Sprintf("line %d under %q: `workbook %s`: %s",
+					unit.line, headingPath, strings.Join(invocation, " "), reason))
 			}
 		}
 	}
