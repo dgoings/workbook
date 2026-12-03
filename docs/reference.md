@@ -9401,9 +9401,11 @@ to the task. Each row has the relic's title, which opens the relic or the part
 the link is from, the relationship, the relic's type, `part: <type>` for a link
 from a part, and a `Retired` badge on a retired relic. The section is read once,
 when the task's page opens. A link made while the page is open appears the next
-time it is opened. With no link to list, the section stays hidden, and any
-warning about relics that could not be read is not shown. A read that fails shows
-the section with the server's message.
+time it is opened. With no link to list, the section stays hidden. A warning
+from the read, such as one about a relic whose links could not be read, is
+shown with the board's other notices, whether or not the section is: it stays while the task's page is open and goes when the page is
+left or the notice is dismissed. A read that fails shows the section with the
+server's message.
 
 **Failures.** An address that names no relic shows `No relic <id> in this
 checkout.` A history or diff address that cannot be answered shows

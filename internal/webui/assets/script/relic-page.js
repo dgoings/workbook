@@ -327,8 +327,37 @@
       // board's poll or after a change to the task: relics move only with a
       // relic command, so the poll would read the same links again. With no
       // links it stays hidden. data-task-relics-state says when what is drawn
-      // is complete.
+      // is complete. The read's warnings are not drawn in it: they go to a
+      // notice of their own with the board's other notices, shown while the
+      // task's page is open, so they are seen even when no link can be read.
       const taskRelicsSection = document.querySelector("[data-task-relics]");
+      const taskRelicsNotice = document.querySelector("[data-task-relics-notice]");
+      function hideTaskRelicWarnings() {
+        if (!taskRelicsNotice) return;
+        taskRelicsNotice.hidden = true;
+        taskRelicsNotice.replaceChildren();
+      }
+      function showTaskRelicWarnings(messages) {
+        if (!taskRelicsNotice) return;
+        if (messages.length === 0) {
+          hideTaskRelicWarnings();
+          return;
+        }
+        const report = relicElement("div", "notice__report");
+        report.dataset.kind = "warning";
+        const lines = relicElement("div", "notice__lines");
+        messages.forEach((message) => {
+          const note = relicElement("p", "", message);
+          note.dataset.taskRelicsWarning = "";
+          lines.append(note);
+        });
+        const dismiss = relicElement("button", "", "Dismiss");
+        dismiss.type = "button";
+        dismiss.addEventListener("click", hideTaskRelicWarnings);
+        report.append(lines, dismiss);
+        taskRelicsNotice.replaceChildren(report);
+        taskRelicsNotice.hidden = false;
+      }
       // The read the section was last drawn for. It is replaced by the next
       // task's, so an answer that lands late draws nothing.
       let taskRelicsRead = null;
@@ -338,12 +367,16 @@
         // The same page drawn again keeps what it has.
         if (taskRelicsRead && taskRelicsRead.taskID === taskID) return;
         taskRelicsRead = { taskID };
+        hideTaskRelicWarnings();
         taskRelicsSection.hidden = true;
         taskRelicsSection.replaceChildren();
         taskRelicsSection.dataset.taskRelicsState = relicLoading;
         readTaskRelics(taskRelicsRead);
       }
-      function leaveTaskRelics() { taskRelicsRead = null; }
+      function leaveTaskRelics() {
+        taskRelicsRead = null;
+        hideTaskRelicWarnings();
+      }
       async function readTaskRelics(wanted) {
         const read = await readRelicJSON("/api/tasks/" + encodeURIComponent(wanted.taskID) + "/relics",
           "This task's relics could not be read from this checkout.");
@@ -360,16 +393,12 @@
           return;
         }
         const links = Array.isArray(read.document.relics) ? read.document.relics : [];
-        const warnings = (Array.isArray(read.document.warnings) ? read.document.warnings : [])
+        showTaskRelicWarnings((Array.isArray(read.document.warnings) ? read.document.warnings : [])
           .filter((warning) => warning && warning.message)
-          .map((warning) => {
-            const note = relicElement("p", "relic-warning", warning.message);
-            note.dataset.taskRelicsWarning = "";
-            return note;
-          });
+          .map((warning) => String(warning.message)));
         const list = relicElement("ul", "task-relics__list");
         links.forEach((link) => list.append(taskRelicRow(link)));
-        settle(relicReady, links.length > 0, ...warnings, list);
+        settle(relicReady, links.length > 0, list);
       }
       // One link to the task: the relic's title, linking to the relic or to the
       // part the link is from, then the relationship, the relic's type, the

@@ -47,6 +47,9 @@ const taskRelicHelpers = relicPageHelpers + `
 const taskRelics = () => document.querySelector("[data-task-relics]");
 const waitForTaskRelics = () => waitFor(() => taskRelics() && taskRelics().isConnected && taskRelics().dataset.taskRelicsState === "ready",
   "the task's relics to be read");
+const taskRelicsNotice = () => document.querySelector("[data-task-relics-notice]");
+const taskRelicWarnings = () => taskRelicsNotice() && !taskRelicsNotice().hidden
+  ? [...taskRelicsNotice().querySelectorAll("[data-task-relics-warning]")].map((note) => note.textContent) : [];
 const taskRelicRows = () => [...document.querySelectorAll("[data-task-relic]")].map((row) => ({
   text: row.textContent,
   href: row.querySelector("a") ? row.querySelector("a").getAttribute("href") : "",
@@ -66,6 +69,7 @@ func TestBrowserTaskPageListsItsRelics(t *testing.T) {
 	var result struct {
 		Shown                     bool
 		Heading, Warning, Order   string
+		WarningsInSection         int
 		Rows                      []taskRelicRow
 		Strays                    []string
 		Hostile                   bool
@@ -85,7 +89,8 @@ func TestBrowserTaskPageListsItsRelics(t *testing.T) {
   const result = {
     shown: section.getClientRects().length > 0,
     heading: section.querySelector("h3").textContent,
-    warning: [...section.querySelectorAll("[data-task-relics-warning]")].map((note) => note.textContent).join("|"),
+    warning: taskRelicWarnings().join("|"),
+    warningsInSection: section.querySelectorAll("[data-task-relics-warning]").length,
     order: [...section.parentElement.children].map((child) => child.dataset.taskPanel || child.className).join(","),
     rows: taskRelicRows(),
     strays: [...section.querySelectorAll("*")].map((element) => element.tagName)
@@ -139,8 +144,8 @@ func TestBrowserTaskPageListsItsRelics(t *testing.T) {
 	if len(part.Badges) != 2 || part.Badges[0] != "Deleted" || !strings.HasPrefix(part.Badges[1], "Removed on ") {
 		t.Errorf("the part's marks = %v", part.Badges)
 	}
-	if !strings.Contains(result.Warning, "could not be read "+shown) {
-		t.Errorf("warning note = %q", result.Warning)
+	if !strings.Contains(result.Warning, "could not be read "+shown) || result.WarningsInSection != 0 {
+		t.Errorf("warning notice = %q, and %d warnings in the section", result.Warning, result.WarningsInSection)
 	}
 	if len(result.Strays) != 0 || result.Hostile {
 		t.Errorf("teammate text became markup: strays %v, hostile %v", result.Strays, result.Hostile)
@@ -153,6 +158,54 @@ func TestBrowserTaskPageListsItsRelics(t *testing.T) {
 	}
 	if result.BackRows != 2 {
 		t.Errorf("Back to the task page drew %d rows", result.BackRows)
+	}
+}
+
+// Warnings from a read that found no readable link keep the section hidden
+// and are shown with the board's other notices while the task's page is open.
+func TestBrowserTaskPageShowsRelicWarningsWithItsNotices(t *testing.T) {
+	t.Parallel()
+	options, _ := taskRelicsFake(t, nil, []core.Warning{
+		{Code: "relic-links-unread", Message: "One relic's links could not be read " + hostileText},
+		{Code: "relic-links-unread", Message: "Another relic's links could not be read"},
+	})
+	var result struct {
+		SectionHidden, InNotices, Hostile bool
+		Warnings, Elsewhere, Strays       []string
+		NoticeShown, AfterLeaving         bool
+	}
+	openInBrowser(t, NewHandler(options), browserPage{Width: 1440, Height: 900, Path: "/tasks/" + phoneTaskID,
+		BeforeLoad: hostileBeforeLoad, Script: taskRelicHelpers + `
+(async () => {
+  await waitForTaskRelics();
+  const notice = taskRelicsNotice();
+  const result = {
+    sectionHidden: taskRelics().hidden && taskRelics().getClientRects().length === 0,
+    inNotices: Boolean(notice.closest("[data-notices]")),
+    noticeShown: notice.getClientRects().length > 0,
+    warnings: taskRelicWarnings(),
+    strays: [...notice.querySelectorAll("*")].map((element) => element.tagName).filter((tag) => !["DIV", "P", "BUTTON"].includes(tag)),
+    hostile: window.__hostile !== undefined,
+  };
+  // Leaving for another task's page takes the notice down.
+  document.querySelector("a.header-link[href=\"/\"]").click();
+  await waitFor(() => location.pathname === "/", "the board");
+  result.afterLeaving = !notice.hidden || notice.getClientRects().length > 0;
+  return result;
+})()`}, &result)
+	shown := strings.ReplaceAll(hostileText, "‮", " ")
+	if !result.SectionHidden {
+		t.Errorf("the Relics section is drawn for a task no readable relic links to")
+	}
+	if !result.InNotices || !result.NoticeShown || len(result.Warnings) != 2 ||
+		!strings.Contains(result.Warnings[0], "could not be read "+shown) || result.Warnings[1] != "Another relic's links could not be read" {
+		t.Errorf("the notice is in the notices %t, shown %t, and says %q", result.InNotices, result.NoticeShown, result.Warnings)
+	}
+	if len(result.Strays) != 0 || result.Hostile {
+		t.Errorf("warning text became markup: strays %v, hostile %v", result.Strays, result.Hostile)
+	}
+	if result.AfterLeaving {
+		t.Errorf("the warnings are still shown on the board")
 	}
 }
 
@@ -205,7 +258,8 @@ func TestBrowserTaskPageReadsRelicsOnce(t *testing.T) {
 	}
 }
 
-// A task nothing links to looks as it did before the section existed. The
+// A task nothing links to, and whose relics read without a warning, looks as
+// it did before the section existed. The
 // desktop layout recording, which this board's pages are also held to where it
 // runs, was made without one.
 func TestBrowserTaskPageWithoutRelicsIsUnchanged(t *testing.T) {
@@ -219,8 +273,7 @@ func TestBrowserTaskPageWithoutRelicsIsUnchanged(t *testing.T) {
 			var before string
 			openInBrowser(t, NewHandler(without), browserPage{Width: size.width, Height: size.height, Path: path, Script: desktopLayoutScript}, &before)
 
-			// A warning with no links draws nothing either.
-			options, reads := taskRelicsFake(t, nil, []core.Warning{{Code: "relic-links-unread", Message: "unread"}})
+			options, reads := taskRelicsFake(t, nil, nil)
 			var after string
 			openInBrowser(t, NewHandler(options), browserPage{Width: size.width, Height: size.height, Path: path,
 				Setup: `new Promise((resolve, reject) => {

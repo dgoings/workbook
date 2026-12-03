@@ -264,6 +264,7 @@
     .notice__report { display: flex; align-items: baseline; gap: .75rem; padding: .35rem .6rem; border-left: 3px solid currentcolor; background: var(--wb-warning-surface); color: var(--wb-warning-ink); }
     .notice__report[data-kind="error"] { background: var(--wb-danger-surface); color: var(--wb-danger-ink); }
     .notice p { flex: 1 1 auto; margin: 0; }
+    .notice__lines { display: grid; flex: 1 1 auto; gap: .25rem; min-width: 0; overflow-wrap: anywhere; }
     .notice a { color: inherit; font-weight: 750; text-underline-offset: .18em; }
     .notice button { border: 1px solid currentcolor; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; font: inherit; font-size: .8rem; font-weight: 700; padding: .25rem .6rem; }
     .notice button:focus-visible, .notice a:focus-visible { outline: 3px solid var(--wb-primary); outline-offset: 2px; }

@@ -166,6 +166,15 @@
         <button type="button" data-vocabulary-reload>Reload the board</button>
       </div>
     </div>
+    {{ if .TaskRelicsReadable }}
+    <!-- The warnings from reading the relics linked to the task whose page is
+         open, such as a relic whose links could not be read. They are said
+         here rather than in the page's Relics section, which stays hidden when
+         no relic can be read. They come down when the page is left, or when
+         the reader dismisses them. Built from /api/tasks/{id}/relics with text
+         nodes. -->
+    <div class="notice" data-task-relics-notice role="status" aria-live="polite" hidden></div>
+    {{ end }}
   </div>
   <main id="board" tabindex="-1">
     <!-- data-default-status is where a new task lands, and it is the server's
