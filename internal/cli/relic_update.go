@@ -176,7 +176,7 @@ func splitRelicUpdateArgs(args []string) (changes []relicUpdateChange, jsonMode,
 		}
 		kind, known := schema.optionKind(name)
 		if !known {
-			return nil, false, false, core.Errorf(core.CategoryInvocation, "relic update has no option %s", relicUpdateTyped("--"+name))
+			return nil, false, false, unknownOptionError("relic update", "--"+name)
 		}
 
 		if kind == boolFlag {
@@ -184,7 +184,7 @@ func splitRelicUpdateArgs(args []string) (changes []relicUpdateChange, jsonMode,
 				set := true
 				if hasValue {
 					if set, err = strconv.ParseBool(value); err != nil {
-						return nil, false, false, core.Errorf(core.CategoryInvocation, "relic update --%s=<value> takes true or false", name)
+						return nil, false, false, boolValueError("relic update", name)
 					}
 				}
 				if name == "json" {
@@ -210,7 +210,7 @@ func splitRelicUpdateArgs(args []string) (changes []relicUpdateChange, jsonMode,
 			// `--from --no-sync` the part was left out, and taking --no-sync
 			// for it would report a part that does not exist.
 			if index+1 >= len(args) || isRelicUpdateOption(schema, args[index+1]) {
-				return nil, false, false, core.Errorf(core.CategoryInvocation, "relic update --%s requires a value", name)
+				return nil, false, false, missingValueError("relic update", name)
 			}
 			index++
 			value = args[index]

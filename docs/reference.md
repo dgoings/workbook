@@ -4796,6 +4796,15 @@ without parsing a message:
 | 9 | `newer-writer` | A newer Workbook wrote this history and this build cannot fold it. Nothing is damaged; upgrade Workbook. See [Mixed Workbook versions](architecture.md#mixed-workbook-versions). |
 | 10 | `assigned` | The task is assigned to somebody else, you have no assignment on it, and you did not pass `--force`. Nothing was recorded. Pick another task. See [Assignments](#assignments). |
 
+An option a command does not have, and an option given without the value it
+takes, are named in the error in the same words by every command, with or
+without `--json`:
+
+```text
+workbook: relic list has no option "--no-sync"
+workbook: create --label requires a value
+```
+
 Without `--json`, an `invalid-invocation` error is followed by the usage of the
 command that was run, such as `workbook relic update`, and a pointer to its
 help. A command name Workbook does not have is followed by the list of every
