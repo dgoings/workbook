@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -235,7 +236,10 @@ func applyRelicLinkOperation(links *RelicLinksDocument, relic RelicData, operati
 				return corrupt("link.add %s is from part %s, which the relic does not have", operation.ID, from)
 			}
 		}
-		links.Links = append(links.Links, RelicLink{
+		// Inserted in ID order, so the links stay in the order links.json
+		// stores and a lookup by ID can search them.
+		index, _ := links.sortedLink(operation.ID)
+		links.Links = slices.Insert(links.Links, index, RelicLink{
 			ID:      operation.ID,
 			From:    operation.Link.From,
 			To:      operation.Link.To,
@@ -244,15 +248,19 @@ func applyRelicLinkOperation(links *RelicLinksDocument, relic RelicData, operati
 			Pointer: operation.Link.Pointer,
 		})
 	case RelicOperationLinkRemove:
-		kept := links.Links[:0]
-		for _, link := range links.Links {
-			if link.ID != operation.LinkID {
-				kept = append(kept, link)
-			}
+		if index, found := links.sortedLink(operation.LinkID); found {
+			links.Links = slices.Delete(links.Links, index, index+1)
 		}
-		links.Links = kept
 	}
 	return nil
+}
+
+// sortedLink searches links, which are in ID order, for the link with the ID:
+// its index and true, or the index it would be inserted at and false.
+func (links RelicLinksDocument) sortedLink(id string) (int, bool) {
+	return slices.BinarySearchFunc(links.Links, id, func(link RelicLink, id string) int {
+		return strings.Compare(link.ID, id)
+	})
 }
 
 // sortRelicLinks orders links by ID, the order links.json stores.
@@ -267,7 +275,7 @@ func sortRelicLinks(links []RelicLink) {
 func refuseReusedRelicLinkID(relic RelicData, links RelicLinksDocument, operation RelicOperation) error {
 	switch operation.Type {
 	case RelicOperationLinkAdd, RelicOperationPartAdd, RelicOperationPartBodySet, RelicOperationPartBodyMerge:
-		if _, exists := links.Link(operation.ID); exists {
+		if _, exists := links.sortedLink(operation.ID); exists {
 			return corrupt("%s %s takes the ID of a link the relic has; an operation ID is used once", operation.Type, operation.ID)
 		}
 	}

@@ -732,3 +732,42 @@ func TestRelicLinkSourcesCoverPartsOfAWholeRelicTarget(t *testing.T) {
 		t.Error("Covers does not cover exactly the relic and its parts")
 	}
 }
+
+// A fold whose pack holds no link operation carries the parent's links over
+// without walking them: links a damaged parent holds are not judged again,
+// as a stored links document is judged when it is read. A link operation
+// judges the whole document it produces.
+func TestApplyRelicJudgesLinksOnlyWhenTheyChange(t *testing.T) {
+	linked := relicWithLinks(t)
+	// L2 is from a part the relic does not have.
+	damaged := linked
+	damaged.Links = copyRelicLinks(linked.Links)
+	damaged.Links.Links[1].From = relicTestID(5998)
+	read, err := DecodeRelicLinksDocument(encodedUncheckedRelicLinks(t, damaged.Links))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireCorruptData(t, "reading a link from a missing part", ValidateRelicLinks(damaged.State, read))
+
+	retitled, err := ApplyRelic(&damaged, relicFoldPack(3, RelicOperation{ID: relicTestID(5040), Type: RelicOperationTitleSet, Title: "New"}))
+	if err != nil {
+		t.Fatalf("a title change onto links it does not touch: %v", err)
+	}
+	if retitled.State.Relic.Title != "New" || len(retitled.Links.Links) != 2 {
+		t.Fatalf("retitled = %q with %d links", retitled.State.Relic.Title, len(retitled.Links.Links))
+	}
+
+	_, err = ApplyRelic(&damaged, relicFoldPack(3, relicLinkRemove(relicTestID(5041), relicTestID(5999))))
+	requireCorruptData(t, "a link operation onto a link from a missing part", err)
+}
+
+// encodedUncheckedRelicLinks is links.json for links, written without the
+// checks EncodeDocument makes.
+func encodedUncheckedRelicLinks(t *testing.T, links RelicLinksDocument) []byte {
+	t.Helper()
+	encoded, err := json.Marshal(links)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}

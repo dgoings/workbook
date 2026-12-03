@@ -48,7 +48,9 @@ func foldedRelicMinReader(parent *RelicRecord, pack RelicOperationPack) int {
 // against the record stored beside it; see ValidateRelicCheckpoint.
 //
 // The parent's links are carried forward, link operations apply in order,
-// and the links are kept sorted by ID.
+// and the links are kept sorted by ID. Only a pack with a link operation
+// judges the links it produces; links read from storage are judged as they
+// are read.
 //
 // It is not tolerant of an ID used twice where the state shows it: see
 // refuseReusedRelicID.
@@ -87,11 +89,16 @@ func ApplyRelic(parent *RelicRecord, pack RelicOperationPack) (RelicRecord, erro
 			return RelicRecord{}, err
 		}
 		relic = copyRelicData(parent.State.Relic)
-		links = copyRelicLinks(parent.Links)
+		// Shared until a link operation changes them: see linksChanged.
+		links = parent.Links
 		history = parent.State.History
 		operations = pack.Operations
 	}
 
+	// linksChanged is set by the pack's first link operation, which folds
+	// onto a copy. A pack with none carries the parent's links over without
+	// walking them: they were judged when the parent was folded or read.
+	linksChanged := false
 	for _, operation := range operations {
 		// The deleted-relic rule is held in two places. checkRelicChild
 		// refuses a pack whose parent is deleted unless it opens with
@@ -108,11 +115,17 @@ func ApplyRelic(parent *RelicRecord, pack RelicOperationPack) (RelicRecord, erro
 			return RelicRecord{}, err
 		}
 		applyRelicOperation(&relic, operation)
+		if operation.Type != RelicOperationLinkAdd && operation.Type != RelicOperationLinkRemove {
+			continue
+		}
+		if !linksChanged {
+			links = copyRelicLinks(links)
+			linksChanged = true
+		}
 		if err := applyRelicLinkOperation(&links, relic, operation); err != nil {
 			return RelicRecord{}, err
 		}
 	}
-	sortRelicLinks(links.Links)
 
 	if err := sortRelicParts(relic.Parts); err != nil {
 		return RelicRecord{}, Wrap(CategoryCorruptData, "relic operation pack produced an invalid relic", err)
@@ -131,11 +144,13 @@ func ApplyRelic(parent *RelicRecord, pack RelicOperationPack) (RelicRecord, erro
 	if err := validateRelicStateDocument(state); err != nil {
 		return RelicRecord{}, Wrap(CategoryCorruptData, "relic operation pack produced an invalid relic", err)
 	}
-	if err := validateRelicLinksDocument(links); err != nil {
-		return RelicRecord{}, Wrap(CategoryCorruptData, "relic operation pack produced invalid links", err)
-	}
-	if err := ValidateRelicLinks(state, links); err != nil {
-		return RelicRecord{}, Wrap(CategoryCorruptData, "relic operation pack produced invalid links", err)
+	if linksChanged {
+		if err := validateRelicLinksDocument(links); err != nil {
+			return RelicRecord{}, Wrap(CategoryCorruptData, "relic operation pack produced invalid links", err)
+		}
+		if err := ValidateRelicLinks(state, links); err != nil {
+			return RelicRecord{}, Wrap(CategoryCorruptData, "relic operation pack produced invalid links", err)
+		}
 	}
 	return RelicRecord{State: state, Links: links}, nil
 }
