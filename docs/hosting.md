@@ -745,7 +745,9 @@ objects have collected, or until somebody runs `git pack-refs --all` there.
 Every push makes that repository list every ref it holds, so with many
 relics, each one a ref, every push from the board and from every clone
 takes longer while those refs are loose. Workbook packs its relic refs in
-the checkouts it runs in (see [Relic refs](architecture.md#relic-refs)) but
+the checkouts it runs in (see [Relic refs](architecture.md#relic-refs)), and
+lets Git's automatic maintenance pack a checkout's objects (see
+[Git's automatic maintenance](reference.md#gits-automatic-maintenance)), but
 never touches a remote's. Run, now and then, in the bare repository:
 
 ```sh

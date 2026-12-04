@@ -412,6 +412,17 @@ versions below.
   before relics in a checkout that holds none. A `relic diff` of very
   repetitive text now gives its approximate answer once a fixed amount of work
   is spent. See [Relic benchmarks](docs/architecture.md#relic-benchmarks).
+- **A synchronization lets Git maintain the checkout.** The `git fetch` a
+  synchronizing command runs no longer passes `--no-auto-maintenance`, so Git
+  runs its automatic maintenance at the end of it, in a process that carries
+  on after the command returns. With Git 2.54 that repacks a checkout once it
+  holds about 100 loose objects, so a checkout written to only by Workbook no
+  longer slows every synchronization as it gathers loose commits; an older Git
+  packs at about 6,700. The other fetches Workbook runs keep the flag, so Git
+  checks once a synchronization. A task command's fetch also hides the relic
+  refs from the connectivity check Git runs on what it received
+  (`fetch.hideRefs`, Git 2.41 or later, given only to that Git process). See
+  [Git's automatic maintenance](docs/reference.md#gits-automatic-maintenance).
 
 ### Compatibility across versions
 - **A task with a merged description needs a build with this change to be

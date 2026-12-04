@@ -2708,19 +2708,71 @@ push leaves a bare repository, and against one with them packed:
 synchronizing command more than a packed one, with or without relics; see
 [A self-hosted origin keeps its refs loose](hosting.md#a-self-hosted-origin-keeps-its-refs-loose).
 
-**A known cost outside the benchmark: loose objects in the checkout.** Git
-reads every ref a checkout holds, and the commit at its tip, when it fetches
-and when it pushes, and a loose commit costs more to read than a packed one.
-This holds for task refs as much as for relic refs. Workbook packs its relic
-refs but not objects, and its fetches pass `--no-auto-maintenance`, so
-Workbook alone never starts Git's automatic packing; a checkout's objects are
-packed when another Git command's automatic maintenance runs, or a `git gc`.
-Measured by hand, not by the harness, in a scratch project on the machine
-above, with a build of commit `6f67ae11`, 15 runs each, `workbook update` with
-automatic synchronization took 559 ms with no relics, 714 ms with 1,000 relics
-whose objects were loose files, and 553 ms after one `git repack -a -d` of
-that checkout. `git gc` in the checkout removes the cost. Nothing in Workbook
-changes this today, and no change is decided.
+**Loose objects in the checkout.** Git reads every ref a checkout holds, and
+the commit at its tip, when it fetches and when it pushes, and a loose commit
+costs more to read than a packed one. This holds for task refs as much as for
+relic refs, and a Workbook change writes about four loose objects. Workbook
+packs its relic refs but not objects, and its fetches used to pass
+`--no-auto-maintenance`, so Workbook alone never started Git's automatic
+packing. Measured by hand in a scratch project with a build of commit
+`6f67ae11`, `workbook update` with automatic synchronization took 559 ms with
+no relics, 714 ms with 1,000 relics whose objects were loose files, and 553 ms
+after one `git repack -a -d` of that checkout.
+
+The choice made: the main fetch of a synchronization lets Git run its
+automatic maintenance, with Git's own defaults, and a task command's fetch
+hides the relic refs from Git's connectivity check with `fetch.hideRefs`. No
+pack of Workbook's own and no threshold of its own were added. The other
+fetches keep `--no-auto-maintenance`, so Git checks once a synchronization: the
+check costs a forked process on every fetch with Git 2.54, measured at about
+15 ms a fetch at a load average of 20 and 2 ms at 3, and `setup` would
+otherwise check twice. What maintenance does is Git's choice. Git 2.54 uses the
+geometric strategy by default and repacks, in a detached process, once it
+estimates 100 loose objects or more; a Git before 2.54 runs `git gc --auto`,
+which waits for about 6,700. So with an older Git the story's 1,000 relics,
+about 4,000 loose objects, are not packed by Workbook's synchronization, and
+the cost above remains until something else packs the checkout. Maintenance
+keeps every object a ref reaches and every unreachable one younger than two
+weeks, so it cannot remove an object a running command has just written; see
+[Git's automatic maintenance](reference.md#gits-automatic-maintenance). The
+tradeoff is a process that outlives the command: a script that deletes a
+checkout right after a command can meet it still writing there, which the
+benchmark harness now waits out and the test suites turn off.
+`fetch.hideRefs` helps only a fetch that receives something, which is when Git
+runs the connectivity check, and the push still reads every ref.
+
+`workbook-bench --relics --relic-loose-checkout` measures this alone, and a
+full relic run ends with it. Both sides are copies of the 500-task fixture
+after `git pack-refs --all` and `git gc`; one is then given 1,000 relics written
+as `workbook relic create` writes them, about 4,000 loose objects, and origin's
+refs are packed on both. Each sample is a fresh copy, so it times the first
+synchronization after the writes, the one whose fetch starts the maintenance;
+the second row times the same command after `git maintenance run --auto` was
+run on both copies, as every later synchronization finds them. Medians of 15
+samples of `cli-update-autosync`, Git 2.54.0 (Apple Git-157), on the machine
+above at a one-minute load average between 3.5 and 6.0, while other agents ran
+tests on it, so the figures are indicative:
+
+| Build | Checkout | Without relics (ms) | With 1,000 relics (ms) | With / without | P95 Git processes without / with |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `437e16a2`, before | written since the pack | 911 | 1,099 | +20.6 % | 46 / 46 |
+| `437e16a2`, before | after `git maintenance run --auto` | 873 | 882 | +1.1 % | 46 / 46 |
+| `e9545f7c`, this change | written since the pack | 1,018 | 1,185 | +16.5 % | 48 / 51 |
+| `e9545f7c`, this change | after `git maintenance run --auto` | 1,018 | 1,020 | +0.2 % | 48 / 48 |
+
+The build before this change never runs maintenance, so its second row is
+reached only when something else packs the checkout; every synchronization of
+a checkout only it writes to pays the first row. With this change, the first
+synchronization after the writes is +16.5 % and every later one is within
+0.2 %, inside the story's 10 %. The two builds ran one after the other, and
+their absolute figures differ by the machine's load between the runs: run
+alternately, 25 times each, on one small project, they took 572.5 ms and
+574.7 ms. The measured command starts one Git process more, the maintenance
+check; the counts above also include the processes of a repack that started
+before the command returned, which run beside it and are not waited for.
+`fetch.hideRefs` changes nothing in these rows, since the measured fetch
+receives nothing; how the remaining first-synchronization gap divides between
+the fetch and the push was not measured.
 
 **Decisions made on these measurements.**
 

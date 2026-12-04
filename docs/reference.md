@@ -6026,6 +6026,52 @@ checkpoint during ordinary synchronization; that is reserved for the explicit
 `workbook validate` audit. The command never fetches or pushes code branches and
 does not create a hidden tasks branch.
 
+### Git's automatic maintenance
+
+The `git fetch` a synchronization runs, in `fetch`, `sync`, a round of `sync
+--watch` or of the board's loop, `setup`, `move-tasks` and every command that
+synchronizes automatically, lets Git run its automatic maintenance at its
+end, as a `git fetch` run by hand does. Git then decides whether the checkout
+needs it and runs it in a process of its own, which carries on after the
+command has returned; the command never waits for it. With Git 2.54, whose
+maintenance uses the geometric strategy, it repacks the checkout once Git
+estimates it holds 100 loose objects or more, or when its packs need merging.
+A Git before 2.54 runs `git gc --auto`, which packs once there are about 6,700
+loose objects or 50 packs. Each Workbook change writes about four loose
+objects. Git reads every ref a checkout holds, and the commit at its tip, when
+it fetches and when it pushes, and a loose commit costs more to read than a
+packed one, so this keeps a checkout that only Workbook writes to from slowing
+every synchronization as it gathers loose commits. The other fetches Workbook
+runs, such as the identity fetch of `setup`, pass `--no-auto-maintenance`, so
+Git checks once a synchronization.
+
+Maintenance keeps every object a ref reaches and every unreachable object
+younger than two weeks (`gc.pruneExpire`), so it removes nothing a running
+command has written. Git's own settings decide what it does: `maintenance.auto
+false` in the checkout turns it off for Workbook's fetches as for every other
+Git command, and `maintenance.autoDetach false` keeps it in the foreground, so
+the command that starts it returns only when it is done. A script that deletes
+a checkout right after a command may find Git's maintenance still writing in
+it; such a script can turn it off with `git config maintenance.auto false`.
+
+The fetch of a command that carries no relics, one that changes a task and
+synchronizes automatically, runs as
+
+```sh
+git -c fetch.hideRefs=refs/workbook/relics \
+    -c fetch.hideRefs=refs/workbook/reconciled-relics \
+    -c fetch.hideRefs=refs/workbook/remotes/origin/relics \
+    fetch --no-tags --prune origin <the task, identity and configuration refspecs>
+```
+
+with the tasks remote's name in the last setting. `fetch.hideRefs` leaves
+those refs out of the check Git makes that what the fetch received is complete,
+which otherwise reads the commit at every ref's tip; no task commit is reached
+from a relic. The settings are given to that one Git process and never written
+to the checkout's configuration. Git 2.41 added `fetch.hideRefs`; an older Git
+ignores it and checks as it did before. A fetch that carries relics hides
+nothing.
+
 ## A tasks remote other than origin
 
 A project shares its tasks through `origin` unless its settings name another
@@ -7536,7 +7582,10 @@ instead, as for any newer-writer history.
 
 Compaction makes the old history unreachable. It does not delete it.
 
-- **Locally**, the space comes back when `git gc` prunes unreachable objects.
+- **Locally**, the space comes back when `git gc`, or the automatic
+  maintenance a synchronization's fetch lets Git run (see
+  [Git's automatic maintenance](#gits-automatic-maintenance)), prunes
+  unreachable objects.
   By default Git prunes only objects older than two weeks (`gc.pruneExpire`);
   `git gc --prune=now` prunes them at once. The run removes the task's reflog
   entries and parked refs, and the remote-tracking ref moves once the push
