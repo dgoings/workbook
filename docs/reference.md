@@ -3541,16 +3541,23 @@ bodies are stored as described in
 
 ### A relic conflict
 
-A conflict stops the replay of that relic. Its ref moves to the remote's tip,
-plus whatever of this checkout's changes replayed before the one that could
-not, and the old local tip is kept at
+A `body` or `dropped` conflict does not stop the replay of that relic. The
+change that could not apply is written all the same, as a change history shows
+as not applied, and every other change this checkout made to the relic
+applies: the rest of that command, such as a `--title` or `--set` given with the
+`--body-file`, and every later command. A `tombstone` conflict, and a link
+added from a part a compaction dropped, stop the replay there. Either way the
+relic's ref moves to the remote's tip plus this checkout's changes that
+replayed, and the old local tip is kept at
 `refs/workbook/reconciled-relics/<relic-id>/<n>`, counting from 1, in the same
 compare-and-swap. That parked tip is never pushed and never removed
 automatically: it holds the only copy of the text that was not applied, until
 `workbook reset` writes it to a bundle and removes it. The command reports the
 conflict once, exits `8`, and every other relic and task is still
-synchronized. A [`relic update` that cannot merge](#a-save-from-an-older-version)
-reports a conflict of type `body` too, but it stops no replay: it records and
+synchronized. One relic can have a conflict on each of several parts, each its
+own entry with the same `relicId` and `parkedRef`. A
+[`relic update` that cannot merge](#a-save-from-an-older-version)
+reports a conflict of type `body` too, but it replays nothing: it records and
 parks nothing.
 
 A `body` conflict is two saves of one part's body that were
@@ -3573,11 +3580,11 @@ part	01M8GNB0EK75GMNM4K6MFS7R7J	section	01M8GNB7H1HGGZMCGMSA1FWTP0
 Sync:	completed
 Fetch:
 No task refs on origin.
-WB-R-01M8GNAZAVFRA1R36JHMVRJX9V	conflicted	relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 3; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body > mine.md` to write it, `git cat-file blob 458026c0d6f497059d61ffb745641b96a0bf81fe > base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body > current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNB7H1HGGZMCGMSA1FWTP0`
+WB-R-01M8GNAZAVFRA1R36JHMVRJX9V	conflicted	relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 3; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body > mine.md` to write it, `git cat-file blob 458026c0d6f497059d61ffb745641b96a0bf81fe > base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body > current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNB7H1HGGZMCGMSA1FWTP0`; this checkout's other local changes to the relic were applied
 Push:
 No task refs on origin.
-Relic conflict:	WB-R-01M8GNAZAVFRA1R36JHMVRJX9V	body	relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 3; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body > mine.md` to write it, `git cat-file blob 458026c0d6f497059d61ffb745641b96a0bf81fe > base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body > current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNB7H1HGGZMCGMSA1FWTP0`
-workbook: relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 3; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body > mine.md` to write it, `git cat-file blob 458026c0d6f497059d61ffb745641b96a0bf81fe > base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body > current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNB7H1HGGZMCGMSA1FWTP0`
+Relic conflict:	WB-R-01M8GNAZAVFRA1R36JHMVRJX9V	body	relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 3; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body > mine.md` to write it, `git cat-file blob 458026c0d6f497059d61ffb745641b96a0bf81fe > base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body > current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNB7H1HGGZMCGMSA1FWTP0`; this checkout's other local changes to the relic were applied
+workbook: relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 3; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body > mine.md` to write it, `git cat-file blob 458026c0d6f497059d61ffb745641b96a0bf81fe > base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body > current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNB7H1HGGZMCGMSA1FWTP0`; this checkout's other local changes to the relic were applied
 ```
 
 The first command is bob's, the second alice's. The text that stands is alice's,
@@ -3646,20 +3653,23 @@ Sync:	completed
 
 To keep the text that stands instead, do nothing: the relic already holds it.
 
-**Other changes that were not applied.** The replay stops at the command that
-saved the body, so the rest of that command and every later local command are
-not applied either: a `--title` or `--set` given with the `--body-file`, for
-example. When there are any, the conflict's line ends by naming them, with
+**Other changes.** The replay goes on past the save that could not be merged,
+so every other change this checkout made to the relic is applied: the rest of
+that command, such as a `--title` or `--set` given with the `--body-file`, and
+every later command. The conflict's line ends by saying so. A later save of the
+same part's body is not applied either: it started from the text that was set
+aside, so it is not merged and raises no second conflict. The text the parked
+ref holds is the last such save, so it holds them all. The line names them, with
 their operation type and ID, up to five, and the report lists them all in
-`unapplied`. Each entry names the local commit that holds it, and
-`git cat-file blob <commit>:operation.json` shows exactly what it changed. They
-are kept at the parked ref. Make them again after saving the body. Had bob
-also set a property with `--no-sync` before he synchronized, his line would
-end like this, where `<operation-id>` and `<commit>` are that change's:
+`unapplied`, where each entry names the local commit that holds it. Had bob
+saved the body a second time with `--no-sync` before he synchronized, his line
+would end like this, where `<operation-id>` is that save's:
 
 ```text
-; 1 other local change(s) were not applied either: property.set <operation-id>; they are kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1; `git cat-file blob <commit>:operation.json` shows the first, and the report's `unapplied` list under --json gives the commit of each; make them again after saving the body
+; this checkout's other local changes to the relic were applied; 1 later save(s) of this part's body were not applied either, and the text saved here holds them: part.body.set <operation-id>
 ```
+
+A save of another part's body is merged, or is a conflict of its own.
 
 **The report in JSON.** With `--json`, the result envelope carries the
 conflicts in `relicConflict`, a list beside `conflict` and `configConflict`,
@@ -3683,7 +3693,7 @@ part	01M8GNB0EK75GMNM4K6MFS7R7J	section	01M8GNBCHJAPHGAMQEMMNQWYS9
 WB-R-01M8GNAZAVFRA1R36JHMVRJX9V	agenda	Release agenda
 part	01M8GNB0EK75GMNM4K6MFS7R7J	section	01M8GNBDA5ZWBX84GBHKWWBPE2
 Sync:	completed
-{"format":"workbook.error","version":1,"error":{"category":"conflict","message":"relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 4; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/2; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/2:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body \u003e mine.md` to write it, `git cat-file blob a437d64a95e2e37555ed33b8818c2e4aaad5b43a \u003e base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body \u003e current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNBDA5ZWBX84GBHKWWBPE2`"}}
+{"format":"workbook.error","version":1,"error":{"category":"conflict","message":"relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 4; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/2; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/2:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body \u003e mine.md` to write it, `git cat-file blob a437d64a95e2e37555ed33b8818c2e4aaad5b43a \u003e base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body \u003e current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNBDA5ZWBX84GBHKWWBPE2`; this checkout's other local changes to the relic were applied"}}
 [
   {
     "relicId": "WB-R-01M8GNAZAVFRA1R36JHMVRJX9V",
@@ -3720,27 +3730,27 @@ Sync:	completed
       ]
     },
     "parkedRef": "refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/2",
-    "unreplayed": 1,
+    "unreplayed": 0,
     "remote": "origin"
   }
 ]
-[{"relicId":"WB-R-01M8GNAZAVFRA1R36JHMVRJX9V","status":"conflicted","detail":"relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 4; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/2; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/2:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body > mine.md` to write it, `git cat-file blob a437d64a95e2e37555ed33b8818c2e4aaad5b43a > base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body > current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNBDA5ZWBX84GBHKWWBPE2`"}]
+[{"relicId":"WB-R-01M8GNAZAVFRA1R36JHMVRJX9V","status":"conflicted","detail":"relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 4; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/2; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/2:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body > mine.md` to write it, `git cat-file blob a437d64a95e2e37555ed33b8818c2e4aaad5b43a > base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body > current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNBDA5ZWBX84GBHKWWBPE2`; this checkout's other local changes to the relic were applied"}]
 ```
 
 | Member | Value |
 | --- | --- |
 | `relicId`, `type` | The relic, and `body`, `tombstone` or `dropped`. |
 | `part` | For `body`, the part whose body both sides saved; for `dropped`, the stub the local change names. |
-| `body.base` | The text the save here started from. For a sync, the part's body at the parent of the local commit that stopped the replay, which is the commit both histories share when that is the first local commit. For `relic update`, the body at `--base`. Absent when the part had no body there, and for a `relic update` whose `--base` a compaction dropped. |
-| `body.ours` | For a sync, the body at the parked local tip: the text that was not applied. For `relic update`, the file's text, with `version` and `object` empty, since it was never saved. |
-| `body.theirs` | The body that stands: at the remote's tip for a sync, and the current one for `relic update`. Its `version` is the `--base` to save from. |
+| `body.base` | The text the save here started from. For a sync, the part's body at the parent of the local commit whose save could not be merged, which is the commit both histories share when that is the first local commit. For `relic update`, the body at `--base`. Absent when the part had no body there, and for a `relic update` whose `--base` a compaction dropped. |
+| `body.ours` | For a sync, the body at the parked local tip: the text that was not applied, which holds any later save of the part made here. For `relic update`, the file's text, with `version` and `object` empty, since it was never saved. |
+| `body.theirs` | The body that stands: after the sync for a sync, which is the remote's, and the current one for `relic update`. Its `version` is the `--base` to save from. |
 | `body.*` | Each version has `version`, `format` when it has a label, `bytes`, `object` (the blob that holds it), and the content as `text`, or as `base64` when it is not UTF-8 text. |
 | `body.reason` | Why the edits were not merged: one of the [reasons](#why-a-body-was-not-merged). |
 | `body.overlaps` | For `reason` `overlap` only: where the edits meet, each with `baseStart` and `baseLines`, in the ancestor's lines. |
 | `tombstone` | For `tombstone`, the local operation the deletion stopped: `operationId` and `operation`. |
 | `parkedRef` | Where the old local tip is kept. Absent for a `relic update` conflict. |
-| `unreplayed` | How many of this checkout's commits did not replay; `0` for a `relic update` conflict. |
-| `unapplied` | The other local operations that did not apply, oldest first: every one of the commits that did not replay except the one the conflict names, and except any the remote already holds. Each has `operationId`, `operation` (its type) and `commit` (the local commit whose `operation.json` holds it). Absent when there are none. |
+| `unreplayed` | How many of this checkout's commits did not replay: `0` for a `body` or `dropped` conflict, which the replay goes on past, and for a `relic update` conflict. |
+| `unapplied` | The other local operations that did not apply, oldest first. For a `body` conflict, the later saves of the part's body; for a `dropped` conflict, the other changes to the stub. For a conflict that stopped the replay, every operation of the commits that did not replay except the one the conflict names, and except any the remote already holds. Each has `operationId`, `operation` (its type) and `commit` (the local commit whose `operation.json` holds it). Absent when there are none. |
 | `remote` | The remote the conflict was met with. Absent for a `relic update` conflict. |
 
 A body is at most 1 MiB, so one body conflict's report can reach about 4 MiB
@@ -3749,9 +3759,12 @@ once its three texts are escaped as JSON.
 **A deleted relic.** When the remote holds a deletion and this checkout holds
 an edit to the relic, the relic is deleted here as well, and the edit is
 parked. The detail says to restore the relic and make the change again. It
-names the first operation that could not apply; when the relic's other local
-changes hold more, the line names them and the report lists them in
-`unapplied`, as for a body. Make them again after the restore. Bob
+names the first operation that could not apply. This conflict stops the replay,
+so none of the relic's other local changes apply either; when there are any,
+the line names them, with their operation type and ID, up to five, and the
+report lists them all in `unapplied`. Each entry names the local commit that
+holds it, and `git cat-file blob <commit>:operation.json` shows exactly what
+it changed. Make them again after the restore. Bob
 changed the second relic with `--no-sync`, alice deleted it, and bob
 synchronized, restored it and made his change again:
 
@@ -3782,24 +3795,28 @@ Sync:	completed
 
 **A part a compaction dropped.** When the remote's history of a relic was
 [compacted](#compacting-relics) and a local change names a part the checkpoint
-made a stub, nothing is left to apply it to, and the replay stops with a conflict
-of `type` `dropped`. A local change to a stub is a field set or cleared, a body
+made a stub, nothing is left to apply it to, and the change is a conflict of
+`type` `dropped`. A local change to a stub is a field set or cleared, a body
 saved, a move, a restore, or a link added from it. Removing the part is not one:
-both sides wanted it gone, so the removal replays and changes nothing. The relic
-is parked as for any other conflict, the report has `part` and no `body` or
-`tombstone`, and the detail reads:
+both sides wanted it gone, so the removal replays and changes nothing. The
+replay goes on past the change, as past a body that could not be merged: the
+change is written and not applied, and the relic's other local changes apply.
+A link added from a stub is the exception, since the link would apply: it stops
+the replay, as a deleted relic does, and the line then names the changes that
+were not applied. The relic is parked as for any other conflict, the report has
+`part` and no `body` or `tombstone`, and the detail reads:
 
 ```text
-relic <relic-id>: part <part-id>: origin compacted this relic and dropped the part's content, so the local change to it cannot apply; the local changes are kept at refs/workbook/reconciled-relics/<relic-id>/<n>; `workbook relic show <relic-id>#<part-id>` shows when it was removed and dropped
+relic <relic-id>: part <part-id>: origin compacted this relic and dropped the part's content, so the local change to it cannot apply; the local changes are kept at refs/workbook/reconciled-relics/<relic-id>/<n>; `workbook relic show <relic-id>#<part-id>` shows when it was removed and dropped; this checkout's other local changes to the relic were applied
 ```
 
-Other local changes that were not applied are named after it, and listed in
-`unapplied`, as for a body. A body saved from a version that was replaced before
+Other local changes to the same stub are not applied either; they are named
+after it and listed in `unapplied`, as for a body. A body saved from a version that was replaced before
 the compaction, or after it, is a `body` conflict with `reason` `base-dropped`,
 whose `ours` text is at the parked ref. A save made above a compaction this
 checkout had not published, when it drops that compaction for the remote's later
-changes, is [merged](#merged-bodies) or stops on a conflict as any save over a
-version that is no longer current does: the compaction kept the text the save
+changes, is [merged](#merged-bodies) or is a conflict as any save over a
+version that is no longer current is: the compaction kept the text the save
 started from. It is `base-dropped`
 only when that text is not there.
 
@@ -3807,7 +3824,7 @@ only when that text is not there.
 `relic delete`, `relic restore`, `relic retire` and `relic unretire` fetch before
 they change anything. When that fetch parks a
 conflict on the relic the command names, the command records nothing, reports
-the conflict as above, and exits `8`; run it again to make the change on top
+each conflict on that relic as above, and exits `8`; run it again to make the change on top
 of what now stands. A conflict that fetch meets on another relic is reported
 with the command's own output, and the command makes its change and exits `0`.
 With a watcher running, a conflict the watcher met is reported by the next

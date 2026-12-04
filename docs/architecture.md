@@ -747,20 +747,32 @@ own instead.
 
 The fold ignores a `part.body.set` whose `base` is not the part's current
 version, so replay decides before it writes. A body save over a version that
-is no longer current is [merged](#merged-bodies), and stops the replay when it
-cannot be; one that saved the same blob with the same label as the body that
-stands needs neither. The replay also stops at any change to a relic the
-fetched history has deleted, and any change but a removal that names a part the
-fetched history shows as a stub. Counts and totals never stop it: two changes that
+is no longer current is [merged](#merged-bodies); one that saved the same blob
+with the same label as the body that stands needs neither. A save that cannot
+be merged is a `body` conflict, and the replay goes on past it. The pack is
+written byte for byte all the same: the fold ignores the save, which history
+shows as not applied, and the rest of the pack applies, such as a `--title` or
+`--set` given with the `--body-file`. Every later local commit is replayed as
+well. A later save of the same part started from a version the replay set
+aside, so the fold ignores it too; it is not merged and raises no second
+conflict, because the conflict's text is the body at the parked tip, which
+already holds it. Another part's save is merged or is a conflict of its own,
+so one relic can report a conflict on each of several parts. Any change but a
+removal that names a part the fetched history shows as a stub is a `dropped`
+conflict, set aside the same way: the fold ignores a change to a stub. Two
+changes still stop the replay, and nothing from them on is written: a change
+to a relic the fetched history has deleted, and a link added from a stub,
+which the fold would add. Counts and totals never stop it: two changes that
 each fit may pass one together, and the replay keeps both and warns. When a
-replay stops, the relic's ref moves to the fetched tip plus what replayed
-before the stop, and the old local tip is parked under
+replay meets a conflict, the relic's ref moves to the fetched tip plus every
+commit replayed, and the old local tip is parked under
 `refs/workbook/reconciled-relics/<relic-id>/<n>` in the same transaction. That
 namespace is outside `refs/workbook/relics/`, is never pushed, and is not a
 relic history `workbook validate` walks. Bob's saved body, parked when alice's
 reached the remote first:
 
 ```text
+* 4c1e2a8 Bob replay relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
 * 87d0bd9 Alice update relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
 | * 735d9a7 Bob update relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
 |/  
@@ -770,8 +782,11 @@ reached the remote first:
 
 The two saves changed the same line, so they could not be
 [merged](#merged-bodies). The commit on the side line is bob's save, which only
-the parked ref reaches, and the relic's ref is alice's commit on top of the
-commit both share. See
+the parked ref reaches with its text. The relic's ref is bob's replayed commit on
+top of alice's: it records his save, not applied, so alice's text stands, and it
+holds no text of his. A sync after a refused push replays that commit again; the
+save is ignored on both sides then, so it raises no new conflict and parks
+nothing. See
 [Concurrency and synchronization](#concurrency-and-synchronization) for what
 each pair of concurrent changes gives, and
 [A relic conflict](reference.md#a-relic-conflict) for getting parked text back.
@@ -894,9 +909,9 @@ order) and the minimum reader. The stale save and its merge are in one commit, s
 they apply together or not at all. A merged text equal to the one that stands
 records no merge.
 
-When any part of a pack cannot be merged, nothing of the pack is written, and the
-replay stops with a conflict for the first such part in part ID order. The checks
-run in this order. A local commit in another history generation than the commit
+When a part of a pack cannot be merged, that part is a conflict, its stale saves
+are set aside, and the pack is written with the merges of the parts that could
+be. The conflicts are reported in part ID order. The checks run in this order. A local commit in another history generation than the commit
 replayed onto is `base-dropped`, unless it was made above this checkout's own
 unpublished checkpoint, which a fetch drops because the remote moved on past the
 tip it compacted. That checkpoint compacted a tip the remote holds, so the
@@ -904,8 +919,8 @@ version a save above it started from is one both sides share, or a local one the
 replay carries, and its text is in the local commit's parent: the save merges as
 within one generation, and is `base-dropped` only where that parent holds no body
 for the part. Then each part's versions and format labels are
-checked, up to the first part they refuse. The texts of the parts before it are
-read in one `git cat-file --batch`, and those parts are merged.
+checked. The texts of the parts they do not refuse are read in one
+`git cat-file --batch`, and those parts are merged.
 
 A merged commit that is still unpublished, because its push was refused, is
 replayed by the same rules. Its `part.body.set` was already ignored, and its
@@ -2152,23 +2167,25 @@ holds. What each pair of concurrent changes gives:
 | An edit to a part removed elsewhere | the part stays removed and holds the edit, `relic-edit-on-removed-part` warning | no |
 | A deletion that syncs second, over an edit | deleted, holding the edit, no report | no |
 | Two body saves over the same version, on different lines | both edits, as a recorded [merge](#merged-bodies), `relic-body-merged` warning | no |
-| Two body saves over the same version, on overlapping or adjacent lines, or that cannot be merged otherwise | the first syncer's body; the second's tip parked | yes, `body` with a `reason` |
-| An edit that syncs second, over a deletion | deleted; the edit's tip parked | yes, `tombstone` |
+| Two body saves over the same version, on overlapping or adjacent lines, or that cannot be merged otherwise | the first syncer's body; the second's save and its later saves of the part recorded and not applied, its other changes applied, its tip parked; a `body` conflict with a `reason` | no |
+| An edit that syncs second, over a deletion | deleted; the edit's tip parked; a `tombstone` conflict | yes |
 | A retirement and an edit, either order | both applied | no |
 | A retirement and an unretirement | the second syncer's mark | no |
-| A change to a part a compaction made a stub, other than removing it | the checkpoint; the change's tip parked | yes, `dropped` |
-| A body save made in a history a compaction replaced, from a version no longer current | the current body; the save's tip parked | yes, `body`, `base-dropped` |
+| A change to a part a compaction made a stub, other than removing it or linking from it | the checkpoint; the change recorded and not applied, the other changes applied, the tip parked; a `dropped` conflict | no |
+| A link from a part a compaction made a stub | the checkpoint; the link's tip parked; a `dropped` conflict | yes |
+| A body save made in a history a compaction replaced, from a version no longer current | the current body; the save recorded and not applied, the other changes applied, the tip parked; a `body` conflict, `base-dropped` | no |
 
 The replay decides before it writes: the fold ignores a `part.body.set` whose
 `base` is not the part's current version, so the replay checks every body save
 against the fetched state. One that would be dropped, and did not save the same
-blob with the same label, is [merged](#merged-bodies), or stops the replay when
-it cannot be. It never stops for a count or a
+blob with the same label, is [merged](#merged-bodies), or is a conflict when
+it cannot be, which the replay goes on past. It never stops for a count or a
 total, because refusing would lose one clone's work that was valid where it was
-made. A stopped replay moves the relic's ref to the fetched tip plus whatever
-replayed before the stop, parks the old local tip under
+made. A replay that meets a conflict moves the relic's ref to the fetched tip
+plus every commit replayed, or, when it stopped, whatever replayed before the
+stop, parks the old local tip under
 `refs/workbook/reconciled-relics/<relic-id>/<n>` in the same transaction, and
-reports a `relicConflict` entry; see
+reports a `relicConflict` entry for each conflict; see
 [A relic conflict](reference.md#a-relic-conflict).
 
 These are guarantees: every stored value is one side's whole value, the result

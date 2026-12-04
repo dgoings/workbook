@@ -180,8 +180,9 @@ saved text) and `theirs` (the text that stands), such as:
 ```
 
 `base` is absent when the part had no body there, or a compaction dropped that
-version. A sync keeps your text at `parkedRef`, and lists other local changes
-it did not apply in `unapplied`; make them again after saving the body. A
+version. A sync keeps your text at `parkedRef` and still applies your other
+changes to the relic. `unapplied` lists your later saves of the same part,
+which were not applied either; the text of `ours` already holds them. A
 `relic update` that could not merge your file keeps nothing. When a relic change
 exits 8 this way, it recorded nothing, its other changes included; make it
 again after you resolve the body.

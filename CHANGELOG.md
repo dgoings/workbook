@@ -190,12 +190,17 @@ versions below.
   carries no relic ref, so its cost does not grow with the number of relics.
 - **A relic changed in two clones is combined** by replaying one clone's
   commits onto the other's, operation by operation. Two saves over the same
-  body version that cannot be merged, and an edit to a relic the remote has
-  deleted, stop the replay:
-  the remote's version stands, the local tip is parked under
-  `refs/workbook/reconciled-relics/`, and the command reports a relic conflict,
-  exit 8, in text and in a new `relicConflict` envelope member that carries all
-  three bodies. A deletion that synchronizes second applies with no report. Two
+  body version that cannot be merged are a body conflict that the replay goes
+  on past: the local save is recorded and not applied, the remote's text
+  stands, and every other local change to the relic applies, the rest of that
+  command included. A later local save of the same part is set aside with it,
+  and a change to a part a compaction dropped is set aside the same way. An
+  edit to a relic the remote has deleted stops the replay. Either way the local
+  tip is parked under
+  `refs/workbook/reconciled-relics/`, and the command reports a relic conflict
+  for each part, exit 8, in text and in a new `relicConflict` envelope member
+  that carries all three bodies; `unapplied` lists the local changes that were
+  not applied. A deletion that synchronizes second applies with no report. Two
   changes that each fit a total but pass it together are both kept, with a
   `relic-over-limit` warning, and an edit to a part removed elsewhere gives
   `relic-edit-on-removed-part`. `workbook sync --status` lists the relic
