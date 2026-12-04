@@ -467,7 +467,10 @@ async function evaluateInOpened(port, openerID, opened) {
   if (typeof WebSocket !== "function") throw new Error("this node has no WebSocket client; node 22 or later is needed");
   let port = "";
   for (let attempt = 0; attempt < 400 && !port; attempt++) {
-    try { port = fs.readFileSync(request.portFile, "utf8").split("\n")[0].trim(); } catch (_) { await sleep(50); }
+    // The file is there before Chrome has written the port into it, so an
+    // empty one is waited on like a missing one.
+    try { port = fs.readFileSync(request.portFile, "utf8").split("\n")[0].trim(); } catch (_) {}
+    if (!port) await sleep(50);
   }
   if (!port) throw new Error("Chrome never wrote " + request.portFile);
   step("Chrome wrote its DevTools port");
