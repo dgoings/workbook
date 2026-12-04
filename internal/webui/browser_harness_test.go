@@ -268,6 +268,44 @@ func driveBrowser(node, chrome, profile, base string, page browserPage, deadline
 	return output, nil
 }
 
+// A page the first one opens is listed at its address before its document
+// arrives, and on a slow machine that gap is long. The driver waits for the
+// document rather than evaluating in whatever is there: a script evaluated
+// too early failed with "Cannot find default execution context" on one
+// Chrome, and on another never answered, so the test ran to its deadline.
+func TestBrowserDriverWaitsForAnOpenedPageThatArrivesSlowly(t *testing.T) {
+	t.Parallel()
+	node := requireNode(t)
+	chrome := requireChrome(t)
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/slow" {
+			time.Sleep(750 * time.Millisecond)
+			_, _ = response.Write([]byte("<!doctype html><title>slow</title><p id=\"said\">arrived</p>"))
+			return
+		}
+		_, _ = response.Write([]byte("<!doctype html><title>opener</title>"))
+	}))
+	t.Cleanup(server.Close)
+	output, err := driveBrowser(node, chrome, browserProfile(t), server.URL, browserPage{
+		Width: 800, Height: 600, Path: "/",
+		Script: `(() => { window.open("/slow", "_blank", "noopener"); return "opened"; })()`,
+		Opened: &openedPage{URL: "/slow", Script: `document.getElementById("said").textContent`},
+	}, browserDeadline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer struct {
+		Page   string `json:"page"`
+		Opened string `json:"opened"`
+	}
+	if err := json.Unmarshal(output, &answer); err != nil {
+		t.Fatalf("decode the driver's answer %q: %v", output, err)
+	}
+	if answer.Page != "opened" || answer.Opened != "arrived" {
+		t.Errorf("the driver answered %+v, want the opener's \"opened\" and the slow page's \"arrived\"", answer)
+	}
+}
+
 // A page that never answers does not hold the test until the package times
 // out: the driver is stopped at its deadline, the failure says so, and Chrome
 // is gone by then rather than left running behind the test.
@@ -337,7 +375,11 @@ const phoneInput = ` + "`" + `
 ` + "`" + `;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // Finds the page another page opened, by its address, and evaluates
-// opened.Script in it.
+// opened.Script in it. The page is listed at its address before its document
+// has arrived, and a script evaluated then runs in a document about to be
+// thrown away, or in none: its answer is an error or never comes. So the
+// document is asked for its address and state first, until it is the opened
+// page's own and has loaded, and every question has a wait of its own.
 async function evaluateInOpened(port, openerID, opened) {
   let found = null;
   for (let attempt = 0; attempt < 400 && !found; attempt++) {
@@ -350,10 +392,36 @@ async function evaluateInOpened(port, openerID, opened) {
   if (!found) throw new Error("no page was opened at " + opened.URL);
   const socket = new WebSocket(found.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = () => reject(new Error("the opened page's DevTools socket did not open")); });
-  const answer = new Promise((resolve) => { socket.onmessage = (event) => { const message = JSON.parse(event.data); if (message.id === 1) resolve(message); }; });
-  socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: opened.Script, awaitPromise: true, returnByValue: true } }));
-  const message = await answer;
+  const waiting = new Map();
+  socket.onmessage = (event) => {
+    const message = JSON.parse(event.data);
+    const resolve = waiting.get(message.id);
+    if (resolve) { waiting.delete(message.id); resolve(message); }
+  };
+  let nextID = 0;
+  // Resolves to null when no answer came within the wait.
+  const ask = (params, within) => new Promise((resolve) => {
+    const id = ++nextID;
+    const timer = setTimeout(() => { waiting.delete(id); resolve(null); }, within);
+    waiting.set(id, (message) => { clearTimeout(timer); resolve(message); });
+    socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params }));
+  });
+  let state = "never answered";
+  let ready = false;
+  for (let attempt = 0; attempt < 400 && !ready; attempt++) {
+    const message = await ask({ expression: "location.href + ' ' + document.readyState", returnByValue: true }, 2000);
+    if (message && !message.error && !message.result.exceptionDetails) {
+      state = String(message.result.result.value);
+      ready = state.includes(opened.URL) && state.endsWith(" complete");
+    } else if (message && message.error) {
+      state = message.error.message;
+    }
+    if (!ready) await sleep(50);
+  }
+  if (!ready) { socket.close(); throw new Error("the page opened at " + opened.URL + " never finished loading: " + state); }
+  const message = await ask({ expression: opened.Script, awaitPromise: true, returnByValue: true }, 30000);
   socket.close();
+  if (!message) throw new Error("the script in the page opened at " + opened.URL + " did not answer within 30 s");
   if (message.error) throw new Error(message.error.message);
   if (message.result.exceptionDetails) {
     const details = message.result.exceptionDetails;
