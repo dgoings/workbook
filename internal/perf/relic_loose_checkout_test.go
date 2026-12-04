@@ -39,12 +39,13 @@ func TestRelicLooseCheckoutComparesASynchronizingCommand(t *testing.T) {
 	if loose.LooseObjectsWithout != 0 || loose.LooseObjectsWith < 3*relics.Relics {
 		t.Fatalf("loose objects = %d without and %d with, want none and at least %d", loose.LooseObjectsWithout, loose.LooseObjectsWith, 3*relics.Relics)
 	}
-	for _, summary := range []Summary{loose.Comparison.Without, loose.Comparison.With} {
+	for _, summary := range []Summary{loose.Comparison.Without, loose.Comparison.With, loose.AfterMaintenance.Without, loose.AfterMaintenance.With} {
 		if summary.Completed != 1 || summary.MedianMilliseconds <= 0 || summary.P95GitProcesses < 1 {
 			t.Fatalf("summary = %+v, want one completed sample that ran Git", summary)
 		}
 	}
-	for _, stage := range []string{"task-template-without", "loose-checkout-template-with", "loose-checkout-without", "loose-checkout-with"} {
+	for _, stage := range []string{"task-template-without", "loose-checkout-template-with", "loose-checkout-without", "loose-checkout-with",
+		"loose-checkout-maintenance", "loose-checkout-maintained-without", "loose-checkout-maintained-with"} {
 		if _, found := report.FixtureMilliseconds[stage]; !found {
 			t.Fatalf("fixture steps %v lack %s", report.FixtureMilliseconds, stage)
 		}
@@ -55,6 +56,7 @@ func TestRelicLooseCheckoutComparesASynchronizingCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(markdown.String(), "| cli-update-autosync, 20 relics written since the pack | ") ||
+		!strings.Contains(markdown.String(), "| cli-update-autosync, 20 relics after the maintenance | ") ||
 		strings.Contains(markdown.String(), "Reorder pattern") {
 		t.Fatalf("Markdown is not the comparison alone:\n%s", markdown.String())
 	}
@@ -70,12 +72,18 @@ func TestRelicMarkdownEndsWithTheLooseCheckout(t *testing.T) {
 			Without: Summary{MedianMilliseconds: 500, P95GitProcesses: 30},
 			With:    Summary{MedianMilliseconds: 550, P95GitProcesses: 30},
 		},
+		AfterMaintenance: RelicTaskComparison{
+			Name:    "cli-update-autosync",
+			Without: Summary{MedianMilliseconds: 500, P95GitProcesses: 30},
+			With:    Summary{MedianMilliseconds: 510, P95GitProcesses: 30},
+		},
 	}}
 	var markdown strings.Builder
 	if err := writeRelicMarkdown(&markdown, report); err != nil {
 		t.Fatal(err)
 	}
-	want := "| cli-update-autosync, 1000 relics written since the pack | 500.00 | 550.00 | +10.0 % | 30 | 30 |\n"
+	want := "| cli-update-autosync, 1000 relics written since the pack | 500.00 | 550.00 | +10.0 % | 30 | 30 |\n" +
+		"| cli-update-autosync, 1000 relics after the maintenance | 500.00 | 510.00 | +2.0 % | 30 | 30 |\n"
 	if !strings.HasSuffix(markdown.String(), want) || !strings.Contains(markdown.String(), "Reorder pattern") {
 		t.Fatalf("Markdown does not end with %q:\n%s", want, markdown.String())
 	}

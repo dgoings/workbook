@@ -249,7 +249,7 @@ func measureProjectionRefreshPoint(
 			return ScenarioResult{}, ProjectionRefreshPoint{}, fmt.Errorf("build %s sample %d fixture: %w", definition.name, sample+1, err)
 		}
 		measured, samplePoint, err := measureProjectionRefreshSample(ctx, spec, definition, fixture, sample, dependencies)
-		cleanupErr := os.RemoveAll(root)
+		cleanupErr := removeFixtureTree(root)
 		if err != nil {
 			primaryErr := fmt.Errorf("%s sample %d: %w", definition.name, sample+1, err)
 			return ScenarioResult{}, ProjectionRefreshPoint{}, withFixtureCleanupError(primaryErr, cleanupErr, definition.name)

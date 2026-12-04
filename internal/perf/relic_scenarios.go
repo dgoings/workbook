@@ -960,7 +960,7 @@ func (b *relicBench) measureCreates() error {
 	}
 	if fullRelic == "" {
 		// Every create failed; the report fails the run on those samples.
-		return os.RemoveAll(b.creates)
+		return removeFixtureTree(b.creates)
 	}
 	for range spec.Samples {
 		if err := run.warm("relic-show-16mib", b.creates, []string{"relic", "show", fullRelic, "--json"},
@@ -984,7 +984,7 @@ func (b *relicBench) measureCreates() error {
 			return err
 		}
 	}
-	return os.RemoveAll(b.creates)
+	return removeFixtureTree(b.creates)
 }
 
 // measureMain runs the scenarios on the main repository, in the plan's order.
@@ -1207,7 +1207,7 @@ func (b *relicBench) measureMerges() error {
 	if err := b.measureMergeSamples(merges); err != nil {
 		return err
 	}
-	return os.RemoveAll(filepath.Join(b.root, "merges"))
+	return removeFixtureTree(filepath.Join(b.root, "merges"))
 }
 
 func (b *relicBench) buildMergeFixture() (mergeFixture, error) {
@@ -1379,7 +1379,7 @@ func (b *relicBench) measureFreshClones() error {
 		if _, err := run.measure("relic-first-read-fresh-clone", clone, []string{"relic", "list", "--json"}, verifyRelicListCount(b.relicCount())); err != nil {
 			return err
 		}
-		if err := os.RemoveAll(clone); err != nil {
+		if err := removeFixtureTree(clone); err != nil {
 			return err
 		}
 	}
@@ -1481,7 +1481,7 @@ func (b *relicBench) compareTaskScenariosOnce(
 		buildFixture:      copiedFixture(b.plainTemplate, b.plainFixture),
 		prepareProjection: prepareProjection,
 		measureCommand:    b.run.dependencies.measureCommand,
-		cleanupFixture:    os.RemoveAll,
+		cleanupFixture:    removeFixtureTree,
 		packOrigin:        packOrigin,
 	}
 	var without, with []ScenarioResult

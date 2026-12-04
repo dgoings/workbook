@@ -32,6 +32,16 @@ import (
 // Origin's refs are packed on both sides, as a hosted or maintained origin
 // keeps them, so that the difference is the checkout's and not origin's: the
 // task comparison above already reports a loose origin.
+//
+// Each sample runs in a fresh copy, so each times the synchronization that
+// first finds the relics loose, the one whose fetch lets Git's automatic
+// maintenance start; that maintenance detaches and runs beside the rest of the
+// command. The comparison is therefore made a second time on copies of both
+// templates after `git maintenance run --auto` was run on each in the
+// foreground: the checkout as that first synchronization's maintenance leaves
+// it, which is what every later synchronizing command finds. What the
+// maintenance does depends on the installed Git, so the report gives the loose
+// count it left.
 
 // relicLooseCheckoutScenario is the synchronizing task command the
 // comparison times.
@@ -45,9 +55,15 @@ type RelicLooseCheckout struct {
 	Relics int `json:"relics"`
 	// LooseObjectsWithout and LooseObjectsWith are git count-objects' loose
 	// object count of each side before its samples.
-	LooseObjectsWithout int                 `json:"looseObjectsWithout"`
-	LooseObjectsWith    int                 `json:"looseObjectsWith"`
-	Comparison          RelicTaskComparison `json:"comparison"`
+	LooseObjectsWithout int `json:"looseObjectsWithout"`
+	LooseObjectsWith    int `json:"looseObjectsWith"`
+	// Comparison times the first synchronization after the relics were
+	// written; AfterMaintenance times it after Git's automatic maintenance
+	// ran on both sides, which left LooseObjectsAfterMaintenance on the side
+	// with relics.
+	Comparison                   RelicTaskComparison `json:"comparison"`
+	LooseObjectsAfterMaintenance int                 `json:"looseObjectsAfterMaintenance"`
+	AfterMaintenance             RelicTaskComparison `json:"afterMaintenance"`
 }
 
 // RunRelicLooseCheckout measures the loose-checkout comparison and nothing
@@ -100,8 +116,45 @@ func (b *relicBench) measureLooseCheckout() error {
 		return err
 	}
 	loose.Comparison = comparisons[0]
+
+	// The same comparison once Git's automatic maintenance has run on both
+	// sides. The plain template is maintained in place: nothing after this
+	// reads it, and it was just packed, so the maintenance finds nothing to do
+	// there unless the installed Git does something on every run.
+	maintained := filepath.Join(b.root, "loose-checkout-template-maintained")
+	maintainedFixture := b.plainFixture
+	maintainedFixture.Root = maintained
+	if err := b.stage("loose-checkout-maintenance", func(ctx context.Context) (err error) {
+		if err := os.CopyFS(maintained, os.DirFS(template)); err != nil {
+			return err
+		}
+		for _, root := range []string{b.plainTemplate, maintained} {
+			if err := runAutomaticMaintenance(ctx, spec.FixtureTimeout, root); err != nil {
+				return err
+			}
+		}
+		loose.LooseObjectsAfterMaintenance, err = countLooseObjects(ctx, spec.FixtureTimeout, maintained)
+		return err
+	}); err != nil {
+		return err
+	}
+	comparisons, err = b.compareTaskScenariosOnce("loose-checkout-maintained", []string{relicLooseCheckoutScenario}, true,
+		maintained, maintainedFixture)
+	if err != nil {
+		return err
+	}
+	loose.AfterMaintenance = comparisons[0]
 	b.report.LooseCheckout = &loose
 	return nil
+}
+
+// runAutomaticMaintenance runs in root what a fetch's automatic maintenance
+// runs, `git maintenance run --auto`, in the foreground, so it has finished
+// when this returns.
+func runAutomaticMaintenance(ctx context.Context, timeout time.Duration, root string) error {
+	_, _, err := runRepositoryGit(ctx, timeout, root,
+		"-c", "maintenance.autoDetach=false", "-c", "gc.autoDetach=false", "maintenance", "run", "--auto", "--quiet")
+	return err
 }
 
 // writeLooseCheckoutRelics writes spec.Relics relics to fixture's repository
@@ -161,15 +214,21 @@ func writeRelicLooseCheckoutMarkdown(out *strings.Builder, loose *RelicLooseChec
 	if loose == nil {
 		return
 	}
-	without, with := loose.Comparison.Without, loose.Comparison.With
-	gap := 0.0
-	if without.MedianMilliseconds > 0 {
-		gap = 100 * (with.MedianMilliseconds - without.MedianMilliseconds) / without.MedianMilliseconds
-	}
 	fmt.Fprintf(out, "\nA synchronizing task command in a checkout written to since its last pack. Both sides are copies of the task fixture after `git pack-refs --all` and `git gc`; the side with relics was then given %d relics, each written as `workbook relic create` writes one, so their objects are loose and their refs packed. Origin's refs are packed on both sides. Loose objects before the samples: %d without, %d with. Git's automatic maintenance packs a checkout once it holds more than `gc.auto` loose objects, about 6,700 by default.\n",
 		loose.Relics, loose.LooseObjectsWithout, loose.LooseObjectsWith)
+	fmt.Fprintf(out, "The second row times the same command after `git maintenance run --auto` was run on both sides, as the first synchronization's fetch starts it; it left %d loose objects on the side with relics.\n",
+		loose.LooseObjectsAfterMaintenance)
 	fmt.Fprintln(out, "\n| Loose checkout | Median without (ms) | Median with (ms) | With / without | P95 Git processes without | P95 Git processes with |")
 	fmt.Fprintln(out, "| --- | ---: | ---: | ---: | ---: | ---: |")
-	fmt.Fprintf(out, "| %s, %d relics written since the pack | %.2f | %.2f | %+.1f %% | %d | %d |\n", loose.Scenario, loose.Relics,
-		without.MedianMilliseconds, with.MedianMilliseconds, gap, without.P95GitProcesses, with.P95GitProcesses)
+	row := func(label string, comparison RelicTaskComparison) {
+		without, with := comparison.Without, comparison.With
+		gap := 0.0
+		if without.MedianMilliseconds > 0 {
+			gap = 100 * (with.MedianMilliseconds - without.MedianMilliseconds) / without.MedianMilliseconds
+		}
+		fmt.Fprintf(out, "| %s, %d relics %s | %.2f | %.2f | %+.1f %% | %d | %d |\n", loose.Scenario, loose.Relics, label,
+			without.MedianMilliseconds, with.MedianMilliseconds, gap, without.P95GitProcesses, with.P95GitProcesses)
+	}
+	row("written since the pack", loose.Comparison)
+	row("after the maintenance", loose.AfterMaintenance)
 }
