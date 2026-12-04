@@ -2789,8 +2789,10 @@ one commit.
   placed in the order the document lists them, and every one is live.
 - **Left out:** a part that has `dropped`, which has no content to create.
 - **Refused** (exit `5`), with nothing created:
-  - a document of more than 67,108,864 bytes (64 MiB), from a file or from
-    standard input, which is not read past that size;
+  - a document of more than 67,108,864 bytes (64 MiB) counted without the
+    white space between values, or of more than 2,147,483,648 bytes (2 GiB)
+    with it, from a file or from standard input, which is not read past
+    either size;
   - text that is not valid UTF-8, anywhere in the document, or a `\u` escape
     for half of a surrogate pair. Nothing is replaced: a title, a name, a
     value or a body's `text` is stored as it was written, or the document is
@@ -2886,12 +2888,25 @@ workbook: the relic's properties are 80026 bytes; the limit is 65536 bytes; they
 ```
 
 `relic create --from-file` also reads at most 67,108,864 bytes (64 MiB) of
-document. That is a limit on one command's input, not on what is stored. The
-export of a relic of ordinary text at every stored limit fits under it. A text
-body is a JSON string in the document, though, where a control character other
-than a tab or a line break takes six bytes, so a relic whose bodies are mostly
-such characters can export to more, and `--from-file` refuses that document
-with exit `5`.
+document, counted without the white space between values: a space, tab, line
+feed or carriage return outside a string is not counted, and white space inside
+a string is. That is a limit on one command's input, not on what is stored, and
+`relic export`'s indentation does not count against it. The export of a relic
+of ordinary text at every stored limit fits under it. A text body is a JSON
+string in the document, though, where a control character other than a tab or
+a line break takes six bytes, so a relic whose bodies are mostly such
+characters can export to more, and `--from-file` refuses that document with
+exit `5`.
+
+So that input that never ends is refused even when it is only white space,
+`--from-file` also reads at most 2,147,483,648 bytes (2 GiB) with the white
+space counted, 32 times the limit. Only the time spent reading grows with it;
+memory stays within the 64 MiB limit. It holds the export of every relic
+within the stored limits: the export indents by two spaces, a line of it is
+at most 72 spaces deep, and its leanest lines, lists of one-item lists nested
+near the 32-level limit, take about 55 times the bytes they keep. Only fields
+and properties nest, and they are at most 31.4 MiB of a document, so the
+export of any relic within the stored limits is under 1.8 GiB.
 
 Treat the numbers in the table as part of the storage format, as the task
 limits are. One can be raised later. None can be lowered, because a relic

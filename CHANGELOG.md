@@ -177,7 +177,9 @@ versions below.
   change is refused only when it leaves a total over its limit and larger than
   it was, and a total is never checked when a relic is read. Text that is not
   valid UTF-8 and an object that names a member twice are refused, never
-  repaired, and `relic create --from-file` reads at most 64 MiB.
+  repaired, and `relic create --from-file` reads at most 64 MiB counted
+  without the white space between values, so the indented export of a relic
+  it accepted imports again, and at most 2 GiB with that white space.
 - **Relics are shared with the tasks.** `workbook fetch`, `push`, `sync`,
   `setup`, `move-tasks` and `sync --watch` carry relic refs to and from the
   tasks remote, through tracking refs under
