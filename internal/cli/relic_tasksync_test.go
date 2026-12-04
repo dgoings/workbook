@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -184,12 +185,18 @@ func TestATaskCommandLeavesAWaitingRelicConflict(t *testing.T) {
 	}
 }
 
+// relicHidingSetting is the fetch.hideRefs setting a task command's fetch is
+// given for each relic namespace. It keeps relic refs out of that fetch's
+// connectivity check, so it is the opposite of relic work.
+var relicHidingSetting = regexp.MustCompile(` -c fetch\.hideRefs=\S+`)
+
 // relicGitWork is every Git command line in cost that names a relic ref,
-// namespace or refspec.
+// namespace or refspec, apart from the settings that hide relic refs from a
+// task command's fetch.
 func relicGitWork(cost gitCost) []string {
 	var named []string
 	for _, line := range cost.lines {
-		if strings.Contains(line, "relics") {
+		if strings.Contains(relicHidingSetting.ReplaceAllString(line, ""), "relics") {
 			named = append(named, line)
 		}
 	}
