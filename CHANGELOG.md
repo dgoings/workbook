@@ -275,12 +275,13 @@ versions below.
   benchmark family on 1,000 relics of 20 parts, a 2,000-part relic and bodies
   at the 1 MiB and 16 MiB limits, and compares every task command without and
   with that set; `--relic-scale smoke` runs a small set. On the measured run
-  the first relic read on a fresh clone took 1,487 ms, a reverse lookup from a
-  task 118 ms, and every task command kept its P95 count of Git processes, with
-  a median within 10 % of its time without relics in every scenario but one, a
-  burst of ten commands at +10.6 %. Four budgets were not met, three of them
-  for a synchronization that merges; [Relic
-  benchmarks](docs/architecture.md#relic-benchmarks) lists them. Three
+  the first relic read on a fresh clone took 1,511 ms, a reverse lookup from a
+  task 130 ms, and every task command kept its P95 count of Git processes, with
+  a median within 10 % of its time without relics in every scenario. Three
+  budgets were not met: a synchronization that merges 100 relics took 3,282 ms
+  against 3,000 ms, a merge of a very repetitive 1 MiB body 1,124 ms against
+  1,000 ms, and a 2 KiB body read was 22 ms above a part read against 20 ms;
+  [Relic benchmarks](docs/architecture.md#relic-benchmarks) lists them. Three
   outcomes follow. The relic limits are confirmed as starting limits: a later
   release may raise one and will lower none. Bodies are not cached; a body read
   is one more Git process. Part positions are not renumbered; a placement that
