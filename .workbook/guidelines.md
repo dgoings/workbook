@@ -1,4 +1,4 @@
-<!-- workbook:begin generator=v0.7.0-268-gf41cf942 sha256=1dffe38727e2080908452c7a204195915939c759f7eaec2af82906ad4cf85a70 -->
+<!-- workbook:begin generator=v0.7.0-340-gb795b3d5 sha256=bef051d23c50e8ae9e18b879906c314e3c97b10a0d4fdb4e05db7d602e3fa1b3 -->
 # Workbook guidelines
 
 Workbook tracks this project's tasks in Git refs under `refs/workbook/tasks/`
@@ -262,6 +262,7 @@ behind. Each type below shows its newest version;
   - Required properties: `status` (one of `draft`, `approved`, `in-progress`, `done`)
   - Part `section`: required fields `title`; body optional
   - Part `step`: required fields `title`; body optional
+  - Beyond those listed: part types no others; properties others allowed
 - `spec`, built-in `workbook:spec:1`
   - Title: Spec
   - Description: A design for one feature or change: titled sections, the decisions it makes and the questions it leaves open.
@@ -269,6 +270,7 @@ behind. Each type below shows its newest version;
   - Part `decision`: required fields `title`; body optional
   - Part `open-question`: required fields `title`; body optional
   - Part `section`: required fields `title`; body optional
+  - Beyond those listed: part types no others; properties others allowed
 
 ## Machine-readable output
 
