@@ -19,10 +19,16 @@ import (
 // the parent's, by blob and stored format label: a save from the source
 // parent's version then started from the text that stands, and is rebased
 // onto it (rule 4).
+//
+// SetAside names the parts whose body this replay already set aside: an
+// earlier pack's save of the part met a body conflict. A later save of such a
+// part that the fold onto parent ignores is set aside with it, and is neither
+// merged nor a second conflict (rule 4).
 type RelicReplayInput struct {
 	Held                 map[string]RelicOperation
 	SameBody             map[string]bool
 	SameBase             map[string]bool
+	SetAside             map[string]bool
 	Source, SourceParent *RelicRecord
 }
 
@@ -31,29 +37,51 @@ type RelicReplayInput struct {
 // replay parent's) and the one saved here (the source's), each by version,
 // label and size. A side with no body has an empty Version. OtherOperation is
 // the last body save of the part the local fold took, the save the merge
-// takes in, and Stale is the first, the one a conflict names.
+// takes in, and Stale is the first, the one a conflict names. StaleSaves is
+// every save of the part the local fold took, oldest first, Stale among them:
+// the saves a conflict sets aside when the merge is refused.
 type RelicBodyMergeNeed struct {
 	Part                     string
 	Ancestor, Current, Other RelicBody
 	OtherOperation           string
 	Stale                    string
+	StaleSaves               []string
+}
+
+// RelicSetAside is one operation of a replayed pack that the fold onto the
+// replay's parent ignores, so it is written and not applied: a body save that
+// could not be merged (Type body) or an operation naming a stub (Type
+// dropped), each for Part. Conflict is set on the operation that raises a
+// conflict in this pack; an entry without one belongs to a conflict an earlier
+// pack, or another entry for the same part, raised. A replay reports each
+// conflict once per part, with the operations set aside after it listed as
+// unapplied.
+type RelicSetAside struct {
+	Type      RelicConflictType
+	Part      string
+	Operation string
+	Conflict  *RelicConflict
 }
 
 // RelicReplayStep is what replay does with one local pack: skip it, stop on
 // Conflict, or write it with Record as the state beside it. ConflictOperation
-// is the ID of the pack's operation that Conflict names. Merges is set,
-// sorted by part, when the pack's stale body saves have to be merged before it
-// is written; Conflict, Skip and Record are then zero, and the caller reads the
-// texts, merges them with MergeRelicBody and folds Pack with
-// AppendRelicBodyMerges. Pack, set with Record or Merges, is the pack to
+// is the ID of the pack's operation that Conflict names; a step with Conflict
+// set writes nothing, and the replay stops there. Merges is set, sorted by
+// part, when the pack's stale body saves have to be merged before it is
+// written; the caller reads the texts, merges them with MergeRelicBody and
+// folds Pack with AppendRelicBodyMerges, and a merge it cannot make is a body
+// conflict on that part, whose saves are then written and not applied.
+// SetAside lists, in pack order, the operations the pack writes and the fold
+// ignores, with the conflicts they raise. Pack, set with Record, is the pack to
 // write: the local pack with any save rebased under rule 4, at the local
-// pack's clock.
+// pack's clock. Record is its fold onto parent without any merge.
 type RelicReplayStep struct {
 	Skip              bool
 	Conflict          *RelicConflict
 	ConflictOperation string
 	Record            RelicRecord
 	Merges            []RelicBodyMergeNeed
+	SetAside          []RelicSetAside
 	Pack              RelicOperationPack
 }
 
@@ -67,22 +95,30 @@ type RelicReplayStep struct {
 //     content, is skipped, as is one whose only operations origin lacks are
 //     body merges of a save it holds (RelicPackHeldBy). One held in part
 //     otherwise, or held with other content, is an error.
-//  3. A pack with an operation naming a stub of the parent, a part whose
-//     content a checkpoint dropped, stops on a dropped conflict: the fold
-//     would ignore it, and the change it records has nothing left to apply
-//     to. A part.remove of a stub is the exception: both sides wanted the
-//     part gone, so it replays as the no-op the fold makes it.
+//  3. An operation naming a stub of the parent, a part whose content a
+//     checkpoint dropped, is a dropped conflict: the change it records has
+//     nothing left to apply to. The fold ignores it, so the pack is written
+//     and its other operations apply, and the operation is set aside
+//     (SetAside). A part.remove of a stub is no conflict: both sides wanted
+//     the part gone, so it replays as the no-op the fold makes it. A link.add
+//     from a stub is the exception the other way: the fold would add the
+//     link, so the pack stops on the dropped conflict and nothing is written.
 //  4. A body save the local fold took but the fold onto parent would not is
 //     stale. When the saved body equals the parent's, the two sides agree and
 //     the fold ignores it. When instead the body it started from, the source
 //     parent's, equals the parent's (SameBase), it started from the text that
 //     stands: its base is rebased onto the parent's version, and it replays
-//     as an ordinary save, as after a save both sides made alike was skipped. Otherwise, given Source and SourceParent, the
-//     part's body is merged (Merges) when every save of the part the local
-//     fold took is stale onto parent and every one it ignored is ignored
-//     there too. Any other shape, which no honest writer makes, stops on a
-//     body conflict with reason unmergeable. A save the local fold ignored,
-//     and that parent ignores as well, changed nothing and is no conflict.
+//     as an ordinary save, as after a save both sides made alike was skipped.
+//     A stale save of a part the replay already set aside (input.SetAside) is
+//     set aside with it: the conflict already holds its text, so it is not
+//     merged and raises no second conflict. Otherwise, given Source and
+//     SourceParent, the part's body is merged (Merges) when every save of the
+//     part the local fold took is stale onto parent and every one it ignored
+//     is ignored there too. Any other shape, which no honest writer makes, is
+//     a body conflict with reason unmergeable. Either way a body conflict
+//     sets the part's stale saves aside and the pack is still written, so the
+//     rest of it applies. A save the local fold ignored, and that parent
+//     ignores as well, changed nothing and is no conflict.
 //
 // Retire and unretire need no rule: they set a mark as title.set sets a
 // title, so the replayed pack's mark stands and neither conflicts with an
@@ -109,11 +145,11 @@ func PlanRelicReplay(parent RelicRecord, pack RelicOperationPack, input RelicRep
 	if skip, err := relicPackHeld(pack, input.Held); err != nil || skip {
 		return RelicReplayStep{Skip: skip}, relicReplayError(relicID, err)
 	}
-	if operation, part := relicOperationOnStub(parent.State.Relic, pack); operation != "" {
-		return RelicReplayStep{
-			Conflict:          &RelicConflict{RelicID: relicID, Type: RelicConflictDropped, Part: part},
-			ConflictOperation: operation,
-		}, nil
+	stubs := relicOperationsOnStubs(relicID, parent.State.Relic, pack)
+	for _, aside := range stubs {
+		if aside.Conflict != nil && aside.linkFromStub {
+			return RelicReplayStep{Conflict: aside.Conflict, ConflictOperation: aside.Operation}, nil
+		}
 	}
 
 	original := pack
@@ -126,27 +162,56 @@ func PlanRelicReplay(parent RelicRecord, pack RelicOperationPack, input RelicRep
 	if err != nil {
 		return RelicReplayStep{}, relicReplayError(relicID, err)
 	}
+	var bodies []indexedSetAside
+	var needs []RelicBodyMergeNeed
 	if input.Source == nil || input.SourceParent == nil {
-		stale, err := staleRelicBody(parent.State.Relic, pack, input.SameBody)
-		if err != nil {
-			return RelicReplayStep{}, relicReplayError(relicID, err)
-		}
-		if stale != nil {
-			return unmergeableRelicBody(relicID, stale.Part, stale.ID), nil
-		}
-		return RelicReplayStep{Record: record, Pack: pack}, nil
+		bodies, err = staleRelicBodies(relicID, parent.State.Relic, pack, input.SameBody, input.SetAside)
+	} else {
+		needs, bodies, err = planRelicBodyMerges(relicID, parent.State.Relic, *input.SourceParent, *input.Source, original, pack,
+			input.SameBody, input.SetAside)
 	}
-	needs, unmergeable, err := planRelicBodyMerges(parent.State.Relic, *input.SourceParent, *input.Source, original, pack, input.SameBody)
 	if err != nil {
 		return RelicReplayStep{}, relicReplayError(relicID, err)
 	}
-	if unmergeable != nil {
-		return unmergeableRelicBody(relicID, unmergeable.Part, unmergeable.ID), nil
+	return RelicReplayStep{Record: record, Merges: needs, SetAside: orderedSetAside(stubs, bodies), Pack: pack}, nil
+}
+
+// indexedSetAside is a RelicSetAside with the index of its operation in the
+// pack, by which the planner puts them in pack order. linkFromStub marks a
+// link.add from a stub, which the fold would not ignore.
+type indexedSetAside struct {
+	RelicSetAside
+	index        int
+	linkFromStub bool
+}
+
+// orderedSetAside joins the operations set aside for stubs and for bodies in
+// pack order, or returns nil when there are none.
+func orderedSetAside(lists ...[]indexedSetAside) []RelicSetAside {
+	var all []indexedSetAside
+	for _, list := range lists {
+		all = append(all, list...)
 	}
-	if len(needs) > 0 {
-		return RelicReplayStep{Merges: needs, Pack: pack}, nil
+	if len(all) == 0 {
+		return nil
 	}
-	return RelicReplayStep{Record: record, Pack: pack}, nil
+	sort.SliceStable(all, func(i, j int) bool { return all[i].index < all[j].index })
+	ordered := make([]RelicSetAside, len(all))
+	for index, aside := range all {
+		ordered[index] = aside.RelicSetAside
+	}
+	return ordered
+}
+
+// bodySetAside is the entry for a stale save of part, carrying a body
+// conflict of reason when raise is true.
+func bodySetAside(relicID, part string, index int, operation string, raise bool, reason RelicMergeReason) indexedSetAside {
+	aside := indexedSetAside{RelicSetAside: RelicSetAside{Type: RelicConflictBody, Part: part, Operation: operation}, index: index}
+	if raise {
+		aside.Conflict = &RelicConflict{RelicID: relicID, Type: RelicConflictBody, Part: part,
+			Body: &RelicBodyConflict{Reason: reason}}
+	}
+	return aside
 }
 
 // rebaseRelicBodySaves is the rebase of rule 4: each part.body.set or
@@ -182,26 +247,19 @@ func rebaseRelicBodySaves(parent, sourceParent RelicData, pack RelicOperationPac
 	return pack
 }
 
-// unmergeableRelicBody is the step that stops on a body conflict no merge can
-// settle, naming the stale operation. The caller fills in the three bodies.
-func unmergeableRelicBody(relicID, part, operation string) RelicReplayStep {
-	return RelicReplayStep{
-		Conflict: &RelicConflict{RelicID: relicID, Type: RelicConflictBody, Part: part,
-			Body: &RelicBodyConflict{Reason: RelicMergeUnmergeable}},
-		ConflictOperation: operation,
-	}
-}
-
 // planRelicBodyMerges is rule 4 given the local commit the pack came from. It
 // walks the pack's body saves twice, onto the source parent as the local fold
 // took them and onto parent as the replay's fold will, and judges each part in
 // ID order:
 //
 //   - A part whose saves both folds take alike needs nothing.
+//   - A part the replay already set aside (setAside) has every save the local
+//     fold took and parent does not set aside with it, with no conflict.
 //   - A part where the local fold took some saves and parent takes none is
 //     stale: it needs a merge, unless the saved body equals parent's.
-//   - Any other part is returned as unmergeable, with the first save the two
-//     folds disagree on.
+//   - Any other part is a body conflict with reason unmergeable, named by the
+//     first save the two folds disagree on, and its other stale saves are set
+//     aside with it.
 //
 // The merge takes the source parent's body as the ancestor, parent's as the
 // current one and the source's as the other, so OtherOperation, the last save
@@ -209,11 +267,12 @@ func unmergeableRelicBody(relicID, part, operation string) RelicReplayStep {
 // the local fold took it and pack as it replays, with any save rebased; the
 // two differ only in bases.
 func planRelicBodyMerges(
+	relicID string,
 	parent RelicData,
 	sourceParent, source RelicRecord,
 	original, pack RelicOperationPack,
-	sameBody map[string]bool,
-) ([]RelicBodyMergeNeed, *RelicOperation, error) {
+	sameBody, setAside map[string]bool,
+) ([]RelicBodyMergeNeed, []indexedSetAside, error) {
 	onParent, err := relicBodySavesTaken(parent, pack)
 	if err != nil {
 		return nil, nil, err
@@ -234,10 +293,23 @@ func planRelicBodyMerges(
 		saves[operation.Part] = append(saves[operation.Part], index)
 	}
 	sort.Strings(parts)
+	stubs := relicStubs(parent)
 
 	var needs []RelicBodyMergeNeed
+	var aside []indexedSetAside
+	// conflicting sets aside the part's saves the fold onto parent ignores,
+	// the one named raising the conflict.
+	conflicting := func(partID string, named int) {
+		aside = append(aside, bodySetAside(relicID, partID, named, pack.Operations[named].ID, true, RelicMergeUnmergeable))
+		for _, index := range saves[partID] {
+			if index != named && locally[index] && !onParent[index] {
+				aside = append(aside, bodySetAside(relicID, partID, index, pack.Operations[index].ID, false, ""))
+			}
+		}
+	}
 	for _, partID := range parts {
 		first, last, differing, takenThere := -1, -1, -1, false
+		var stale []string
 		for _, index := range saves[partID] {
 			if locally[index] != onParent[index] && differing < 0 {
 				differing = index
@@ -247,14 +319,25 @@ func planRelicBodyMerges(
 					first = index
 				}
 				last = index
+				stale = append(stale, pack.Operations[index].ID)
 			}
 			takenThere = takenThere || onParent[index]
 		}
-		if differing < 0 {
+		if differing < 0 || stubs[partID] {
+			// A save to a stub is rule 3's.
+			continue
+		}
+		if setAside[partID] {
+			for _, index := range saves[partID] {
+				if locally[index] && !onParent[index] {
+					aside = append(aside, bodySetAside(relicID, partID, index, pack.Operations[index].ID, false, ""))
+				}
+			}
 			continue
 		}
 		if takenThere || first < 0 {
-			return nil, &pack.Operations[differing], nil
+			conflicting(partID, differing)
+			continue
 		}
 		if sameBody[partID] {
 			continue
@@ -266,15 +349,17 @@ func planRelicBodyMerges(
 			Other:          relicPartBodyOf(source.State.Relic, partID),
 			OtherOperation: pack.Operations[last].ID,
 			Stale:          pack.Operations[first].ID,
+			StaleSaves:     stale,
 		}
 		if need.Other.Version != need.OtherOperation {
 			// The source does not hold what its own pack saved last, which a
 			// verified commit never does; nothing is merged from it.
-			return nil, &pack.Operations[first], nil
+			conflicting(partID, first)
+			continue
 		}
 		needs = append(needs, need)
 	}
-	return needs, nil, nil
+	return needs, aside, nil
 }
 
 // relicBodySavesTaken reports, for each operation of the pack, whether the
@@ -378,32 +463,53 @@ func planRelicReplayOnDeletion(parent RelicRecord, pack RelicOperationPack) (Rel
 	}, ConflictOperation: blocked.ID}, true
 }
 
-// relicOperationOnStub is rule 3: the first operation of the pack, other than
-// a part.remove, that names a stub of the parent, as the part it changes or
-// the part a link is from, and that stub's ID; or two empty strings.
-func relicOperationOnStub(parent RelicData, pack RelicOperationPack) (operation, part string) {
-	stubs := map[string]bool{}
-	for _, candidate := range parent.Parts {
-		if candidate.Dropped != nil {
-			stubs[candidate.ID] = true
-		}
-	}
+// relicOperationsOnStubs is rule 3: each operation of the pack, other than a
+// part.remove, that names a stub of the parent, as the part it changes or the
+// part a link is from. The first naming each stub carries its dropped
+// conflict. A link.add from a stub is marked, since the fold would not ignore
+// it.
+func relicOperationsOnStubs(relicID string, parent RelicData, pack RelicOperationPack) []indexedSetAside {
+	stubs := relicStubs(parent)
 	if len(stubs) == 0 {
-		return "", ""
+		return nil
 	}
-	for _, candidate := range pack.Operations {
+	var aside []indexedSetAside
+	raised := map[string]bool{}
+	for index, candidate := range pack.Operations {
 		if candidate.Type == RelicOperationPartRemove {
 			continue
 		}
 		named := candidate.Part
-		if candidate.Type == RelicOperationLinkAdd && candidate.Link != nil {
+		link := candidate.Type == RelicOperationLinkAdd && candidate.Link != nil
+		if link {
 			named = candidate.Link.From
 		}
-		if stubs[named] {
-			return candidate.ID, named
+		if !stubs[named] {
+			continue
+		}
+		entry := indexedSetAside{
+			RelicSetAside: RelicSetAside{Type: RelicConflictDropped, Part: named, Operation: candidate.ID},
+			index:         index,
+			linkFromStub:  link,
+		}
+		if !raised[named] || link {
+			raised[named] = true
+			entry.Conflict = &RelicConflict{RelicID: relicID, Type: RelicConflictDropped, Part: named}
+		}
+		aside = append(aside, entry)
+	}
+	return aside
+}
+
+// relicStubs is the set of the parent's stubs, by part ID.
+func relicStubs(parent RelicData) map[string]bool {
+	stubs := map[string]bool{}
+	for _, part := range parent.Parts {
+		if part.Dropped != nil {
+			stubs[part.ID] = true
 		}
 	}
-	return "", ""
+	return stubs
 }
 
 // relicPackOnly reports whether every operation of the pack has the type.
@@ -523,12 +629,13 @@ func sameRelicOperation(a, b RelicOperation) (bool, error) {
 	return bytes.Equal(encodedA, encodedB), nil
 }
 
-// staleRelicBody is rule 4. It walks the pack's body saves against the
-// parent's versions, as the fold will, and returns the first save that is
-// stale and disagrees with the parent's body, or nil when none is. A save
-// for a part neither the parent nor the pack has is an error: no honest
-// writer saved it.
-func staleRelicBody(parent RelicData, pack RelicOperationPack, sameBody map[string]bool) (*RelicOperation, error) {
+// staleRelicBodies is rule 4 without the local commit. It walks the pack's
+// body saves against the parent's versions, as the fold will, and sets aside
+// each save that is stale and disagrees with the parent's body: the first of
+// each part raises a body conflict with reason unmergeable, unless the replay
+// already set the part aside. A save for a part neither the parent nor the
+// pack has is an error: no honest writer saved it.
+func staleRelicBodies(relicID string, parent RelicData, pack RelicOperationPack, sameBody, setAside map[string]bool) ([]indexedSetAside, error) {
 	versions := map[string]string{}
 	for _, part := range parent.Parts {
 		versions[part.ID] = ""
@@ -536,6 +643,9 @@ func staleRelicBody(parent RelicData, pack RelicOperationPack, sameBody map[stri
 			versions[part.ID] = part.Body.Version
 		}
 	}
+	var aside []indexedSetAside
+	raised := map[string]bool{}
+	stubs := relicStubs(parent)
 	for index := range pack.Operations {
 		operation := &pack.Operations[index]
 		switch operation.Type {
@@ -556,12 +666,16 @@ func staleRelicBody(parent RelicData, pack RelicOperationPack, sameBody map[stri
 				versions[operation.Part] = operation.ID
 				continue
 			}
-			if !sameBody[operation.Part] {
-				return operation, nil
+			if sameBody[operation.Part] || stubs[operation.Part] {
+				// A save to a stub is rule 3's.
+				continue
 			}
+			raise := !setAside[operation.Part] && !raised[operation.Part]
+			raised[operation.Part] = true
+			aside = append(aside, bodySetAside(relicID, operation.Part, index, operation.ID, raise, RelicMergeUnmergeable))
 		}
 	}
-	return nil, nil
+	return aside, nil
 }
 
 // RelicRemovedPartWarnings warns, once per part removed in result, when one

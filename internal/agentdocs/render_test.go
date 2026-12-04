@@ -768,8 +768,9 @@ const defaultRelicSection = "## Relics\n\n" +
 	"{\"type\":\"body\",\"part\":\"<part>\",\"body\":{\"reason\":\"overlap\",\"base\":{\"text\":\"Run it.\\n\"},\"ours\":{\"text\":\"Run it by hand.\\n\"},\"theirs\":{\"version\":\"<version>\",\"text\":\"Run it nightly.\\n\"}}}\n" +
 	"```\n\n" +
 	"`base` is absent when the part had no body there, or a compaction dropped that\n" +
-	"version. A sync keeps your text at `parkedRef`, and lists other local changes\n" +
-	"it did not apply in `unapplied`; make them again after saving the body. A\n" +
+	"version. A sync keeps your text at `parkedRef` and still applies your other\n" +
+	"changes to the relic. `unapplied` lists your later saves of the same part,\n" +
+	"which were not applied either; the text of `ours` already holds them. A\n" +
 	"`relic update` that could not merge your file keeps nothing. When a relic change\n" +
 	"exits 8 this way, it recorded nothing, its other changes included; make it\n" +
 	"again after you resolve the body.\n\n" +

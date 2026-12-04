@@ -44,6 +44,20 @@ func requireReplayRefused(t *testing.T, label string, step RelicReplayStep, err 
 	}
 }
 
+// raisedConflict is the conflict a step raises and the operation it names:
+// the stopping conflict, or else the first one its set-aside operations raise.
+func raisedConflict(step RelicReplayStep) (*RelicConflict, string) {
+	if step.Conflict != nil {
+		return step.Conflict, step.ConflictOperation
+	}
+	for _, aside := range step.SetAside {
+		if aside.Conflict != nil {
+			return aside.Conflict, aside.Operation
+		}
+	}
+	return nil, ""
+}
+
 func relicProperty(t *testing.T, record RelicRecord, name string) string {
 	t.Helper()
 	value, ok := record.State.Relic.Properties[name]
@@ -107,7 +121,10 @@ func TestPlanRelicReplayLaterValueWins(t *testing.T) {
 	}
 }
 
-func TestPlanRelicReplayStopsOnAStaleBody(t *testing.T) {
+// TestPlanRelicReplaySetsAsideAStaleBody plans packs whose saves are stale.
+// A save that disagrees is a body conflict, and the pack is still written,
+// with the save set aside.
+func TestPlanRelicReplaySetsAsideAStaleBody(t *testing.T) {
 	theirs, ours := relicTestID(320), relicTestID(321)
 	// Origin saved part A's body from its first version, which is the part's ID.
 	parent := mustApplyRelic(t, goldenRelicRecord(t), relicFoldPack(2, RelicOperation{ID: theirs,
@@ -123,18 +140,20 @@ func TestPlanRelicReplayStopsOnAStaleBody(t *testing.T) {
 			"the part disagrees":       {SameBody: map[string]bool{relicDocPartA: false}},
 		} {
 			step := replayStepFor(t, parent, stale, input)
-			if step.Conflict == nil {
+			conflict, operation := raisedConflict(step)
+			if conflict == nil {
 				t.Fatalf("%s: no conflict; the fold would drop the saved text without a word", label)
 			}
-			if step.Conflict.Type != RelicConflictBody || step.Conflict.Part != relicDocPartA ||
-				step.Conflict.RelicID != relicDocRelic {
-				t.Errorf("%s: conflict = %#v, want a body conflict for part A of the relic", label, step.Conflict)
+			if conflict.Type != RelicConflictBody || conflict.Part != relicDocPartA || conflict.RelicID != relicDocRelic {
+				t.Errorf("%s: conflict = %#v, want a body conflict for part A of the relic", label, conflict)
 			}
-			if step.ConflictOperation != ours {
-				t.Errorf("%s: conflict operation = %q, want the stale save %s", label, step.ConflictOperation, ours)
+			if operation != ours || len(step.SetAside) != 1 {
+				t.Errorf("%s: set aside %#v, want the stale save %s alone", label, step.SetAside, ours)
 			}
-			if step.Skip || !reflect.DeepEqual(step.Record, RelicRecord{}) {
-				t.Errorf("%s: skip %v, record %#v; want neither", label, step.Skip, step.Record)
+			// The pack is written all the same; the fold ignores the save.
+			requireReplayApplied(t, label, parent, step)
+			if body := requirePartForTest(t, step.Record.State.Relic, relicDocPartA).Body; body == nil || body.Version != theirs {
+				t.Errorf("%s: body = %#v, want the parent's version", label, body)
 			}
 		}
 	})
@@ -169,11 +188,12 @@ func TestPlanRelicReplayStopsOnAStaleBody(t *testing.T) {
 		step := replayStepFor(t, withBody, relicFoldPack(2, RelicOperation{ID: relicTestID(324),
 			Type: RelicOperationPartBodySet, Part: relicDocPartB, Body: &RelicBodyChange{Format: "md", Bytes: 6}}),
 			RelicReplayInput{})
-		if step.Conflict == nil || step.Conflict.Type != RelicConflictBody || step.Conflict.Part != relicDocPartB {
-			t.Errorf("conflict = %#v, want a body conflict for part B", step.Conflict)
+		conflict, operation := raisedConflict(step)
+		if conflict == nil || conflict.Type != RelicConflictBody || conflict.Part != relicDocPartB {
+			t.Errorf("conflict = %#v, want a body conflict for part B", conflict)
 		}
-		if step.ConflictOperation != relicTestID(324) {
-			t.Errorf("conflict operation = %q, want %s", step.ConflictOperation, relicTestID(324))
+		if operation != relicTestID(324) {
+			t.Errorf("conflict operation = %q, want %s", operation, relicTestID(324))
 		}
 	})
 
@@ -564,9 +584,16 @@ func TestRelicConflictDetailIsSafeAndComplete(t *testing.T) {
 	if CategoryOf(one) != CategoryConflict || one.Error() != RelicConflictDetail(conflict) {
 		t.Errorf("RelicConflictError(one) = %v, want a conflict saying the detail", one)
 	}
+	// The two conflicts are on one relic, so the summary counts conflicts;
+	// on two relics it counts relics.
 	several := RelicConflictError([]RelicConflict{conflict, tombstone})
-	if CategoryOf(several) != CategoryConflict || !strings.Contains(several.Error(), "2 relic") {
+	if CategoryOf(several) != CategoryConflict || !strings.Contains(several.Error(), "has 2 conflicts") {
 		t.Errorf("RelicConflictError(two) = %v, want a conflict counting them", several)
+	}
+	elsewhere := tombstone
+	elsewhere.RelicID = relicDocRelic + "X"
+	if two := RelicConflictError([]RelicConflict{conflict, elsewhere}); !strings.Contains(two.Error(), "2 relics have a conflict") {
+		t.Errorf("RelicConflictError(two relics) = %v, want a conflict counting the relics", two)
 	}
 	for _, text := range texts {
 		if strings.Contains(one.Error(), strings.TrimSpace(text)) || strings.Contains(several.Error(), strings.TrimSpace(text)) {
@@ -825,7 +852,11 @@ func TestRelicConflictJSONShape(t *testing.T) {
 	}
 }
 
-func TestReplayStopsOnAStubWithDroppedConflict(t *testing.T) {
+// TestReplaySetsAsideAChangeToAStub plans local packs that name a part the
+// remote's checkpoint dropped. The pack is written, the fold ignores the
+// change to the stub, and the change is set aside with a dropped conflict;
+// only a link from the stub, which the fold would add, still stops.
+func TestReplaySetsAsideAChangeToAStub(t *testing.T) {
 	_, parent := relicCheckpointForTest(RelicBoundaryRetired)
 	local := func(operations ...RelicOperation) RelicOperationPack {
 		return NewRelicOperationPack(relicDocProject, relicDocRelic, relicCheckpointGeneration, relicDocActor, 2,
@@ -838,58 +869,73 @@ func TestReplayStopsOnAStubWithDroppedConflict(t *testing.T) {
 	if RelicConflictDropped != "dropped" {
 		t.Fatalf("RelicConflictDropped = %q, want dropped", RelicConflictDropped)
 	}
-	if step.Conflict == nil || step.Conflict.Type != RelicConflictDropped ||
-		step.Conflict.Part != relicDocPartB || step.Conflict.RelicID != relicDocRelic {
-		t.Fatalf("a local restore of a stub: step %#v, conflict %#v; want a dropped conflict naming part B", step, step.Conflict)
+	requireReplayApplied(t, "a local restore of a stub", parent, step)
+	if len(step.SetAside) != 1 || step.SetAside[0].Operation != restore.ID || step.SetAside[0].Type != RelicConflictDropped {
+		t.Fatalf("a local restore of a stub: set aside %#v, want the restore", step.SetAside)
 	}
-	if step.ConflictOperation != restore.ID || step.Skip {
-		t.Errorf("the dropped conflict names operation %q (skip %v), want %q", step.ConflictOperation, step.Skip, restore.ID)
+	conflict := step.SetAside[0].Conflict
+	if conflict == nil || conflict.Type != RelicConflictDropped || conflict.Part != relicDocPartB || conflict.RelicID != relicDocRelic {
+		t.Fatalf("a local restore of a stub: conflict %#v; want a dropped conflict naming part B", conflict)
+	}
+	if relicProperty(t, step.Record, "q") != "1" || !requirePartForTest(t, step.Record.State.Relic, relicDocPartB).Removed {
+		t.Errorf("a local restore of a stub: record %#v, want the property set and the stub left removed", step.Record.State.Relic)
 	}
 
-	// Every operation that names a stub stops the replay the same way, and a
-	// body save to one stops on that before it is judged stale.
+	// Every other operation that names a stub is set aside the same way, and
+	// a body save to one is set aside as a change to the stub, not judged
+	// stale.
 	for label, operation := range map[string]RelicOperation{
 		"field set": {ID: relicTestID(7502), Type: RelicOperationPartFieldSet, Part: relicDocPartB, Name: "h",
 			Value: json.RawMessage(`"x"`)},
 		"body set": {ID: relicTestID(7503), Type: RelicOperationPartBodySet, Part: relicDocPartB,
 			Body: &RelicBodyChange{Format: "md", Bytes: 2, Base: relicDocPartB}},
 		"move": {ID: relicTestID(7504), Type: RelicOperationPartMove, Part: relicDocPartB, Position: "9/1"},
-		"link from it": {ID: relicTestID(7505), Type: RelicOperationLinkAdd, Link: &RelicLinkChange{From: relicDocPartB,
-			To: RelicLinkTarget{Task: relicCheckpointLinkedTask}, Rel: "implements"}},
 	} {
 		step := replayStepFor(t, parent, local(operation), RelicReplayInput{})
-		if step.Conflict == nil || step.Conflict.Type != RelicConflictDropped || step.ConflictOperation != operation.ID {
-			t.Errorf("%s on a stub: conflict %#v, operation %q; want dropped naming %s",
-				label, step.Conflict, step.ConflictOperation, operation.ID)
+		conflict, named := raisedConflict(step)
+		if step.Conflict != nil || conflict == nil || conflict.Type != RelicConflictDropped || named != operation.ID ||
+			len(step.SetAside) != 1 {
+			t.Errorf("%s on a stub: step %#v; want it set aside with a dropped conflict naming %s", label, step, operation.ID)
 		}
+	}
+	link := RelicOperation{ID: relicTestID(7505), Type: RelicOperationLinkAdd, Link: &RelicLinkChange{From: relicDocPartB,
+		To: RelicLinkTarget{Task: relicCheckpointLinkedTask}, Rel: "implements"}}
+	stopped := replayStepFor(t, parent, local(link), RelicReplayInput{})
+	if stopped.Conflict == nil || stopped.Conflict.Type != RelicConflictDropped || stopped.ConflictOperation != link.ID ||
+		!reflect.DeepEqual(stopped.Record, RelicRecord{}) {
+		t.Errorf("a link from a stub: step %#v; want the replay stopped on a dropped conflict naming %s", stopped, link.ID)
 	}
 
 	// A pack that names only live parts replays as usual.
 	applied := replayStepFor(t, parent, local(RelicOperation{ID: relicTestID(7506), Type: RelicOperationPartMove,
 		Part: relicDocPartA, Position: "5/1"}), RelicReplayInput{})
 	requireReplayApplied(t, "a move of a live part of a compacted relic", parent, applied)
+	if applied.SetAside != nil {
+		t.Errorf("a move of a live part: set aside %#v, want nothing", applied.SetAside)
+	}
 
 	// A part.remove of a stub agrees with the checkpoint: both sides wanted
 	// the part gone, so it replays as the no-op the fold makes it.
 	remove := RelicOperation{ID: relicTestID(7507), Type: RelicOperationPartRemove, Part: relicDocPartB}
 	removed := replayStepFor(t, parent, local(remove), RelicReplayInput{})
 	requireReplayApplied(t, "a local removal of a stub", parent, removed)
-	if got, want := removed.Record.State.Relic.Parts, parent.State.Relic.Parts; !reflect.DeepEqual(got, want) {
+	if got, want := removed.Record.State.Relic.Parts, parent.State.Relic.Parts; !reflect.DeepEqual(got, want) || removed.SetAside != nil {
 		t.Errorf("a local removal of a stub changed the parts: %#v, want %#v", got, want)
 	}
-	// Beside another operation on the same stub, the pack still stops, on
-	// that other operation.
+	// Beside another operation on the same stub, that other operation raises
+	// the conflict, and a second one is set aside under it.
 	field := RelicOperation{ID: relicTestID(7508), Type: RelicOperationPartFieldSet, Part: relicDocPartB, Name: "h",
 		Value: json.RawMessage(`"x"`)}
+	move := RelicOperation{ID: relicTestID(7509), Type: RelicOperationPartMove, Part: relicDocPartB, Position: "9/1"}
 	for label, pack := range map[string]RelicOperationPack{
-		"remove then field set": local(remove, field),
-		"field set then remove": local(field, remove),
+		"remove then field set": local(remove, field, move),
+		"field set then remove": local(field, remove, move),
 	} {
 		step := replayStepFor(t, parent, pack, RelicReplayInput{})
-		if step.Conflict == nil || step.Conflict.Type != RelicConflictDropped || step.ConflictOperation != field.ID ||
-			step.Conflict.Part != relicDocPartB {
-			t.Errorf("%s on a stub: conflict %#v, operation %q; want dropped naming %s",
-				label, step.Conflict, step.ConflictOperation, field.ID)
+		conflict, named := raisedConflict(step)
+		if conflict == nil || conflict.Type != RelicConflictDropped || named != field.ID || conflict.Part != relicDocPartB ||
+			len(step.SetAside) != 2 || step.SetAside[1].Operation != move.ID || step.SetAside[1].Conflict != nil {
+			t.Errorf("%s on a stub: set aside %#v; want dropped naming %s, then %s under it", label, step.SetAside, field.ID, move.ID)
 		}
 	}
 
@@ -1017,11 +1063,12 @@ func TestPlanReplayAsksToMergeAStaleSave(t *testing.T) {
 		Other:          RelicBody{Format: "md", Version: ours, Bytes: 30},
 		OtherOperation: ours,
 		Stale:          ours,
+		StaleSaves:     []string{ours},
 	}}
 	if !reflect.DeepEqual(step.Merges, want) {
 		t.Fatalf("merges = %#v, want %#v", step.Merges, want)
 	}
-	if step.Skip || step.Conflict != nil || step.ConflictOperation != "" || !reflect.DeepEqual(step.Record, RelicRecord{}) {
+	if step.Skip || step.Conflict != nil || step.ConflictOperation != "" || step.SetAside != nil {
 		t.Fatalf("step = %#v, want only the merges", step)
 	}
 
@@ -1059,6 +1106,7 @@ func TestPlanReplayAsksToMergeAStaleSave(t *testing.T) {
 			Other:          RelicBody{Format: "md", Version: merge, Bytes: 33},
 			OtherOperation: merge,
 			Stale:          merge,
+			StaleSaves:     []string{merge},
 		}}
 		if step.Conflict != nil || !reflect.DeepEqual(step.Merges, want) {
 			t.Fatalf("step = %#v, want merges %#v", step, want)
@@ -1124,12 +1172,13 @@ func TestPlanReplayForgedStaleShapeIsUnmergeable(t *testing.T) {
 			relicSaveOp(relicTestID(424), relicDocPartA, theirs, 31)),
 	} {
 		step := replayStepFor(t, parent, pack, relicMergeReplayInput(t, sourceParent, pack))
-		if step.Conflict == nil || step.Conflict.Type != RelicConflictBody || step.Conflict.Part != relicDocPartA ||
-			step.Conflict.Body == nil || step.Conflict.Body.Reason != RelicMergeUnmergeable {
-			t.Fatalf("%s: conflict = %#v, want an unmergeable body conflict on part A", label, step.Conflict)
+		conflict, operation := raisedConflict(step)
+		if conflict == nil || conflict.Type != RelicConflictBody || conflict.Part != relicDocPartA ||
+			conflict.Body == nil || conflict.Body.Reason != RelicMergeUnmergeable {
+			t.Fatalf("%s: conflict = %#v, want an unmergeable body conflict on part A", label, conflict)
 		}
-		if step.Merges != nil || step.ConflictOperation == "" {
-			t.Fatalf("%s: step = %#v, want no merges and a named operation", label, step)
+		if step.Merges != nil || operation == "" || step.Conflict != nil {
+			t.Fatalf("%s: step = %#v, want no merges, no stop and a named operation", label, step)
 		}
 	}
 }

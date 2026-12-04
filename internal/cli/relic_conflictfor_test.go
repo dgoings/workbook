@@ -30,13 +30,13 @@ func (r failingRelicReader) ReadRelicParts(context.Context, core.ProjectConfig, 
 // A relic lookup that fails while the fetch reported relic conflicts stops
 // the command with that failure: it cannot tell whether the relic it names is
 // one of them, so it must not go on as if it were not.
-func TestRelicConflictForReturnsAFailedLookup(t *testing.T) {
+func TestRelicConflictsForReturnsAFailedLookup(t *testing.T) {
 	t.Parallel()
 	failure := core.Errorf(core.CategoryOperational, "cannot list relic refs")
 	session := &taskSession{relicConflicts: []core.RelicConflict{{RelicID: "WB-R-01M8C9ZXDWW3JVW2CPRETKSKC1"}}}
-	conflict, err := session.relicConflictFor(context.Background(),
+	conflicts, err := session.relicConflictsFor(context.Background(),
 		core.RelicService{Reader: failingRelicReader{err: failure}}, "WB-R-01M8C9ZXDWW3JVW2CPRETKSKC1")
-	if conflict != nil || !errors.Is(err, failure) {
-		t.Fatalf("relicConflictFor = (%+v, %v), want the lookup's failure", conflict, err)
+	if conflicts != nil || !errors.Is(err, failure) {
+		t.Fatalf("relicConflictsFor = (%+v, %v), want the lookup's failure", conflicts, err)
 	}
 }

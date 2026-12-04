@@ -319,11 +319,12 @@ func (r *Repository) syncFetchedRelics(ctx context.Context, config core.ProjectC
 		if len(outcome.Warnings) > 0 {
 			warnedBy[relicID] = outcome.Warnings
 		}
-		if outcome.Conflict != nil {
-			conflict := *outcome.Conflict
-			conflict.Remote = r.remote()
+		if len(outcome.Conflicts) > 0 {
+			for _, conflict := range outcome.Conflicts {
+				conflict.Remote = r.remote()
+				conflicts = append(conflicts, conflict)
+			}
 			update.ParkedHead = outcome.ParkedHead
-			conflicts = append(conflicts, conflict)
 			planned[relicID] = SyncRelicResult{RelicID: relicID, Status: SyncConflicted}
 		} else if outcome.Replayed == 0 && outcome.Next == requests[index].Remote {
 			// Every local change was already on origin or changed nothing, so
@@ -347,10 +348,16 @@ func (r *Repository) syncFetchedRelics(ctx context.Context, config core.ProjectC
 			}
 			return fail(err)
 		}
+		// A relic with a conflict on two parts gives both details, in the
+		// order the replay met them.
+		details := map[string][]string{}
 		for _, conflict := range conflicts {
-			result := planned[conflict.RelicID]
-			result.Detail = core.RelicConflictDetail(conflict)
-			planned[conflict.RelicID] = result
+			details[conflict.RelicID] = append(details[conflict.RelicID], core.RelicConflictDetail(conflict))
+		}
+		for relicID, lines := range details {
+			result := planned[relicID]
+			result.Detail = strings.Join(lines, "; ")
+			planned[relicID] = result
 		}
 	}
 	if err := r.moveFetchedRelicRefs(ctx, updates); err != nil {
