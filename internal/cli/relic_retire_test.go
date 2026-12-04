@@ -462,8 +462,16 @@ func TestRestoreCompactedDeletedRelicWarns(t *testing.T) {
 		t.Fatalf("relic restore = %s, want warning %+v", stdout, wantWarning)
 	}
 	restored := shownRelic(t, repository, relicID)
+	// The two links share a millisecond, so their IDs do not keep the order
+	// they were added in: find the relic's own link to the task by its shape.
+	var wholeLink core.RelicLink
+	for _, link := range links {
+		if link.From == "" {
+			wholeLink = link.RelicLink
+		}
+	}
 	if restored.Deleted || len(restored.Parts) != 0 || len(restored.Properties) != 0 ||
-		mustJSON(t, restored.Links) == "[]" || restored.Links[0].ID != links[0].ID {
+		mustJSON(t, restored.Links) == "[]" || restored.Links[0].ID != wholeLink.ID {
 		t.Fatalf("restored relic = %s", mustJSON(t, restored))
 	}
 	if kept := shownRelic(t, repository, relicID, "--removed"); len(kept.Links) != len(links) {
