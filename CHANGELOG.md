@@ -290,6 +290,18 @@ versions below.
   another Git command's automatic maintenance packs them, makes a synchronizing
   command slower, with tasks or relics; `git gc` removes the cost. See [Relic
   benchmarks](docs/architecture.md#relic-benchmarks).
+- **`relic update` reports the links it adds**, as a `link` line in text and a
+  `links` member in JSON, so the link's ID no longer has to be read from `relic
+  show`. `--move-part`, `--remove-part`, `--restore-part`, `--before` and
+  `--after` accept a full `<relic>#<part>` address as `--part` does, and refuse
+  one that names another relic, exit 5.
+- **Task reads answer when the cache folder cannot be written.** `workbook
+  list` and `workbook show <task>` build a private cache from the task refs in
+  a temporary folder, say once on stderr that the shared cache is not in use,
+  and answer as a writable checkout does. A command that must write still
+  fails, and now names the folder.
+- **`workbook rebuild` names the relics it could not index**, with the reason
+  for each, and its JSON gains `unindexedRelics`. They are still read from Git.
 
 ### Changed
 - **Two description edits in a row no longer conflict** when the other clone
@@ -318,9 +330,10 @@ versions below.
   parts: each link's relationship, then its pointer, including links from removed
   parts. A relic under a schema that holds another relationship name reads
   `not-conforming`.
-- **The cache moves to schema version 15**, which is rebuilt once, because stored
-  judgments now cover links and built-ins, and a stored task operation now keeps
-  a description merge.
+- **The cache moves to schema version 17**, which is rebuilt once, because stored
+  judgments now cover links and built-ins, a stored task operation now keeps
+  a description merge, a relic's row records a history cut short, and a stored
+  relic operation keeps its pack version.
 - **A move concerns this project's refs only.** A task or relic ref at the old
   place whose name is not one of this project's task or relic IDs, under any
   key it has had, is another project's or no project's, and `workbook
@@ -344,6 +357,53 @@ versions below.
 - **A compacted relic's history and diffs start at its checkpoint.** `relic show
   --history` and `relic diff` say so, with a `compacted` member in JSON, and
   refuse a version the compaction dropped as `not-found`.
+- **`relic list` lists the relics it can read** when one cannot be read, names
+  the others in a `relic-unread` warning (the first three and a count), and
+  exits 0, where it failed with exit 7. `workbook validate` stays the command
+  that fails on damage. The board's relic list still fails as a whole.
+- **Argument errors name the option.** Every command says which option it does
+  not have or which value is missing, where most printed a generic line, and
+  prints its own usage after it. Exit codes and the JSON `error.category` are
+  unchanged. In `relic update`, a value-taking option followed by another of
+  its options is now a missing value, exit 2: `--title --json` no longer sets
+  the title to `--json`.
+- **A relic schema that contradicts itself is refused when saved**, exit 5,
+  naming the two words: a part with `body` `none` and `bodyFormats`, `minimum`
+  above `maximum`, `minLength` above `maxLength`, or `minItems` above
+  `maxItems`. A version already stored still reads. The generated guidelines
+  now say for each relic type whether other part types and properties are
+  allowed; run `workbook docs update` to refresh them.
+- **A fetch beside a running board no longer exits 6.** When another fetch in
+  the same folder, such as the board's or a watcher's, moves the same refs
+  first, the fetch reads the refs again and carries on, up to three attempts.
+  A ref that moved anywhere else still fails the fetch as before.
+- **More stale body saves replay without a stop.** A save made on top of a save
+  whose text origin already holds now replays as an ordinary save, with no
+  `part.body.merge` and no warning; the replayed save names origin's version as
+  its base. A stale save made after this clone's own unpublished compaction
+  merges line by line when the text it started from can still be read, where
+  it stopped as `base-dropped`.
+- **A relic history cut short by a missing commit says so.** `relic show
+  --history` and the board print `History is incomplete` where they showed an
+  empty list, and the cache records it.
+- **Relic link commands name the damaged task that stops them**, and say to run
+  `workbook validate`. A `move-tasks` set-aside refusal names the relic
+  conflicts found at the source.
+- **The board shows a task's relic read warnings in its notices bar** while
+  that task's page is open, where they were hidden with the Relics section
+  when no relic could be read. In the schema editor, a late answer to **Open**
+  no longer replaces what was typed since, and a save that finishes after
+  leaving and returning to the sub-page reports its outcome. `POST
+  /api/schemas/<type>` and the `writable` flag follow the rule that offers the
+  Relics sub-page.
+- **Relic work costs fewer Git processes.** `workbook validate` checks relic
+  histories in rounds of up to 128 commits, a synchronization that replays
+  many relics writes their objects together, indexing a changed task or relic
+  lists only the commits above the last one indexed, `relic update --link`
+  reads each linked task once, and `workbook show <task>` costs what it did
+  before relics in a checkout that holds none. A `relic diff` of very
+  repetitive text now gives its approximate answer once a fixed amount of work
+  is spent. See [Relic benchmarks](docs/architecture.md#relic-benchmarks).
 
 ### Compatibility across versions
 - **A task with a merged description needs a build with this change to be
