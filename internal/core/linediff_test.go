@@ -288,6 +288,90 @@ func TestLineDiffFallsBackPastTheEditBound(t *testing.T) {
 	}
 }
 
+// repetitiveText returns count lines, each line(index) with its newline, and
+// a copy with replaced seeded random lines set to "c" and the first and last
+// to "P" and "Q", so neither the common prefix nor the suffix trims the search
+// away.
+func repetitiveText(count, replaced int, line func(int) string) (from, to string) {
+	lines := make([]string, count)
+	for index := range lines {
+		lines[index] = line(index) + "\n"
+	}
+	edited := append([]string(nil), lines...)
+	random := rand.New(rand.NewSource(1))
+	for range replaced {
+		edited[1+random.Intn(count-2)] = "c\n"
+	}
+	edited[0], edited[count-1] = "P\n", "Q\n"
+	return strings.Join(lines, ""), strings.Join(edited, "")
+}
+
+// Repetitive text makes the line search slide along long snakes on every
+// diagonal, so its work grows with lines times edits rather than with edits
+// alone. The diff spends at most the merge's work budget, a count of steps,
+// and past it falls back to the answer past the edit bound.
+func TestLineDiffFallsBackPastTheWorkBudget(t *testing.T) {
+	const lineCount = (1 << 20) / 2 // 1 MiB of two-byte lines
+	alternating := func(index int) string { return []string{"a", "b"}[index%2] }
+	from, to := repetitiveText(lineCount, 400, alternating)
+	// At most 402 lines replaced are at most 804 changed lines, well inside
+	// the edit bound, so only the work budget can stop the search.
+	fromLines, toLines := splitRelicLines([]byte(from)), splitRelicLines([]byte(to))
+	ids := map[string]int32{}
+	intern := func(lines []string) []int32 {
+		interned := make([]int32, len(lines))
+		for index, line := range lines {
+			if _, ok := ids[line]; !ok {
+				ids[line] = int32(len(ids))
+			}
+			interned[index] = ids[line]
+		}
+		return interned
+	}
+	if _, exact := myersLineEdits(intern(fromLines), intern(toLines), maxRelicDiffEditLines, maxLineMergeWork); exact {
+		t.Fatal("the alternating search fits the work budget; the test no longer passes it")
+	}
+
+	hunks, approximate := LineDiff([]byte(from), []byte(to), -1)
+	if !approximate || len(hunks) != 1 {
+		t.Fatalf("approximate %v, %d hunks; want approximate and one hunk", approximate, len(hunks))
+	}
+	if gotFrom, gotTo := rebuildSides(hunks[0].Lines); gotFrom != from || gotTo != to {
+		t.Fatal("the approximate diff does not rebuild both texts")
+	}
+	deleted, inserted := 0, 0
+	for _, line := range hunks[0].Lines {
+		switch line.Kind {
+		case DiffDelete:
+			deleted++
+		case DiffInsert:
+			inserted++
+		case DiffEqual:
+			t.Fatal("an equal line inside the fallback's one replacement")
+		}
+	}
+	if deleted != lineCount || inserted != lineCount {
+		t.Fatalf("deleted %d, inserted %d; want one run of each side's %d lines", deleted, inserted, lineCount)
+	}
+	again, _ := LineDiff([]byte(from), []byte(to), -1)
+	if !reflect.DeepEqual(again, hunks) {
+		t.Fatal("two runs of the same diff differ")
+	}
+
+	// A repetitive diff inside the budget is exact and the search the
+	// budget does not cut off: one line, the same 400 lines replaced.
+	from, to = repetitiveText(lineCount, 400, func(int) string { return "x" })
+	fromLines, toLines = splitRelicLines([]byte(from)), splitRelicLines([]byte(to))
+	unbounded, approximateUnbounded := relicLineEdits(fromLines, toLines, maxRelicDiffEditLines, 0)
+	hunks, approximate = LineDiff([]byte(from), []byte(to), -1)
+	if approximate || approximateUnbounded {
+		t.Fatalf("one repeated line with 400 replaced is approximate (%v, unbounded %v)", approximate, approximateUnbounded)
+	}
+	if want := relicDiffHunks(relicDiffLines(fromLines, toLines, unbounded), -1); !reflect.DeepEqual(hunks, want) {
+		t.Fatal("the budget changed a diff that fits it")
+	}
+}
+
 // A context larger than the bodies is every line: it must not overflow.
 func TestLineDiffClampsAHugeContext(t *testing.T) {
 	from := []byte(numberedLines(40, "line %d\n"))

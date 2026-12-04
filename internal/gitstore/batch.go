@@ -56,7 +56,7 @@ func (r *Repository) ReadTaskHeads(
 	snapshots := make([]core.Snapshot, 0, len(results))
 	for _, result := range results {
 		if result.Err != nil {
-			return nil, result.Err
+			return nil, &core.DamagedTaskError{TaskID: result.Head.TaskID, Err: result.Err}
 		}
 		snapshots = append(snapshots, result.Snapshot)
 	}

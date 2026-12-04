@@ -220,6 +220,45 @@ func TestSchemaRefusesBadWordValues(t *testing.T) {
 	}
 }
 
+func TestSchemaRefusesContradictoryWordsWhenSaved(t *testing.T) {
+	cases := []struct{ label, source, path, low, high string }{
+		{"body none with formats", `{"parts":{"note":{"body":"none","bodyFormats":["md"]}}}`, "/parts/note:", `body is "none"`, "bodyFormats"},
+		{"minimum above maximum", `{"properties":{"properties":{"score":{"minimum":10,"maximum":2.5}}}}`, "/properties/properties/score:", "minimum 10", "maximum 2.5"},
+		{"minLength above maxLength", `{"properties":{"properties":{"name":{"minLength":5,"maxLength":3}}}}`, "/properties/properties/name:", "minLength 5", "maxLength 3"},
+		{"minItems above maxItems", `{"parts":{"step":{"fields":{"properties":{"tags":{"minItems":4,"maxItems":1}}}}}}`, "/parts/step/fields/properties/tags:", "minItems 4", "maxItems 1"},
+		{"in a definition", `{"$defs":{"who":{"minLength":2,"maxLength":1}}}`, "/$defs/who:", "minLength 2", "maxLength 1"},
+	}
+	for _, c := range cases {
+		_, _, err := CompileRelicSchema("spec", []byte(c.source), newTestSchemaSet().lookup)
+		requireSchemaRefusal(t, c.label, err, c.path, c.low, c.high)
+
+		// A version stored before the check still reads.
+		canonical, err := CanonicalRelicValue([]byte(c.source))
+		if err != nil {
+			t.Fatalf("%s: canonical: %v", c.label, err)
+		}
+		stored, err := EncodeDocument(RelicSchemaDocument{
+			Format: RelicSchemaDocumentFormat, Version: RelicSchemaDocumentVersion, Type: "spec", Schema: canonical,
+		})
+		if err != nil {
+			t.Fatalf("%s: encode: %v", c.label, err)
+		}
+		version := RelicSchemaVersion{Type: "spec", Version: 1, ID: "01M90000000000000000000001"}
+		if _, err := LoadRelicSchema(version, stored, nil); err != nil {
+			t.Errorf("%s: stored version did not load: %v", c.label, err)
+		}
+	}
+	for label, source := range map[string]string{
+		"equal bounds":       `{"properties":{"minimum":1,"maximum":1.0,"minLength":2,"maxLength":2,"minItems":0,"maxItems":0}}`,
+		"one bound each":     `{"properties":{"minimum":5,"minLength":9,"maxItems":0}}`,
+		"body none, no list": `{"parts":{"note":{"body":"none"}}}`,
+	} {
+		if _, _, err := CompileRelicSchema("spec", []byte(source), newTestSchemaSet().lookup); err != nil {
+			t.Errorf("%s: refused: %v", label, err)
+		}
+	}
+}
+
 func refChainSchema(links int) string {
 	var defs []string
 	for index := 1; index < links; index++ {

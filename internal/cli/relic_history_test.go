@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -625,5 +627,53 @@ func TestRelicHistoryJSONFillsSchemaVersionAndConformance(t *testing.T) {
 	if got.RelicConformance == nil || *got.RelicConformance != shown.RelicConformance ||
 		got.State != core.RelicConformanceConforms {
 		t.Fatalf("history conformance = %+v, show = %+v; want conforms in both", got.RelicConformance, shown.RelicConformance)
+	}
+}
+
+// A relic whose history Git cannot follow, because a commit of it is missing,
+// shows its history as incomplete, in text and JSON, and lists no empty set
+// of changes, whether the history comes from the index or from Git.
+func TestRelicHistoryCutShortByAMissingCommitIsIncomplete(t *testing.T) {
+	t.Parallel()
+	repository := initializedRepository(t)
+	relicID, _, _ := savedRelicPart(t, repository, "one\n", "two\n")
+	ref := gitOutput(t, repository, "for-each-ref", "--format=%(refname)", "refs/workbook/relics/")
+	root := gitOutput(t, repository, "rev-list", "--max-parents=0", ref)
+	gitDir := gitOutput(t, repository, "rev-parse", "--absolute-git-dir")
+	if err := os.Remove(filepath.Join(gitDir, "objects", root[:2], root[2:])); err != nil {
+		t.Fatalf("remove the root commit: %v", err)
+	}
+
+	for _, label := range []string{"from the index", "from Git"} {
+		if label == "from Git" {
+			if err := os.Remove(relicCachePath(t, repository)); err != nil {
+				t.Fatalf("remove the cache: %v", err)
+			}
+		}
+		code, stdout, stderr := run(t, repository, "relic", "show", relicID, "--history")
+		if code != 0 || stderr != "" {
+			t.Fatalf("%s: show --history = (%d, %q, %q)", label, code, stdout, stderr)
+		}
+		if !strings.Contains(stdout, "History is incomplete") || strings.Contains(stdout, "Showing") ||
+			!strings.Contains(stdout, "Truncated at ") {
+			t.Fatalf("%s: text =\n%s\nwant it to say the history is incomplete and show no list", label, stdout)
+		}
+
+		code, stdout, stderr = run(t, repository, "relic", "show", relicID, "--history", "--json")
+		if code != 0 || stderr != "" {
+			t.Fatalf("%s: show --history --json = (%d, %q, %q)", label, code, stdout, stderr)
+		}
+		document := assertJSONResult(t, stdout, "relic show")
+		var data map[string]json.RawMessage
+		if err := json.Unmarshal(document.Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		if _, listed := data["changes"]; listed {
+			t.Fatalf("%s: JSON lists changes for a history cut short: %s", label, stdout)
+		}
+		var truncated core.HistoryTruncation
+		if err := json.Unmarshal(data["truncated"], &truncated); err != nil || truncated.Commit == "" || truncated.Message == "" {
+			t.Fatalf("%s: truncated = %s, want where the history stops", label, data["truncated"])
+		}
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +27,13 @@ func holdTaskPushes(t *testing.T, bare string) (held <-chan struct{}, release fu
 
 // holdPushesTo is holdTaskPushes for the first push that updates a ref
 // matching pattern, a shell case pattern.
+//
+// Nothing but this test process can let the held push go, so the hook also
+// stops waiting once the process is gone. A test binary that a go test
+// timeout or a signal ends runs no cleanup, and without that check each push
+// it was holding stayed behind for good, waiting on a hook that never
+// returned. The hold is also released when the test ends, so a test that
+// fails while a push waits does not leave it waiting on the process's exit.
 func holdPushesTo(t *testing.T, bare, pattern string) (held <-chan struct{}, release func()) {
 	t.Helper()
 	signals := t.TempDir()
@@ -34,7 +43,7 @@ func holdPushesTo(t *testing.T, bare, pattern string) (held <-chan struct{}, rel
 		"  case \"$ref\" in " + pattern + ") held=yes ;; esac\ndone\n" +
 		"if [ \"$held\" = yes ] && [ ! -f '" + released + "' ]; then\n" +
 		"  : > '" + holding + "'\n" +
-		"  while [ ! -f '" + released + "' ]; do sleep 1; done\nfi\nexit 0\n"
+		"  while [ ! -f '" + released + "' ]" + whileTestProcessLives() + "; do sleep 1; done\nfi\nexit 0\n"
 	testenv.WriteExecutable(t, filepath.Join(bare, "hooks", "pre-receive"), []byte(hook))
 	signal := make(chan struct{})
 	go func() {
@@ -47,11 +56,24 @@ func holdPushesTo(t *testing.T, bare, pattern string) (held <-chan struct{}, rel
 			time.Sleep(20 * time.Millisecond)
 		}
 	}()
-	return signal, func() {
+	release = func() {
 		if err := testenv.WriteFile(filepath.FromSlash(released), nil, 0o644); err != nil {
 			t.Error(err)
 		}
 	}
+	t.Cleanup(release)
+	return signal, release
+}
+
+// whileTestProcessLives is a shell condition, to follow another in a hook's
+// loop, that holds only while this test process is running. It is empty on
+// Windows, where the process ID Go reports is not one the hook's shell can
+// ask about.
+func whileTestProcessLives() string {
+	if runtime.GOOS == "windows" {
+		return ""
+	}
+	return " && kill -0 " + strconv.Itoa(os.Getpid()) + " 2>/dev/null"
 }
 
 // An edit whose publication to the old place was under way when the move

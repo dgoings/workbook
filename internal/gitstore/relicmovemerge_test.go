@@ -373,3 +373,51 @@ func TestMoveTasksReportsARelicBodyMergeMadeReadingTheOldPlace(t *testing.T) {
 		t.Fatalf("MoveTasks() again = %+v, %v, want no relic warning", again.RelicWarnings, err)
 	}
 }
+
+// A run that sets a task's edit aside and also stops a relic's replay names
+// both in its refusal: the relic conflict met reading the old place is not
+// left to the JSON result alone. The teammate saved a relic body line and a
+// task description that the mover also changed at the new place, and both
+// reached the old place after the move.
+func TestMoveTasksSetAsideRefusalNamesARelicConflict(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fixture := newMoveFixture(t, testrepo.FormatSHA1)
+	teammate := relicServiceFor(fixture.second, fixture.stale, 200000)
+	created, err := teammate.Create(ctx, core.RelicCreateInput{Title: "Plan", Type: "paper", Parts: []core.RelicPartInput{{
+		Type: "section", Body: &core.RelicBodyInput{Format: "md", Content: []byte(mergeText())},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	syncClean(t, fixture.second, fixture.stale)
+	relicID, part, version := created.Relic.ID, created.Parts[0].ID, created.Parts[0].Body.Version
+	ref, task := relicRef(relicID), fixture.ids[0]
+	syncGit(t, fixture.first.Root, "fetch", "--quiet", fixture.origin, ref+":"+ref)
+	if _, err := teammate.Update(ctx, relicID, []core.RelicEdit{saveBody(part, version, mergeText(2))}); err != nil {
+		t.Fatal(err)
+	}
+	setSyncTaskDescription(t, fixture.second, fixture.stale, task, "The teammate's description")
+
+	if result, err := fixture.first.MoveTasks(ctx, fixture.config, MoveTasksOptions{}); err != nil || !result.Verified {
+		t.Fatalf("MoveTasks() = %+v, %v", result, err)
+	}
+	mover := relicServiceFor(fixture.first, fixture.config, 100000)
+	if _, err := mover.Update(ctx, relicID, []core.RelicEdit{saveBody(part, version,
+		strings.Replace(mergeText(), "two", "the mover's two", 1))}); err != nil {
+		t.Fatal(err)
+	}
+	setSyncTaskDescription(t, fixture.first, fixture.config, task, "The mover's description")
+	syncClean(t, fixture.first, fixture.config)
+	syncGit(t, fixture.second.Root, "push", "--quiet", fixture.origin, ref+":"+ref, taskRef(task)+":"+taskRef(task))
+
+	result, err := fixture.first.MoveTasks(ctx, fixture.config, MoveTasksOptions{})
+	if core.CategoryOf(err) != core.CategoryConflict || !result.Verified || len(result.SetAside) != 1 {
+		t.Fatalf("MoveTasks() = (%+v, %v), want the move verified and the task's edit set aside", result, err)
+	}
+	for _, want := range []string{task, "set aside, not lost", "relic " + relicID + ": "} {
+		if said := outermostMessage(t, err); !strings.Contains(said, want) {
+			t.Fatalf("MoveTasks() refusal = %q, want it to contain %q: a command prints no more than this", said, want)
+		}
+	}
+}

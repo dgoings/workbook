@@ -25,10 +25,18 @@ type relicUpdateRequest struct {
 	// NoSync is --no-sync: the command records its change here and neither
 	// fetches nor publishes.
 	NoSync bool
-	// PartRelics holds the relic side of each --part given as <relic>#<part>.
-	// Either side may be a prefix, so only a look at the repository can say
-	// whether one names the relic being changed; the command checks.
-	PartRelics []string
+	// PartRelics holds the relic side of each part option given as
+	// <relic>#<part>. Either side may be a prefix, so only a look at the
+	// repository can say whether one names the relic being changed; the
+	// command checks.
+	PartRelics []relicUpdatePartRelic
+}
+
+// relicUpdatePartRelic is the relic side of a part address, with the option
+// it was given to, for a refusal that names both.
+type relicUpdatePartRelic struct {
+	Option string
+	Relic  string
 }
 
 // relicUpdateGroup is one option that starts a group: the edit the group
@@ -136,14 +144,12 @@ func parseRelicUpdateArgs(args []string, readFile func(string) ([]byte, error)) 
 		return relicUpdateRequest{}, err
 	}
 	for _, change := range changes {
-		edit, partRelic, err := change.edit(readFile)
+		edit, partRelics, err := change.edit(readFile)
 		if err != nil {
 			return relicUpdateRequest{}, err
 		}
 		request.Edits = append(request.Edits, edit)
-		if partRelic != "" {
-			request.PartRelics = append(request.PartRelics, partRelic)
-		}
+		request.PartRelics = append(request.PartRelics, partRelics...)
 	}
 	return request, nil
 }
@@ -151,7 +157,7 @@ func parseRelicUpdateArgs(args []string, readFile func(string) ([]byte, error)) 
 // splitRelicUpdateArgs walks the arguments after the relic once, sorting each
 // option into the change it belongs to. The schema says which options take a
 // value; one that does takes the next argument whatever it looks like, as the
-// flag package has it.
+// flag package has it, unless that argument is an option relic update has.
 func splitRelicUpdateArgs(args []string) (changes []relicUpdateChange, jsonMode, noSync bool, err error) {
 	schema, exists := commandMetadataFor([]string{"relic", "update"})
 	if !exists {
@@ -170,7 +176,7 @@ func splitRelicUpdateArgs(args []string) (changes []relicUpdateChange, jsonMode,
 		}
 		kind, known := schema.optionKind(name)
 		if !known {
-			return nil, false, false, core.Errorf(core.CategoryInvocation, "relic update has no option %s", relicUpdateTyped("--"+name))
+			return nil, false, false, unknownOptionError("relic update", "--"+name)
 		}
 
 		if kind == boolFlag {
@@ -178,7 +184,7 @@ func splitRelicUpdateArgs(args []string) (changes []relicUpdateChange, jsonMode,
 				set := true
 				if hasValue {
 					if set, err = strconv.ParseBool(value); err != nil {
-						return nil, false, false, core.Errorf(core.CategoryInvocation, "relic update --%s=<value> takes true or false", name)
+						return nil, false, false, boolValueError("relic update", name)
 					}
 				}
 				if name == "json" {
@@ -200,8 +206,11 @@ func splitRelicUpdateArgs(args []string) (changes []relicUpdateChange, jsonMode,
 		}
 
 		if !hasValue {
-			if index+1 >= len(args) {
-				return nil, false, false, core.Errorf(core.CategoryInvocation, "relic update --%s requires a value", name)
+			// An option relic update knows is never taken as a value: in
+			// `--from --no-sync` the part was left out, and taking --no-sync
+			// for it would report a part that does not exist.
+			if index+1 >= len(args) || isRelicUpdateOption(schema, args[index+1]) {
+				return nil, false, false, missingValueError("relic update", name)
 			}
 			index++
 			value = args[index]
@@ -237,6 +246,17 @@ func splitRelicUpdateArgs(args []string) (changes []relicUpdateChange, jsonMode,
 		}
 	}
 	return changes, jsonMode, noSync, nil
+}
+
+// isRelicUpdateOption reports whether argument is an option relic update
+// has, with or without a value after an '='.
+func isRelicUpdateOption(schema commandMetadata, argument string) bool {
+	name, _, _, isFlag := splitFlag(argument)
+	if !isFlag {
+		return false
+	}
+	_, known := schema.optionKind(name)
+	return known
 }
 
 // relicUpdateGroupsTaking names the group options a part option may follow,
@@ -350,50 +370,50 @@ func (change relicUpdateChange) check() error {
 }
 
 // edit turns a checked change into the edit the service applies, reading the
-// values it holds. partRelic is the relic side of a --part given as
-// <relic>#<part>, and empty otherwise.
-func (change relicUpdateChange) edit(readFile func(string) ([]byte, error)) (edit core.RelicEdit, partRelic string, err error) {
+// values it holds. partRelics holds the relic side of each part option the
+// change gives as <relic>#<part>.
+func (change relicUpdateChange) edit(readFile func(string) ([]byte, error)) (edit core.RelicEdit, partRelics []relicUpdatePartRelic, err error) {
 	switch change.option {
 	case "title":
-		return core.RelicEdit{Kind: core.RelicEditTitle, Title: change.value}, "", nil
+		return core.RelicEdit{Kind: core.RelicEditTitle, Title: change.value}, nil, nil
 	case "set", "set-json":
 		value, err := relicUpdateStoredValue(change.option, change.name, change.value)
 		if err != nil {
-			return core.RelicEdit{}, "", err
+			return core.RelicEdit{}, nil, err
 		}
-		return core.RelicEdit{Kind: core.RelicEditSetProperty, Name: change.name, Value: value}, "", nil
+		return core.RelicEdit{Kind: core.RelicEditSetProperty, Name: change.name, Value: value}, nil, nil
 	case "clear":
-		return core.RelicEdit{Kind: core.RelicEditClearProperty, Name: change.name}, "", nil
+		return core.RelicEdit{Kind: core.RelicEditClearProperty, Name: change.name}, nil, nil
 	case "link":
 		for _, typed := range [][2]string{{"--link", change.name}, {"--from", change.once["from"]}} {
 			if err := checkRelicUpdateID(typed[0], typed[1]); err != nil {
-				return core.RelicEdit{}, "", err
+				return core.RelicEdit{}, nil, err
 			}
 		}
 		edit := core.RelicEdit{Kind: core.RelicEditAddLink, Target: change.name, From: change.once["from"], Rel: change.once["rel"]}
 		if typed, given := change.once["pointer"]; given {
 			pointer, err := core.CanonicalRelicLinkPointer([]byte(typed))
 			if err != nil {
-				return core.RelicEdit{}, "", core.Errorf(core.CategoryValidation, "relic update --pointer: %s", err.Error())
+				return core.RelicEdit{}, nil, core.Errorf(core.CategoryValidation, "relic update --pointer: %s", err.Error())
 			}
 			edit.Pointer = pointer
 		}
-		return edit, "", nil
+		return edit, nil, nil
 	case "unlink":
 		if err := checkRelicUpdateID("--unlink", change.name); err != nil {
-			return core.RelicEdit{}, "", err
+			return core.RelicEdit{}, nil, err
 		}
-		return core.RelicEdit{Kind: core.RelicEditRemoveLink, Link: change.name}, "", nil
+		return core.RelicEdit{Kind: core.RelicEditRemoveLink, Link: change.name}, nil, nil
 	}
 
 	if change.option != "add-part" {
 		if err := checkRelicUpdateID("--"+change.option, change.name); err != nil {
-			return core.RelicEdit{}, "", err
+			return core.RelicEdit{}, nil, err
 		}
 	}
 	for _, option := range []string{"base", "before", "after"} {
 		if err := checkRelicUpdateID("--"+option, change.once[option]); err != nil {
-			return core.RelicEdit{}, "", err
+			return core.RelicEdit{}, nil, err
 		}
 	}
 	edit = core.RelicEdit{
@@ -404,25 +424,38 @@ func (change relicUpdateChange) edit(readFile func(string) ([]byte, error)) (edi
 		Before:   change.once["before"],
 		After:    change.once["after"],
 	}
-	if relic, part, addressed := strings.Cut(change.name, "#"); addressed && change.option == "part" {
-		if relic == "" || part == "" || strings.Contains(part, "#") {
-			return core.RelicEdit{}, "", core.Errorf(core.CategoryValidation,
-				"relic update --part takes a part ID, or a part address written <relic>#<part>")
+	// Every option that names a part takes a part address too.
+	addressed := []struct {
+		option string
+		part   *string
+	}{{change.option, &edit.Part}, {"before", &edit.Before}, {"after", &edit.After}}
+	for _, typed := range addressed {
+		if typed.option == "add-part" {
+			continue
 		}
-		edit.Part, partRelic = part, relic
+		relic, part, isAddress := strings.Cut(*typed.part, "#")
+		if !isAddress {
+			continue
+		}
+		if relic == "" || part == "" || strings.Contains(part, "#") {
+			return core.RelicEdit{}, nil, core.Errorf(core.CategoryValidation,
+				"relic update --%s takes a part ID, or a part address written <relic>#<part>", typed.option)
+		}
+		*typed.part = part
+		partRelics = append(partRelics, relicUpdatePartRelic{Option: typed.option, Relic: relic})
 	}
 	for _, field := range change.fields {
 		fieldEdit := core.RelicFieldEdit{Name: field.name, Clear: field.option == "clear-field"}
 		if !fieldEdit.Clear {
 			if fieldEdit.Value, err = relicUpdateStoredValue(field.option, field.name, field.value); err != nil {
-				return core.RelicEdit{}, "", err
+				return core.RelicEdit{}, nil, err
 			}
 		}
 		edit.Fields = append(edit.Fields, fieldEdit)
 	}
 	if file, given := change.once["body-file"]; given {
 		if len(file) > relicBodyFilePathLimit {
-			return core.RelicEdit{}, "", core.Errorf(core.CategoryValidation,
+			return core.RelicEdit{}, nil, core.Errorf(core.CategoryValidation,
 				"the --body-file path is %d bytes long; the limit is %d bytes", len(file), relicBodyFilePathLimit)
 		}
 		// --body-format is a label asked for, and an empty one asks for none,
@@ -439,16 +472,16 @@ func (change relicUpdateChange) edit(readFile func(string) ([]byte, error)) (edi
 			edit.BodyFile = filepath.Base(file)
 		default:
 			if format, err = core.BodyFormatFromFileName(filepath.Base(file)); err != nil {
-				return core.RelicEdit{}, "", err
+				return core.RelicEdit{}, nil, err
 			}
 		}
 		content, err := readFile(file)
 		if err != nil {
-			return core.RelicEdit{}, "", err
+			return core.RelicEdit{}, nil, err
 		}
 		edit.Body = &core.RelicBodyInput{Format: format, Content: content}
 	}
-	return edit, partRelic, nil
+	return edit, partRelics, nil
 }
 
 // relicUpdateStoredValue returns a property or field value in its stored
@@ -522,7 +555,7 @@ func readRelicBodyFile(path string) ([]byte, error) {
 	return content, nil
 }
 
-// checkRelicUpdatePartRelics refuses a --part address whose relic side is not
+// checkRelicUpdatePartRelics refuses a part address whose relic side is not
 // the relic the command changes, before anything is written.
 func checkRelicUpdatePartRelics(ctx context.Context, service core.RelicService, request relicUpdateRequest) error {
 	if len(request.PartRelics) == 0 {
@@ -536,15 +569,15 @@ func checkRelicUpdatePartRelics(ctx context.Context, service core.RelicService, 
 	if err != nil {
 		return err
 	}
-	for _, relic := range request.PartRelics {
-		named, err := core.ResolveRelicPrefix(heads, relic)
+	for _, address := range request.PartRelics {
+		named, err := core.ResolveRelicPrefix(heads, address.Relic)
 		if err != nil {
 			return err
 		}
 		if named.RelicID != changed.RelicID {
 			return core.Errorf(core.CategoryValidation,
-				"--part names a part of relic %s, but this command changes relic %s; one command changes one relic",
-				named.RelicID, changed.RelicID)
+				"--%s names a part of relic %s, but this command changes relic %s; one command changes one relic",
+				address.Option, named.RelicID, changed.RelicID)
 		}
 	}
 	return nil

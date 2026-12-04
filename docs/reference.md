@@ -811,17 +811,20 @@ Sync:	completed
 
 After the relic's line, the output has one `part` line for each part the
 command added or edited: the part's ID, its type, and its body version, or `-`
-when it has no body.
+when it has no body. Then it has one `link` line for each
+[link](#links) the command added.
 
 **Groups.** `--add-part`, `--part`, `--move-part`, `--remove-part` and
 `--restore-part` each start a group, and the part options typed after one
 belong to it until the next group starts. `--title`, `--set`, `--set-json` and
 `--clear` always act on the relic, wherever they are typed, even between a
 group's options: `--part P --field a=b --clear old` clears the relic's
-property `old`, and `--clear-field old` is what clears a field of the part. `--part` takes a part ID, a prefix, or a whole part address
-of the relic being changed. Every other part option (`--move-part`,
-`--remove-part`, `--restore-part`, `--before` and `--after`) takes a part ID
-or a prefix, not an address.
+property `old`, and `--clear-field old` is what clears a field of the part. Every option that
+names a part (`--part`, `--move-part`, `--remove-part`, `--restore-part`,
+`--before` and `--after`) takes a part ID, a prefix, or a whole part address
+`<relic>#<part>`, as `relic show` prints it, of the relic being changed. An
+address that names another relic is `validation` (exit `5`), and nothing is
+recorded.
 
 **All or nothing.** The changes apply in the order given, and each one sees
 the ones before it. They are recorded together as one commit, or, when any one
@@ -1003,8 +1006,21 @@ the commit the relic's ref points at. `compacted` is `null` for a relic that was
 never compacted, and otherwise the object described under
 [The relic document](#the-relic-document).
 
-`relic list` reads every relic. One relic whose stored data is damaged fails
-the whole listing, with exit `7` and a message that names that relic; see
+`relic list` reads every relic. A relic whose stored data it cannot read, with
+or without `--type`, is left out, and the others are listed as usual. The
+command still exits `0`;
+[`workbook validate`](#semantic-history-validation) is the command that fails
+on damage. One warning, on standard error or under `--json` in the
+envelope's `warnings` with the code `relic-unread`, names the relics left out,
+and only them: each of up to three by ID, and past three how many there are
+and the first three. Its `message` reads, for one relic:
+
+```text
+relic WB-R-01M87F4VC3D1ZDFRBP3M6YCB7Y was not listed: it cannot be read; run `workbook validate` for details
+```
+
+and for five, `5 relics, including <id>, <id>, <id>, were not listed: they
+cannot be read; run `workbook validate` for details`. See
 [A damaged relic](#a-damaged-relic).
 
 ### Showing a relic
@@ -1088,8 +1104,8 @@ text output, which says so in its place, and JSON carries it as `base64`.
 newest commit against its parent before they answer; a checkpoint, which has no
 parent, is checked by the [checkpoint's own rules](architecture.md#compacted-relics). A newest commit whose stored relic or whose bodies do not follow
 from its operations is `corrupt-data` (exit `7`). `relic list` reads each
-relic's newest commit without that check, and refuses one that is not the
-bytes Workbook writes.
+relic's newest commit without that check, and leaves out, with a
+`relic-unread` warning, one that is not the bytes Workbook writes.
 
 Every message about one relic's stored data begins `relic <relic-id>: ` and
 says the cause once. From the eight commands above it ends with a pointer to
@@ -1478,7 +1494,7 @@ The members of `data`:
 | `relic` | The relic now, with the members `relic list --json` gives, except `behind`: its `schema` has the `version` a project version is listed under, and `conformance` and `schemaProblem` say how it stands, as `relic show --json` gives them. |
 | `part` | The part ID, for a part address only. |
 | `total`, `showing` | How many changes there are, and how many `changes` lists. |
-| `changes` | The window, oldest first. Each has `commit`, `actor`, `wallTime`, `logicalClock`, `summary` and `operations`. |
+| `changes` | The window, oldest first. Each has `commit`, `actor`, `wallTime`, `logicalClock`, `summary` and `operations`. Absent when the history is `truncated` before any change could be listed. |
 | `bodyVersions` | For a part with a saved body: each has `version`, `base` (absent for a first body), `format` (absent without a label), `bytes`, `actor`, `wallTime`, `commit` and, on the last, `current`. A version a [merge](#merged-bodies) made also has `merge`, with `ancestor`, `other` and `method`. The version a compaction kept also has `compacted: true`; see [After a compaction](#after-a-compaction). |
 | `compacted` | Present for a compacted relic only: the checkpoint the history starts at. See [After a compaction](#after-a-compaction). |
 | `truncated` | Present when the listing stopped early: `commit`, `message` and, for a change a newer Workbook wrote, `category` `newer-writer`. |
@@ -1521,7 +1537,9 @@ Body versions:
 A history that meets a change a newer Workbook wrote ends before it, and one that
 meets a change that cannot be read ends there too; both say so, in `truncated`
 and in a line of text. When Git is missing a commit of the history, no change is
-listed.
+listed: the text says `History is incomplete: no change is listed.` in place of
+the count, the JSON leaves out `changes`, and the board says the same, so the
+history never reads as one with no changes.
 
 These are refused as `invocation` (exit `2`) before anything is read:
 `--limit` or `--all` without `--history`, `--limit` with `--all`, `--history`
@@ -1723,10 +1741,14 @@ side-by-side view. Anything else, a larger number included, is `invocation`
 (exit `2`): `relic diff --context must be a whole number or "all"`.
 
 The line search is bounded at 2,000 inserted plus deleted lines, counted after
-the lines the two bodies share at the start and end are set aside. Past that,
-what differs is one run of deleted lines and one of inserted lines, and the body
+the lines the two bodies share at the start and end are set aside, and at a work
+budget of 67,108,864 steps (2^26), the one a [merge](#merged-bodies) uses. Text
+of many repeated short lines can pass the budget with few changed lines, because
+the search then compares far more lines than it changes. Past either bound, what
+differs is one run of deleted lines and one of inserted lines, and the body
 carries `approximate`, which only JSON reports. The hunks still rebuild both
-texts.
+texts. The budget is a count of steps, not a time limit, so the same two bodies
+give the same diff on every machine.
 
 In text output, each body line keeps its spaces, tabs and indentation, and every
 other control character, escape sequences included, becomes a space, as `relic
@@ -2106,6 +2128,12 @@ is saved.
 
 As in JSON Schema, a word about one kind of value says nothing about another:
 `maxLength` does not refuse a number. Use `type` for that.
+
+A schema whose words contradict each other, so that no relic could fit it, is
+refused when it is saved, and the refusal names the two words: `minimum` above
+`maximum`, `minLength` above `maxLength` or `minItems` above `maxItems` in one
+schema, or a part rule with `body` `"none"` and a `bodyFormats` list. Equal
+bounds are allowed. A version saved before Workbook made this check still reads.
 
 #### References between schemas
 
@@ -2761,8 +2789,10 @@ one commit.
   placed in the order the document lists them, and every one is live.
 - **Left out:** a part that has `dropped`, which has no content to create.
 - **Refused** (exit `5`), with nothing created:
-  - a document of more than 67,108,864 bytes (64 MiB), from a file or from
-    standard input, which is not read past that size;
+  - a document of more than 67,108,864 bytes (64 MiB) counted without the
+    white space between values, or of more than 2,147,483,648 bytes (2 GiB)
+    with it, from a file or from standard input, which is not read past
+    either size;
   - text that is not valid UTF-8, anywhere in the document, or a `\u` escape
     for half of a surrogate pair. Nothing is replaced: a title, a name, a
     value or a body's `text` is stored as it was written, or the document is
@@ -2858,12 +2888,25 @@ workbook: the relic's properties are 80026 bytes; the limit is 65536 bytes; they
 ```
 
 `relic create --from-file` also reads at most 67,108,864 bytes (64 MiB) of
-document. That is a limit on one command's input, not on what is stored. The
-export of a relic of ordinary text at every stored limit fits under it. A text
-body is a JSON string in the document, though, where a control character other
-than a tab or a line break takes six bytes, so a relic whose bodies are mostly
-such characters can export to more, and `--from-file` refuses that document
-with exit `5`.
+document, counted without the white space between values: a space, tab, line
+feed or carriage return outside a string is not counted, and white space inside
+a string is. That is a limit on one command's input, not on what is stored, and
+`relic export`'s indentation does not count against it. The export of a relic
+of ordinary text at every stored limit fits under it. A text body is a JSON
+string in the document, though, where a control character other than a tab or
+a line break takes six bytes, so a relic whose bodies are mostly such
+characters can export to more, and `--from-file` refuses that document with
+exit `5`.
+
+So that input that never ends is refused even when it is only white space,
+`--from-file` also reads at most 2,147,483,648 bytes (2 GiB) with the white
+space counted, 32 times the limit. Only the time spent reading grows with it;
+memory stays within the 64 MiB limit. It holds the export of every relic
+within the stored limits: the export indents by two spaces, a line of it is
+at most 72 spaces deep, and its leanest lines, lists of one-item lists nested
+near the 32-level limit, take about 55 times the bytes they keep. Only fields
+and properties nest, and they are at most 31.4 MiB of a document, so the
+export of any relic within the stored limits is under 1.8 GiB.
 
 Treat the numbers in the table as part of the storage format, as the task
 limits are. One can be raised later. None can be lowered, because a relic
@@ -3394,6 +3437,12 @@ publishes the result. It reports the relic `reconciled` and one warning,
 `relic-body-merged`, for each part merged. The warning is in `warnings` under
 `--json`. Another clone reads the stored text, and never runs the merge itself.
 
+A save that started from the text that already stands is no stale save, even
+when the version it names is another. When both clones saved the same text and
+bob then saved again on top of his own save, his first save replays as nothing,
+and his second is an ordinary save onto alice's version of that text: no merge,
+no warning. Its `base` is recorded as alice's version, the one it replays onto.
+
 #### How lines are merged
 
 The three texts are the **ancestor** (the version both saves started from), the
@@ -3492,16 +3541,27 @@ bodies are stored as described in
 
 ### A relic conflict
 
-A conflict stops the replay of that relic. Its ref moves to the remote's tip,
-plus whatever of this checkout's changes replayed before the one that could
-not, and the old local tip is kept at
+A `body` or `dropped` conflict does not stop the replay of that relic. The
+change that could not apply is written all the same, as a change history shows
+as not applied, and every other change this checkout made to the relic
+applies: the rest of that command, such as a `--title` or `--set` given with the
+`--body-file`, and every later command. If this checkout's changes are
+replayed again before they are published, as after a refused push, a command
+that changed nothing but that body is left out of the history, like any
+replayed change that changes nothing; the parked tip still holds its text. A
+`tombstone` conflict, and a link
+added from a part a compaction dropped, stop the replay there. Either way the
+relic's ref moves to the remote's tip plus this checkout's changes that
+replayed, and the old local tip is kept at
 `refs/workbook/reconciled-relics/<relic-id>/<n>`, counting from 1, in the same
 compare-and-swap. That parked tip is never pushed and never removed
 automatically: it holds the only copy of the text that was not applied, until
 `workbook reset` writes it to a bundle and removes it. The command reports the
 conflict once, exits `8`, and every other relic and task is still
-synchronized. A [`relic update` that cannot merge](#a-save-from-an-older-version)
-reports a conflict of type `body` too, but it stops no replay: it records and
+synchronized. One relic can have a conflict on each of several parts, each its
+own entry with the same `relicId` and `parkedRef`. A
+[`relic update` that cannot merge](#a-save-from-an-older-version)
+reports a conflict of type `body` too, but it replays nothing: it records and
 parks nothing.
 
 A `body` conflict is two saves of one part's body that were
@@ -3524,11 +3584,11 @@ part	01M8GNB0EK75GMNM4K6MFS7R7J	section	01M8GNB7H1HGGZMCGMSA1FWTP0
 Sync:	completed
 Fetch:
 No task refs on origin.
-WB-R-01M8GNAZAVFRA1R36JHMVRJX9V	conflicted	relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 3; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body > mine.md` to write it, `git cat-file blob 458026c0d6f497059d61ffb745641b96a0bf81fe > base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body > current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNB7H1HGGZMCGMSA1FWTP0`
+WB-R-01M8GNAZAVFRA1R36JHMVRJX9V	conflicted	relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 3; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body > mine.md` to write it, `git cat-file blob 458026c0d6f497059d61ffb745641b96a0bf81fe > base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body > current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNB7H1HGGZMCGMSA1FWTP0`; this checkout's other local changes to the relic were applied
 Push:
 No task refs on origin.
-Relic conflict:	WB-R-01M8GNAZAVFRA1R36JHMVRJX9V	body	relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 3; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body > mine.md` to write it, `git cat-file blob 458026c0d6f497059d61ffb745641b96a0bf81fe > base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body > current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNB7H1HGGZMCGMSA1FWTP0`
-workbook: relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 3; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body > mine.md` to write it, `git cat-file blob 458026c0d6f497059d61ffb745641b96a0bf81fe > base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body > current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNB7H1HGGZMCGMSA1FWTP0`
+Relic conflict:	WB-R-01M8GNAZAVFRA1R36JHMVRJX9V	body	relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 3; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body > mine.md` to write it, `git cat-file blob 458026c0d6f497059d61ffb745641b96a0bf81fe > base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body > current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNB7H1HGGZMCGMSA1FWTP0`; this checkout's other local changes to the relic were applied
+workbook: relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 3; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body > mine.md` to write it, `git cat-file blob 458026c0d6f497059d61ffb745641b96a0bf81fe > base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body > current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNB7H1HGGZMCGMSA1FWTP0`; this checkout's other local changes to the relic were applied
 ```
 
 The first command is bob's, the second alice's. The text that stands is alice's,
@@ -3597,20 +3657,23 @@ Sync:	completed
 
 To keep the text that stands instead, do nothing: the relic already holds it.
 
-**Other changes that were not applied.** The replay stops at the command that
-saved the body, so the rest of that command and every later local command are
-not applied either: a `--title` or `--set` given with the `--body-file`, for
-example. When there are any, the conflict's line ends by naming them, with
+**Other changes.** The replay goes on past the save that could not be merged,
+so every other change this checkout made to the relic is applied: the rest of
+that command, such as a `--title` or `--set` given with the `--body-file`, and
+every later command. The conflict's line ends by saying so. A later save of the
+same part's body is not applied either: it started from the text that was set
+aside, so it is not merged and raises no second conflict. The text the parked
+ref holds is the last such save, so it holds them all. The line names them, with
 their operation type and ID, up to five, and the report lists them all in
-`unapplied`. Each entry names the local commit that holds it, and
-`git cat-file blob <commit>:operation.json` shows exactly what it changed. They
-are kept at the parked ref. Make them again after saving the body. Had bob
-also set a property with `--no-sync` before he synchronized, his line would
-end like this, where `<operation-id>` and `<commit>` are that change's:
+`unapplied`, where each entry names the local commit that holds it. Had bob
+saved the body a second time with `--no-sync` before he synchronized, his line
+would end like this, where `<operation-id>` is that save's:
 
 ```text
-; 1 other local change(s) were not applied either: property.set <operation-id>; they are kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/1; `git cat-file blob <commit>:operation.json` shows the first, and the report's `unapplied` list under --json gives the commit of each; make them again after saving the body
+; this checkout's other local changes to the relic were applied; 1 later save(s) of this part's body were not applied either, and the text saved here holds them: part.body.set <operation-id>
 ```
+
+A save of another part's body is merged, or is a conflict of its own.
 
 **The report in JSON.** With `--json`, the result envelope carries the
 conflicts in `relicConflict`, a list beside `conflict` and `configConflict`,
@@ -3634,7 +3697,7 @@ part	01M8GNB0EK75GMNM4K6MFS7R7J	section	01M8GNBCHJAPHGAMQEMMNQWYS9
 WB-R-01M8GNAZAVFRA1R36JHMVRJX9V	agenda	Release agenda
 part	01M8GNB0EK75GMNM4K6MFS7R7J	section	01M8GNBDA5ZWBX84GBHKWWBPE2
 Sync:	completed
-{"format":"workbook.error","version":1,"error":{"category":"conflict","message":"relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 4; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/2; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/2:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body \u003e mine.md` to write it, `git cat-file blob a437d64a95e2e37555ed33b8818c2e4aaad5b43a \u003e base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body \u003e current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNBDA5ZWBX84GBHKWWBPE2`"}}
+{"format":"workbook.error","version":1,"error":{"category":"conflict","message":"relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 4; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/2; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/2:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body \u003e mine.md` to write it, `git cat-file blob a437d64a95e2e37555ed33b8818c2e4aaad5b43a \u003e base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body \u003e current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNBDA5ZWBX84GBHKWWBPE2`; this checkout's other local changes to the relic were applied"}}
 [
   {
     "relicId": "WB-R-01M8GNAZAVFRA1R36JHMVRJX9V",
@@ -3671,27 +3734,27 @@ Sync:	completed
       ]
     },
     "parkedRef": "refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/2",
-    "unreplayed": 1,
+    "unreplayed": 0,
     "remote": "origin"
   }
 ]
-[{"relicId":"WB-R-01M8GNAZAVFRA1R36JHMVRJX9V","status":"conflicted","detail":"relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 4; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/2; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/2:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body > mine.md` to write it, `git cat-file blob a437d64a95e2e37555ed33b8818c2e4aaad5b43a > base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body > current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNBDA5ZWBX84GBHKWWBPE2`"}]
+[{"relicId":"WB-R-01M8GNAZAVFRA1R36JHMVRJX9V","status":"conflicted","detail":"relic WB-R-01M8GNAZAVFRA1R36JHMVRJX9V: part 01M8GNB0EK75GMNM4K6MFS7R7J: the body was saved here and on origin from the same version; the text from origin stands; the edits overlap at base lines 4; the text saved here is kept at refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/2; run `git cat-file blob refs/workbook/reconciled-relics/WB-R-01M8GNAZAVFRA1R36JHMVRJX9V/2:parts/01M8GNB0EK75GMNM4K6MFS7R7J/body > mine.md` to write it, `git cat-file blob a437d64a95e2e37555ed33b8818c2e4aaad5b43a > base.md` to write the text the save here started from, `workbook relic show WB-R-01M8GNAZAVFRA1R36JHMVRJX9V#01M8GNB0EK75GMNM4K6MFS7R7J --body > current.md` to write the text that stands, combine the edits in mine.md, then run `workbook relic update WB-R-01M8GNAZAVFRA1R36JHMVRJX9V --part 01M8GNB0EK75GMNM4K6MFS7R7J --body-file mine.md --base 01M8GNBDA5ZWBX84GBHKWWBPE2`; this checkout's other local changes to the relic were applied"}]
 ```
 
 | Member | Value |
 | --- | --- |
 | `relicId`, `type` | The relic, and `body`, `tombstone` or `dropped`. |
 | `part` | For `body`, the part whose body both sides saved; for `dropped`, the stub the local change names. |
-| `body.base` | The text the save here started from. For a sync, the part's body at the parent of the local commit that stopped the replay, which is the commit both histories share when that is the first local commit. For `relic update`, the body at `--base`. Absent when the part had no body there, and for a `relic update` whose `--base` a compaction dropped. |
-| `body.ours` | For a sync, the body at the parked local tip: the text that was not applied. For `relic update`, the file's text, with `version` and `object` empty, since it was never saved. |
-| `body.theirs` | The body that stands: at the remote's tip for a sync, and the current one for `relic update`. Its `version` is the `--base` to save from. |
+| `body.base` | The text the save here started from. For a sync, the part's body at the parent of the local commit whose save could not be merged, which is the commit both histories share when that is the first local commit. For `relic update`, the body at `--base`. Absent when the part had no body there, and for a `relic update` whose `--base` a compaction dropped. |
+| `body.ours` | For a sync, the body at the parked local tip: the text that was not applied, which holds any later save of the part made here. For `relic update`, the file's text, with `version` and `object` empty, since it was never saved. |
+| `body.theirs` | The body that stands: after the sync for a sync, which is the remote's, and the current one for `relic update`. Its `version` is the `--base` to save from. |
 | `body.*` | Each version has `version`, `format` when it has a label, `bytes`, `object` (the blob that holds it), and the content as `text`, or as `base64` when it is not UTF-8 text. |
 | `body.reason` | Why the edits were not merged: one of the [reasons](#why-a-body-was-not-merged). |
 | `body.overlaps` | For `reason` `overlap` only: where the edits meet, each with `baseStart` and `baseLines`, in the ancestor's lines. |
 | `tombstone` | For `tombstone`, the local operation the deletion stopped: `operationId` and `operation`. |
 | `parkedRef` | Where the old local tip is kept. Absent for a `relic update` conflict. |
-| `unreplayed` | How many of this checkout's commits did not replay; `0` for a `relic update` conflict. |
-| `unapplied` | The other local operations that did not apply, oldest first: every one of the commits that did not replay except the one the conflict names, and except any the remote already holds. Each has `operationId`, `operation` (its type) and `commit` (the local commit whose `operation.json` holds it). Absent when there are none. |
+| `unreplayed` | How many of this checkout's commits did not replay: `0` for a `body` or `dropped` conflict, which the replay goes on past, and for a `relic update` conflict. |
+| `unapplied` | The other local operations that did not apply, oldest first. For a `body` conflict, the later saves of the part's body; for a `dropped` conflict, the other changes to the stub. For a conflict that stopped the replay, every operation of the commits that did not replay except the one the conflict names, and except any the remote already holds. Each has `operationId`, `operation` (its type) and `commit` (the local commit whose `operation.json` holds it). Absent when there are none. |
 | `remote` | The remote the conflict was met with. Absent for a `relic update` conflict. |
 
 A body is at most 1 MiB, so one body conflict's report can reach about 4 MiB
@@ -3700,9 +3763,12 @@ once its three texts are escaped as JSON.
 **A deleted relic.** When the remote holds a deletion and this checkout holds
 an edit to the relic, the relic is deleted here as well, and the edit is
 parked. The detail says to restore the relic and make the change again. It
-names the first operation that could not apply; when the relic's other local
-changes hold more, the line names them and the report lists them in
-`unapplied`, as for a body. Make them again after the restore. Bob
+names the first operation that could not apply. This conflict stops the replay,
+so none of the relic's other local changes apply either; when there are any,
+the line names them, with their operation type and ID, up to five, and the
+report lists them all in `unapplied`. Each entry names the local commit that
+holds it, and `git cat-file blob <commit>:operation.json` shows exactly what
+it changed. Make them again after the restore. Bob
 changed the second relic with `--no-sync`, alice deleted it, and bob
 synchronized, restored it and made his change again:
 
@@ -3733,29 +3799,36 @@ Sync:	completed
 
 **A part a compaction dropped.** When the remote's history of a relic was
 [compacted](#compacting-relics) and a local change names a part the checkpoint
-made a stub, nothing is left to apply it to, and the replay stops with a conflict
-of `type` `dropped`. A local change to a stub is a field set or cleared, a body
+made a stub, nothing is left to apply it to, and the change is a conflict of
+`type` `dropped`. A local change to a stub is a field set or cleared, a body
 saved, a move, a restore, or a link added from it. Removing the part is not one:
-both sides wanted it gone, so the removal replays and changes nothing. The relic
-is parked as for any other conflict, the report has `part` and no `body` or
-`tombstone`, and the detail reads:
+both sides wanted it gone, so the removal replays and changes nothing. The
+replay goes on past the change, as past a body that could not be merged: the
+change is written and not applied, and the relic's other local changes apply.
+A link added from a stub is the exception, since the link would apply: it stops
+the replay, as a deleted relic does, and the line then names the changes that
+were not applied. The relic is parked as for any other conflict, the report has
+`part` and no `body` or `tombstone`, and the detail reads:
 
 ```text
-relic <relic-id>: part <part-id>: origin compacted this relic and dropped the part's content, so the local change to it cannot apply; the local changes are kept at refs/workbook/reconciled-relics/<relic-id>/<n>; `workbook relic show <relic-id>#<part-id>` shows when it was removed and dropped
+relic <relic-id>: part <part-id>: origin compacted this relic and dropped the part's content, so the local change to it cannot apply; the local changes are kept at refs/workbook/reconciled-relics/<relic-id>/<n>; `workbook relic show <relic-id>#<part-id>` shows when it was removed and dropped; this checkout's other local changes to the relic were applied
 ```
 
-Other local changes that were not applied are named after it, and listed in
-`unapplied`, as for a body. A body saved from a version that was replaced before
+Other local changes to the same stub are not applied either; they are named
+after it and listed in `unapplied`, as for a body. A body saved from a version that was replaced before
 the compaction, or after it, is a `body` conflict with `reason` `base-dropped`,
-whose `ours` text is at the parked ref. The same holds for a save made above a
-compaction this checkout had not published, when it drops that compaction for the
-remote's later changes, even where the lines would have merged.
+whose `ours` text is at the parked ref. A save made above a compaction this
+checkout had not published, when it drops that compaction for the remote's later
+changes, is [merged](#merged-bodies) or is a conflict as any save over a
+version that is no longer current is: the compaction kept the text the save
+started from. It is `base-dropped`
+only when that text is not there.
 
 **A conflict met by a relic command.** `relic update`, `relic migrate`,
 `relic delete`, `relic restore`, `relic retire` and `relic unretire` fetch before
 they change anything. When that fetch parks a
 conflict on the relic the command names, the command records nothing, reports
-the conflict as above, and exits `8`; run it again to make the change on top
+each conflict on that relic as above, and exits `8`; run it again to make the change on top
 of what now stands. A conflict that fetch meets on another relic is reported
 with the command's own output, and the command makes its change and exits `0`.
 With a watcher running, a conflict the watcher met is reported by the next
@@ -3803,7 +3876,27 @@ workbook rebuild | sed "s|$PWD/||"
 Rebuilt 1 task(s) and 3 relic(s) at .git/workbook/cache.sqlite.
 ```
 
-With `--json` the result has `relicCount` beside `taskCount` and `cachePath`.
+With `--json` the result has `relicCount` beside `taskCount` and `cachePath`,
+and `unindexedRelics`.
+
+`relicCount` counts only the relics indexed. A relic the cache cannot hold, one
+that is damaged or was written by a newer Workbook, is left out and read from
+Git on every read instead. The rebuild still exits `0`, and after its count
+line says how many relics it left out and lists each with why, one per line:
+
+```text
+Rebuilt 1 task(s) and 2 relic(s) at .git/workbook/cache.sqlite.
+2 relic(s) were not indexed and are read from Git instead:
+	WB-R-01M87F0YHZ1852KPS55KCDPXG2	requested object "5c1f0e3b8d2a4f6e9b7c1d0a3e5f7b9c2d4e6f80" is missing
+	WB-R-01M87F17QTWKQKT6MZWX54HFY8	requested object "91aa4efa4a89a736eaf1ac263a0e776c44fc0c84" is missing
+```
+
+`unindexedRelics` lists the same relics in relic ID order, each with `id`,
+`category`, the [error category](#machine-readable-output-and-exit-codes) of why it was left out, such as
+`newer-writer` or `corrupt-data`, and `reason`, the message without the relic's
+ID. It is `[]` when every relic was indexed.
+[`workbook validate`](#semantic-history-validation) checks a damaged relic's
+whole history and names the commit.
 The cache can be deleted at any time. The next relic read builds it again from
 the refs and answers as before:
 
@@ -3851,7 +3944,9 @@ it, and a relic or a part by any unambiguous prefix of its ID, written
 `<relic>#<part>`. A `<KEY>-R` start means a relic: a task ID never has one.
 Links stay within one project: a relic ID under a key that is not one of the
 project's is refused as being in another project. The target relic must be in
-this clone when the link is added.
+this clone when the link is added. One update resolves and reads each task
+and each relic it links to once, however many `--link` groups name it, so its
+cost grows with the targets it names rather than with its links.
 
 `relic show` lists the links under `Links:`, one per line: the link's ID,
 `relic` or the part it is from, the relationship, the target and, when it has
@@ -3921,6 +4016,8 @@ workbook relic show WB-R-01M87F0S
 WB-01M87F2JJT7ERPBSGFX8XTZ4NW	backlog	medium	Bundle the old history
 Sync:	completed
 WB-R-01M87F0SQYHP3HCR4QEN3RTVEX	spec	Task archive compaction, second draft
+link	01M87F2KNMJKQA2AYXXF2ZQ5C4	relic	implemented-by	WB-01M87F19RB1PVEE87F7PS1D1FJ
+link	01M87F2KR522KBJ4CWWSRHRY4G	01M87F0T8ZDXPZV8WNS006CBKV	implemented-by	WB-01M87F2JJT7ERPBSGFX8XTZ4NW
 Sync:	completed
 WB-R-01M87F0SQYHP3HCR4QEN3RTVEX	spec	Task archive compaction, second draft
 Author:	alice@example.com
@@ -3943,6 +4040,13 @@ Links:
 	01M87F2KR522KBJ4CWWSRHRY4G	01M87F0T8ZDXPZV8WNS006CBKV	implemented-by	WB-01M87F2JJT7ERPBSGFX8XTZ4NW
 ```
 
+The update prints a `link` line for each link it added, after any `part`
+lines: the link's ID, the part it is from or `relic`, its relationship and its
+target. In JSON the same links are in `data.links`, each as `relic show`
+gives it, with `id`, `from` when it is from a part, `to`, `rel`, `seen` on a
+link to a relic, and `pointer` when it has one. A command that added no link
+has no `link` line and no `links` member.
+
 Linking what is already linked records nothing and says `No change`, so a
 retried command is safe. "Already linked" means a live link from the same part,
 or the whole relic, to the same target with the same relationship and the same
@@ -3958,6 +4062,7 @@ workbook relic update WB-R-01M87F0Y --link WB-01M87F19RB1 --rel relates-to
 No change: WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
 Sync:	completed
 WB-R-01M87F0YHZ1852KPS55KCDPXG2	plan	Release checklist
+link	01M87F2PV71CCDX34JPK969NYV	relic	relates-to	WB-01M87F19RB1PVEE87F7PS1D1FJ
 Sync:	completed
 ```
 
@@ -4099,6 +4204,15 @@ listed without `targetRemoved` or `targetState`, and a
 `relic-link-targets-unread` warning says that links to removed tasks are not
 marked.
 
+`relic list --linked-to <task>` and `relic update --link <task>` read every
+task to find the one named, as a task command does, so one damaged task stops
+them with `corrupt-data` (exit `7`), even when the task named is healthy. The
+message names the damaged task and says to run `workbook validate`:
+
+```text
+workbook: cannot read the tasks: task WB-01M87F2Q3W1EM9RSFJ5V6DKQ7B is damaged (requested task object "90db16de6c0119c0c924c80d206b1e80bc3d2331^{tree}" is missing); run "workbook validate" to see what is wrong
+```
+
 **Retired relics.** `workbook show <task>` lists the links of retired relics and
 marks the relic or part `(retired)`; deleted relics are left out. In
 `data.relics` such an entry has `retired: true`, and other entries have no
@@ -4120,6 +4234,8 @@ workbook relic show WB-R-01M8FN85STWE68X6WXYBK12G6S
 
 ```text
 WB-R-01M8FN85STWE68X6WXYBK12G6S	decision	Compaction decisions
+link	01M8FN87W70YSQJZZ1W3QWZFP3	01M8FN868BEYH85QMKCDZSHEF9	decided-at	WB-R-01M8FN84TVRA8YFQ4FENFPRMGQ#01M8FN858Z0EF1171XEDKQWXSD
+link	01M8FN87YBDVCRJT1GRCRP84BJ	01M8FN868BEYH85QMKCDZSHEF9	modifies	WB-R-01M8FN86RAKFKPJDR4T3Q7BGGJ#01M8FN8772W3QXG36RN5GEVFYS
 Sync:	completed
 WB-R-01M8FN85STWE68X6WXYBK12G6S	decision	Compaction decisions
 Author:	alice@example.com
@@ -4420,6 +4536,7 @@ workbook relic update WB-R-01M8FN85STWE68X6WXYBK12G6S --link 'WB-R-01M8FN8DSNNHC
 
 ```text
 WB-R-01M8FN85STWE68X6WXYBK12G6S	decision	Compaction decisions
+link	01M8FN8EJ9QX4F3MEMV3WRS7DB	01M8FN868BEYH85QMKCDZSHEF9	decided-at	WB-R-01M8FN8DSNNHC6QHS5BAHS1BFB#01M8FN8E1HRAB6EHHY20AY8F4D
 Sync:	completed
 WB-R-01M8FN85STWE68X6WXYBK12G6S	decision	Compaction decisions
 Author:	alice@example.com
@@ -4501,8 +4618,8 @@ read and changed, and any link can be removed.
 `--unlink <link>` removes one link, named by its ID or an unambiguous prefix of
 it, by recording a `link.remove` that names the ID. The
 link is no longer in `links.json`; its `link.add` stays in the history.
-`relic update --json` reports the relic as any update does, with no link
-member, so read a new link's ID from `relic show`. A full-length link ID the
+`relic update --json` reports each link it added in `links`, so a new link's
+ID needs no `relic show`. A full-length link ID the
 relic does not hold records nothing, so a retry after the link is gone is
 safe, and so is a mistyped full-length ID, which is not reported. A shorter
 prefix that matches no link is `not-found` (exit `4`), and one that matches
@@ -4523,7 +4640,7 @@ WB-R-01M87F0SQYHP3HCR4QEN3RTVEX	spec	Task archive compaction, second draft
 Sync:	completed
 [{"id":"01M87F2Z6246AY8E00388DH9SS","type":"link.remove","linkId":"01M87F2KNMJKQA2AYXXF2ZQ5C4"}]
 {"format":"workbook.relic-links","version":1,"links":[{"id":"01M87F2KR522KBJ4CWWSRHRY4G","from":"01M87F0T8ZDXPZV8WNS006CBKV","to":{"task":"WB-01M87F2JJT7ERPBSGFX8XTZ4NW"},"rel":"implemented-by"}]}
-{"relic":{"id":"WB-R-01M87F0SQYHP3HCR4QEN3RTVEX","head":"ecab03238f99a74eb0366e7dbd69e889028f623a","title":"Task archive compaction, second draft","type":"spec","schema":{"type":"spec","id":"workbook:spec:1","builtIn":true},"author":"alice@example.com","retired":false,"deleted":false,"compacted":null,"createdAt":"2026-11-24T19:02:45.75869Z","updatedAt":"2026-11-24T19:03:58.380464Z","parts":2},"parts":[],"changed":true}
+{"relic":{"id":"WB-R-01M87F0SQYHP3HCR4QEN3RTVEX","head":"ecab03238f99a74eb0366e7dbd69e889028f623a","title":"Task archive compaction, second draft","type":"spec","schema":{"type":"spec","id":"workbook:spec:1","builtIn":true},"author":"alice@example.com","retired":false,"deleted":false,"compacted":null,"createdAt":"2026-11-24T19:02:45.75869Z","updatedAt":"2026-11-24T19:03:58.380464Z","parts":2},"parts":[],"links":[{"id":"01M87F30NCBXBZXB7160GW3MB7","to":{"task":"WB-01M87F19RB1PVEE87F7PS1D1FJ"},"rel":"implemented-by"}],"changed":true}
 No change: WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
 Sync:	completed
 workbook: relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX has no link "01M0000"
@@ -4581,12 +4698,14 @@ contacts a remote or reports a `sync`.
 `relic create`, `relic update`, `relic migrate`, `relic delete`,
 `relic restore`, `relic retire` and `relic unretire` report the same three
 members, as in the `--add-part` result under
-[Part order](#part-order):
+[Part order](#part-order), and `relic update` a fourth, `links`, when it added
+a link:
 
 | Member | Value |
 | --- | --- |
 | `relic` | The relic after the command, with the members `relic list --json` gives, never `behind`. `conformance` and `schemaProblem` are given by `create` and `migrate` only; see [Conformance](#conformance). |
 | `parts` | The parts the command added or edited, in the order it first changed them, each with `id`, `type`, `position`, `fields`, and `body` without its content. A part that was only moved, removed or restored is not listed. Always present, and empty when there is none. |
+| `links` | `relic update` only: each link the command added, in the order given, with the members a link has in `relic show --json` (`id`, `from` when it is from a part, `to`, `rel`, `seen` on a link to a relic, and `pointer` when it has one). Absent when the command added no link, including a `--link` that matched a link already there. See [Links](#links). |
 | `changed` | `false` when the command recorded nothing. |
 
 Those seven commands also report, in the envelope's `sync` member, the fetch
@@ -4628,7 +4747,11 @@ The generated guidelines, `.workbook/guidelines.md`, have a `Relics` section. It
 holds a table of the [relationship names](#relationship-names); the commands that
 write a `spec` and a `plan`, for each of the two types whose newest version is the
 built-in; and each type with a schema, the built-ins included, with its newest
-version, required properties and part types. An allowed value of a required
+version, required properties and part types. A type whose properties rule has
+`additionalProperties` set to `false` also lists the optional properties it
+allows. A last line says, for part types and for properties, whether the type
+allows others beyond those listed (`others allowed`) or not (`no others`). An
+allowed value of a required
 property that is not text is listed after the text values as its JSON, marked
 `JSON`, with a note that `--set-json` sets it, so the number `1` and the text
 `1` differ. The Workbook skill has the same
@@ -4708,6 +4831,20 @@ without parsing a message:
 | 8 | `conflict` | Reconciliation stopped on a decision Workbook will not make, for a task, a status or priority, or a relic. See [Reconciling divergent histories](#reconciling-divergent-histories) and [A relic conflict](#a-relic-conflict). |
 | 9 | `newer-writer` | A newer Workbook wrote this history and this build cannot fold it. Nothing is damaged; upgrade Workbook. See [Mixed Workbook versions](architecture.md#mixed-workbook-versions). |
 | 10 | `assigned` | The task is assigned to somebody else, you have no assignment on it, and you did not pass `--force`. Nothing was recorded. Pick another task. See [Assignments](#assignments). |
+
+An option a command does not have, and an option given without the value it
+takes, are named in the error in the same words by every command, with or
+without `--json`:
+
+```text
+workbook: relic list has no option "--no-sync"
+workbook: create --label requires a value
+```
+
+Without `--json`, an `invalid-invocation` error is followed by the usage of the
+command that was run, such as `workbook relic update`, and a pointer to its
+help. A command name Workbook does not have is followed by the list of every
+command instead.
 
 Exit `10` is what `workbook update <id> --assign self` answers when a specific
 task turns out to be somebody else's, and it is a category of its own rather
@@ -5724,6 +5861,14 @@ reads may repair the affected row; `workbook rebuild` recreates the projection
 from the canonical Git refs when recovery is needed and reports its task count,
 its relic count and the cache path; see [The relic index](#the-relic-index).
 
+When the cache folder, `<git-common-dir>/workbook/`, cannot be written,
+`workbook list` and `workbook show` still answer: they build a cache from the
+task refs in a temporary folder, remove it as they exit, and print one line on
+stderr that the cache is not in use. Their output, `--json` included, is the
+one a writable checkout gives. A command that changes a task, and `workbook
+rebuild`, fail without changing anything and say that the cache folder cannot
+be written.
+
 ## Explicit task sharing
 
 `workbook fetch` downloads `refs/workbook/tasks/*` from `origin` into
@@ -5760,6 +5905,16 @@ name under `refs/workbook/relics/` on `origin` that is not one of this
 project's relic IDs is skipped and reported on an `Ignored:` line like a task
 ref's. Text output and JSON list each relic a phase changed; see
 [Sharing relics](#sharing-relics) and [Relic JSON results](#relic-json-results).
+
+Two fetches in one checkout, such as the board's background synchronization in
+`workbook serve` and a `workbook fetch` run in the same folder, plan the same
+moves, and the second to commit finds its task or relic transaction refused.
+Nothing in a refused transaction was applied, so the fetch reads the refs again:
+a ref already at the tip the fetch was going to write was moved there by the
+other writer and is left alone, one still at the tip the fetch read is tried
+again, and the transaction is tried at most three times in all. A ref that
+moved anywhere else, such as a local edit saved meanwhile, still fails the
+fetch with exit `6`, and nothing in its transaction moves.
 
 `refs/workbook/tasks/*` on `origin` is writable by everyone with push access and
 is not covered by branch protection on typical hosts, so a name Workbook does
@@ -5870,6 +6025,52 @@ nonzero while every other task is still published. The command does not replay e
 checkpoint during ordinary synchronization; that is reserved for the explicit
 `workbook validate` audit. The command never fetches or pushes code branches and
 does not create a hidden tasks branch.
+
+### Git's automatic maintenance
+
+The `git fetch` a synchronization runs, in `fetch`, `sync`, a round of `sync
+--watch` or of the board's loop, `setup`, `move-tasks` and every command that
+synchronizes automatically, lets Git run its automatic maintenance at its
+end, as a `git fetch` run by hand does. Git then decides whether the checkout
+needs it and runs it in a process of its own, which carries on after the
+command has returned; the command never waits for it. With Git 2.54, whose
+maintenance uses the geometric strategy, it repacks the checkout once Git
+estimates it holds 100 loose objects or more, or when its packs need merging.
+A Git before 2.54 runs `git gc --auto`, which packs once there are about 6,700
+loose objects or 50 packs. Each Workbook change writes about four loose
+objects. Git reads every ref a checkout holds, and the commit at its tip, when
+it fetches and when it pushes, and a loose commit costs more to read than a
+packed one, so this keeps a checkout that only Workbook writes to from slowing
+every synchronization as it gathers loose commits. The other fetches Workbook
+runs, such as the identity fetch of `setup`, pass `--no-auto-maintenance`, so
+Git checks once a synchronization.
+
+Maintenance keeps every object a ref reaches and every unreachable object
+younger than two weeks (`gc.pruneExpire`), so it removes nothing a running
+command has written. Git's own settings decide what it does: `maintenance.auto
+false` in the checkout turns it off for Workbook's fetches as for every other
+Git command, and `maintenance.autoDetach false` keeps it in the foreground, so
+the command that starts it returns only when it is done. A script that deletes
+a checkout right after a command may find Git's maintenance still writing in
+it; such a script can turn it off with `git config maintenance.auto false`.
+
+The fetch of a command that carries no relics, one that changes a task and
+synchronizes automatically, runs as
+
+```sh
+git -c fetch.hideRefs=refs/workbook/relics \
+    -c fetch.hideRefs=refs/workbook/reconciled-relics \
+    -c fetch.hideRefs=refs/workbook/remotes/origin/relics \
+    fetch --no-tags --prune origin <the task, identity and configuration refspecs>
+```
+
+with the tasks remote's name in the last setting. `fetch.hideRefs` leaves
+those refs out of the check Git makes that what the fetch received is complete,
+which otherwise reads the commit at every ref's tip; no task commit is reached
+from a relic. The settings are given to that one Git process and never written
+to the checkout's configuration. Git 2.41 added `fetch.hideRefs`; an older Git
+ignores it and checks as it did before. A fetch that carries relics hides
+nothing.
 
 ## A tasks remote other than origin
 
@@ -6194,7 +6395,9 @@ old place only when it still stands once the tasks are copied.
 A relic change that cannot be replayed is a
 [relic conflict](#a-relic-conflict): its local tip is parked under
 `refs/workbook/reconciled-relics/<relic>/<n>`, the run finishes and is
-verified, and it exits 8 with the conflict's detail. `--clean-up` then
+verified, and it exits 8 with the conflict's detail. A run that also set a
+task's edit aside exits 8 with that refusal, which names each relic conflict
+after the set-aside tasks, one detail apiece. `--clean-up` then
 deletes nothing, and its `Cleaned up:` line names
 `workbook move-tasks --clean-up` as the command to run once the conflict is
 dealt with.
@@ -6560,7 +6763,8 @@ meets is written as `workbook: conflict on relic <relic-id>: ...`, with the
 detail a foreground sync prints and never any body text. The next command
 that hands the watcher a change reports that conflict in its own output and
 `relicConflict`, reading the three texts of a body conflict from this
-checkout, since the watcher keeps none. The watcher's status document is
+checkout, since the watcher keeps none, and only when it carries them: with
+`--json`, or when it changes the relic the conflict names. The watcher's status document is
 version 2, the first that shares relics. A command finds a watcher that
 serves version 1, an older Workbook's, not worth trusting and synchronizes
 inline instead, so a relic change is never handed to a watcher that would not
@@ -6573,8 +6777,10 @@ relic conflicts are the `relicConflicts` member of `data`, each in the shape
 of an entry in a command's `relicConflict` list, and in text each is a
 `Relic conflict:` line, as a relic command prints it. Neither carries body
 text: the watcher keeps none and the status reads none, so a body conflict
-names each version's blob and size, and the next command that hands the
-watcher a change shows the three texts. The refs skipped are what the watcher observed rather
+names each version's blob and size. A later command that hands the watcher
+a change reads the three texts only to carry them: with `--json`, or when it
+changes the relic the conflict names. In text it lists the conflict and reads
+no body, since text never prints one. The refs skipped are what the watcher observed rather
 than an accumulating memory: the tracking namespace is pruned against `origin`
 on every fetch, so a name `origin` no longer holds leaves the report on the next
 synchronization. `workbook serve` runs the same loop, so the board reflects
@@ -7376,7 +7582,10 @@ instead, as for any newer-writer history.
 
 Compaction makes the old history unreachable. It does not delete it.
 
-- **Locally**, the space comes back when `git gc` prunes unreachable objects.
+- **Locally**, the space comes back when `git gc`, or the automatic
+  maintenance a synchronization's fetch lets Git run (see
+  [Git's automatic maintenance](#gits-automatic-maintenance)), prunes
+  unreachable objects.
   By default Git prunes only objects older than two weeks (`gc.pruneExpire`);
   `git gc --prune=now` prunes them at once. The run removes the task's reflog
   entries and parked refs, and the remote-tracking ref moves once the push
@@ -7487,7 +7696,7 @@ a relic changed and published since this clone last fetched is skipped by a
 `workbook sync`.
 
 A damaged relic is different: when the newest commit of any relic cannot be
-read, the run fails as `relic list` does, `corrupt-data` (exit `7`), before it
+read, the run fails with `corrupt-data` (exit `7`), naming that relic, before it
 writes a bundle or compacts anything; see [A damaged relic](#a-damaged-relic).
 
 #### What a relic run does
@@ -8587,6 +8796,7 @@ GET /api/schemas              versioned JSON of each relic type with a schema:
                               its newest version, size and ID, or its built-in,
                               as `workbook schema list --json` gives them, and
                               whether this board can save a schema
+                              (`writable`)
 GET /api/schemas/<type>       versioned JSON of the type's newest schema, or
                               its built-in: the schema as indented text, its
                               references, and the type's versions;
@@ -8594,7 +8804,10 @@ GET /api/schemas/<type>       versioned JSON of the type's newest schema, or
 POST /api/schemas/<type>      save the body, a schema document, as the type's
                               next version; `?expected=<id>` names the version
                               the text was started from, empty for a type with
-                              none
+                              none. A board saves a schema, and answers
+                              `writable: true`, only where it offers the
+                              Relics sub-page and can save schemas; any other
+                              board refuses the save
 GET /api/tasks/<id>            the task as `workbook show --json` gives it, for
                               the request's person, without the `relics` that
                               link to it; those are at
@@ -9317,16 +9530,19 @@ to the task. Each row has the relic's title, which opens the relic or the part
 the link is from, the relationship, the relic's type, `part: <type>` for a link
 from a part, and a `Retired` badge on a retired relic. The section is read once,
 when the task's page opens. A link made while the page is open appears the next
-time it is opened. With no link to list, the section stays hidden, and any
-warning about relics that could not be read is not shown. A read that fails shows
-the section with the server's message.
+time it is opened. With no link to list, the section stays hidden. A warning
+from the read, such as one about a relic whose links could not be read, is
+shown with the board's other notices, whether or not the section is: it stays while the task's page is open and goes when the page is
+left or the notice is dismissed. A read that fails shows the section with the
+server's message.
 
 **Failures.** An address that names no relic shows `No relic <id> in this
 checkout.` A history or diff address that cannot be answered shows
 `History unavailable` or `Changes unavailable` with the server's message, which
 says whether the relic, the part or the version is missing. Any other failure
 shows the server's message; for a [damaged relic](#a-damaged-relic) it names the
-relic, and the list fails as `relic list` does. A body that cannot be read marks
+relic, and the list fails as a whole, where `relic list` leaves the relic out
+with a warning. A body that cannot be read marks
 only its own part.
 
 **Freshness.** A relic view reads when it is opened, and again when its browser

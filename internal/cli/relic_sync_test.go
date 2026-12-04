@@ -310,12 +310,11 @@ func TestRelicBodyConflictReportsThreeVersions(t *testing.T) {
 	t.Parallel()
 	const base, theirs, ours = "The original text.\n", "The first clone's text.\n", "The second clone's text.\n"
 	// The second clone's body save also sets a property and the title, and a
-	// later command sets another property; none of them is applied.
+	// later command sets another property; the replay goes on past the body,
+	// so all three apply.
 	state := newRelicBodyConflict(t, "Contested", base, theirs, ours, "body.md",
-		"--set", "samepackprop=a", "--title", "Lost title")
-	withBody := cliGitOutput(t, state.second, "rev-parse", relicRef(state.relicID))
+		"--set", "samepackprop=a", "--title", "Kept title")
 	mustUpdateRelic(t, state.second, state.relicID, "--set", "later=a", "--no-sync")
-	later := cliGitOutput(t, state.second, "rev-parse", relicRef(state.relicID))
 
 	code, stdout, stderr := run(t, state.second, "sync", "--json")
 	if code != 8 {
@@ -326,30 +325,27 @@ func TestRelicBodyConflictReportsThreeVersions(t *testing.T) {
 		t.Fatalf("relicConflict = %+v, want one", envelope.RelicConflict)
 	}
 	conflict := envelope.RelicConflict[0]
-	unapplied := conflict.Unapplied
-	if len(unapplied) != 3 || unapplied[0].Commit != withBody || unapplied[1].Commit != withBody || unapplied[2].Commit != later ||
-		unapplied[2].Operation != core.RelicOperationPropertySet {
-		t.Fatalf("unapplied = %+v, want the two other changes of commit %s and the property.set of %s", unapplied, withBody, later)
+	if len(conflict.Unapplied) != 0 || conflict.Unreplayed != 0 {
+		t.Fatalf("conflict = %+v, want nothing unapplied or unreplayed", conflict)
 	}
-	kinds := map[core.RelicOperationType]bool{unapplied[0].Operation: true, unapplied[1].Operation: true}
-	if !kinds[core.RelicOperationPropertySet] || !kinds[core.RelicOperationTitleSet] {
-		t.Fatalf("unapplied = %+v, want a property.set and a title.set from the body's command", unapplied)
-	}
-	for _, operation := range unapplied {
-		if shown := cliGitOutput(t, state.second, "cat-file", "blob", operation.Commit+":operation.json"); !strings.Contains(shown, operation.OperationID) {
-			t.Fatalf("commit %s's operation.json does not hold %s:\n%s", operation.Commit, operation.OperationID, shown)
-		}
-	}
-	line := "; 3 other local change(s) were not applied either: " +
-		string(unapplied[0].Operation) + " " + unapplied[0].OperationID + ", " +
-		string(unapplied[1].Operation) + " " + unapplied[1].OperationID + ", " +
-		string(unapplied[2].Operation) + " " + unapplied[2].OperationID + "; they are kept at " + conflict.ParkedRef +
-		"; `git cat-file blob " + withBody + ":operation.json` shows the first"
-	if !strings.Contains(stderr, strings.ReplaceAll(line, ">", `\u003e`)) {
-		t.Fatalf("the error envelope does not name the other changes, %q:\n%s", line, stderr)
+	const line = "; this checkout's other local changes to the relic were applied"
+	if !strings.Contains(stderr, line) {
+		t.Fatalf("the error envelope does not say the other changes were applied, %q:\n%s", line, stderr)
 	}
 	if !strings.Contains(stdout, line) {
-		t.Fatalf("the fetch's relic detail does not name the other changes, %q:\n%s", line, stdout)
+		t.Fatalf("the fetch's relic detail does not say the other changes were applied, %q:\n%s", line, stdout)
+	}
+	if strings.Contains(stdout+stderr, "make them again") {
+		t.Fatalf("the report still says to make the changes again:\n%s\n%s", stdout, stderr)
+	}
+	code, shown, showErr := run(t, state.second, "relic", "show", state.relicID, "--json")
+	if code != 0 {
+		t.Fatalf("relic show = (%d, %q, %q)", code, shown, showErr)
+	}
+	for _, want := range []string{`"Kept title"`, `"samepackprop"`, `"later"`} {
+		if !strings.Contains(shown, want) {
+			t.Fatalf("relic show does not hold %s, so the other changes were not applied:\n%s", want, shown)
+		}
 	}
 	if conflict.RelicID != state.relicID || conflict.Type != core.RelicConflictBody || conflict.Part != state.partID ||
 		conflict.Body == nil {
@@ -436,7 +432,6 @@ func TestRelicConflictTextOutputIsTerminalSafe(t *testing.T) {
 	)
 	state := newRelicBodyConflict(t, "Hostile \x1b[2J\a title", base, theirs, ours, "body.md")
 	mustUpdateRelic(t, state.second, state.relicID, "--set", "later=a", "--no-sync")
-	later := cliGitOutput(t, state.second, "rev-parse", relicRef(state.relicID))
 
 	code, stdout, stderr := run(t, state.second, "sync")
 	if code != 8 {
@@ -455,8 +450,7 @@ func TestRelicConflictTextOutputIsTerminalSafe(t *testing.T) {
 	parked := "refs/workbook/reconciled-relics/" + state.relicID + "/1"
 	commands := []string{
 		"git cat-file blob " + parked + ":parts/" + state.partID + "/body > mine.md",
-		"; 1 other local change(s) were not applied either: property.set ",
-		"git cat-file blob " + later + ":operation.json",
+		"; this checkout's other local changes to the relic were applied",
 		"workbook relic show " + state.relicID + "#" + state.partID + " --body > current.md",
 		"workbook relic update " + state.relicID + " --part " + state.partID + " --body-file mine.md --base " + state.theirs,
 	}
@@ -499,8 +493,10 @@ func TestRelicCommandStopsOnItsOwnConflict(t *testing.T) {
 	if len(envelope.RelicConflict) != 1 || envelope.RelicConflict[0].RelicID != state.relicID {
 		t.Fatalf("relicConflict = %+v, want the relic's conflict", envelope.RelicConflict)
 	}
-	if got, want := relicHeadOf(t, state.second, state.relicID), originRelicHead(t, state.second, state.relicID); got != want {
-		t.Fatalf("the relic is at %s after the stopped update, want origin's %s", got, want)
+	// The fetch wrote the second clone's save onto origin's tip, not applied;
+	// the update itself recorded nothing.
+	if got, want := cliGitOutput(t, state.second, "rev-parse", relicRef(state.relicID)+"^"), originRelicHead(t, state.second, state.relicID); got != want {
+		t.Fatalf("the relic's parent is %s after the stopped update, want origin's %s", got, want)
 	}
 	if shown := shownRelic(t, state.second, state.relicID); shown.Title == "T" {
 		t.Fatal("the stopped update changed the title")

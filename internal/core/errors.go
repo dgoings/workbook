@@ -148,6 +148,19 @@ func (e *Error) Unwrap() error {
 	return e.Cause
 }
 
+// DamagedTaskError is the failure to read one task among many, with the task
+// it was. It says what the failure says and has its category, so a command
+// that reports it as it is reads the same as before; one that reads every
+// task on the way to another can name the task that stopped it.
+type DamagedTaskError struct {
+	TaskID string
+	Err    error
+}
+
+func (e *DamagedTaskError) Error() string { return e.Err.Error() }
+
+func (e *DamagedTaskError) Unwrap() error { return e.Err }
+
 func Errorf(category Category, format string, args ...any) error {
 	return &Error{Category: category, Message: fmt.Sprintf(format, args...)}
 }

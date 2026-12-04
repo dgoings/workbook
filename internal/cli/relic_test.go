@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -661,7 +660,12 @@ func TestReferenceDocumentsSharedRelics(t *testing.T) {
 		}
 	}
 	// The size --from-file reads is a limit on one command's input.
-	for _, required := range []string{groupedDigits(maxRelicDocumentBytes) + " bytes (64 MiB)", "32 levels"} {
+	for _, required := range []string{
+		groupedDigits(maxRelicDocumentBytes) + " bytes (64 MiB)",
+		"counted without the white space between values",
+		groupedDigits(maxRelicDocumentRawBytes) + " bytes (2 GiB)",
+		"32 levels",
+	} {
 		if !strings.Contains(reference, required) {
 			t.Errorf("the reference's relic section is missing %q", required)
 		}
@@ -785,7 +789,7 @@ func TestDocsRecordTheRelicBenchmarkDecisions(t *testing.T) {
 		"scripts/benchmark.sh --relics",
 		"--relic-scale smoke",
 		"`relic-first-read-fresh-clone`",
-		"1,487",
+		"1,511",
 		"git gc",
 	} {
 		if !strings.Contains(benchmarks, required) {
@@ -837,9 +841,9 @@ func TestDocsDocumentRelicHistoryAndDiffs(t *testing.T) {
 	}
 	benchmarks := docSection(repositoryDoc(t, "docs", "architecture.md"), "### Relic benchmarks")
 	for _, required := range []string{
-		"| `relic-history-100` | 89 ms | 300 ms |",
-		"| `relic-diff-latest-100kib` | 169 ms | 300 ms |",
-		"| `relic-diff-first-last-100kib` | 179 ms | 500 ms |",
+		"| `relic-history-100` | 100 ms | 89 ms | 300 ms |",
+		"| `relic-diff-latest-100kib` | 170 ms | 169 ms | 300 ms |",
+		"| `relic-diff-first-last-100kib` | 198 ms | 179 ms | 500 ms |",
 	} {
 		if !strings.Contains(benchmarks, required) {
 			t.Errorf("the architecture's relic benchmark section is missing %q", required)
@@ -890,13 +894,13 @@ func TestDocsDocumentRelicLinks(t *testing.T) {
 		}
 	}
 	projection := docSection(architecture, "## SQLite projection")
-	for _, required := range []string{"`seen`", "`pointer`", "schema version 15", "one query"} {
+	for _, required := range []string{"`seen`", "`pointer`", "schema version 17", "one query"} {
 		if !strings.Contains(projection, required) {
 			t.Errorf("the architecture's SQLite projection section is missing %q", required)
 		}
 	}
 	benchmarks := docSection(architecture, "### Relic benchmarks")
-	for scenario, median := range map[string]string{"relic-linked-to-part-hot": "101 ms", "relic-show-linked-part-hot": "119 ms"} {
+	for scenario, median := range map[string]string{"relic-linked-to-part-hot": "109 ms | 101 ms", "relic-show-linked-part-hot": "125 ms | 119 ms"} {
 		if row := "| `" + scenario + "` | " + median + " | 200 ms |"; !strings.Contains(benchmarks, row) {
 			t.Errorf("the architecture's relic benchmark table is missing the row %q", row)
 		}
@@ -1079,7 +1083,7 @@ func TestDocsDocumentRelicSchemas(t *testing.T) {
 
 	architecture := strings.Join(strings.Fields(repositoryDoc(t, "docs", "architecture.md")), " ")
 	for _, required := range []string{
-		"schema.put", "relic-schema-", "relic.migrate", "schema version 15", "workbook.relic-schema",
+		"schema.put", "relic-schema-", "relic.migrate", "schema version 17", "workbook.relic-schema",
 		"relic-schema-renumbered",
 	} {
 		if !strings.Contains(architecture, required) {
@@ -1251,8 +1255,9 @@ func groupedDigits(number int) string {
 	return digits
 }
 
-// One relic that cannot be read fails relic list as a whole, and the error
-// says which relic it was, as it does for every command that reads that relic.
+// One relic that cannot be read fails every command that reads it, and the
+// error says which relic it was. relic list lists the others and names it in
+// a warning.
 func TestAnUnreadableRelicIsNamedByEveryCommandThatReadsIt(t *testing.T) {
 	t.Parallel()
 	repository := initializedRepository(t)
@@ -1278,8 +1283,6 @@ func TestAnUnreadableRelicIsNamedByEveryCommandThatReadsIt(t *testing.T) {
 	}
 	part := root.Record.State.Relic.Parts[0].ID
 	for name, args := range map[string][]string{
-		"list":             {"list"},
-		"list --all":       {"list", "--all"},
 		"show":             {"show", relicID},
 		"show a part":      {"show", relicID + "#" + part},
 		"export":           {"export", relicID},
@@ -1295,6 +1298,14 @@ func TestAnUnreadableRelicIsNamedByEveryCommandThatReadsIt(t *testing.T) {
 			t.Fatalf("relic %s: message %q names the healthy relic", name, message)
 		}
 	}
+	for _, args := range [][]string{{"relic", "list"}, {"relic", "list", "--all"}} {
+		code, stdout, stderr := run(t, repository, args...)
+		if code != 0 || !strings.Contains(stdout, healthy.Operation.RelicID) || strings.Contains(stdout, relicID) ||
+			stderr != "workbook: warning: relic "+relicID+" was not listed: it cannot be read; run `workbook validate` for details\n" {
+			t.Fatalf("%s = (%d, %q, %q), want the healthy relic listed and %s named in a warning",
+				strings.Join(args, " "), code, stdout, stderr, relicID)
+		}
+	}
 	if head := relicHeadOf(t, repository, relicID); head != forged {
 		t.Fatalf("a refused command moved the relic from %s to %s", forged, head)
 	}
@@ -1303,38 +1314,23 @@ func TestAnUnreadableRelicIsNamedByEveryCommandThatReadsIt(t *testing.T) {
 	}
 }
 
-// endlessRelicInput is a standard input that never ends: every read fills the
-// buffer it is given. It counts what was taken from it, and fails once a
-// megabyte more than the limit has been taken, so a reader with no bound fails
-// this test instead of exhausting the machine.
-type endlessRelicInput struct{ taken int64 }
-
-func (input *endlessRelicInput) Read(buffer []byte) (int, error) {
-	if input.taken > maxRelicDocumentBytes+1024*1024 {
-		return 0, errors.New("the input was read past any bound")
-	}
-	for index := range buffer {
-		buffer[index] = ' '
-	}
-	input.taken += int64(len(buffer))
-	return len(buffer), nil
-}
-
-// relic create --from-file reads its document through a limit, so input that
-// never ends is refused after a bounded read instead of filling memory.
+// relic create --from-file reads its document through two limits: the
+// document without its white space between values, and the bytes read. Input
+// that never ends is refused after a bounded read instead of filling memory,
+// whether it is content or white space.
 func TestRelicCreateFromFileReadsABoundedDocument(t *testing.T) {
 	t.Parallel()
 	if maxRelicDocumentBytes != 64*1024*1024 {
 		t.Fatalf("maxRelicDocumentBytes = %d, want 64 MiB", maxRelicDocumentBytes)
 	}
 	repository := initializedRepository(t)
-	refused := func(label string, code int, stdout, stderr string) {
+	refused := func(label string, code int, stdout, stderr string, wants ...string) {
 		t.Helper()
 		if code != 5 || stdout != "" {
 			t.Fatalf("%s = (%d, %q, %q), want exit 5", label, code, stdout, stderr)
 		}
 		assertJSONError(t, stderr, core.CategoryValidation, "")
-		for _, want := range []string{"67108864 bytes", "relic document"} {
+		for _, want := range wants {
 			if !strings.Contains(stderr, want) {
 				t.Fatalf("%s: error %q does not hold %q", label, stderr, want)
 			}
@@ -1343,37 +1339,71 @@ func TestRelicCreateFromFileReadsABoundedDocument(t *testing.T) {
 			t.Fatalf("%s: the error is %d bytes long; it must not repeat the document", label, len(stderr))
 		}
 	}
+	overLimit := []string{"the relic document from ", "is more than 67108864 bytes; the limit is 67108864 bytes, counted without the white space between values"}
 
-	endless := &endlessRelicInput{}
+	// Content that never ends fills the limit. A read takes at most a chunk
+	// past it.
+	endless := &endlessReader{pattern: []byte("[1,"), bound: maxRelicDocumentRawBytes + 1}
 	code, stdout, stderr := runWithInput(t, repository, endless, "relic", "create", "--from-file", "-", "--json")
-	refused("an endless standard input", code, stdout, stderr)
-	// One byte past the limit is enough to know, and is all that is read.
-	if endless.taken != maxRelicDocumentBytes+1 {
-		t.Fatalf("an endless standard input: %d bytes were read, want %d", endless.taken, maxRelicDocumentBytes+1)
+	refused("an endless standard input", code, stdout, stderr, overLimit...)
+	if endless.taken <= maxRelicDocumentBytes || endless.taken > maxRelicDocumentBytes+1024*1024 {
+		t.Fatalf("an endless standard input: %d bytes were read, want just over %d", endless.taken, maxRelicDocumentBytes)
 	}
 
-	// A document that is valid in every other way, one byte over and exactly
-	// at the limit: JSON allows white space after the value.
+	// White space that never ends keeps nothing, and meets the limit on the
+	// bytes read, one byte past which is all that is read.
+	endless = &endlessReader{pattern: []byte(" \t\r\n"), bound: maxRelicDocumentRawBytes + 1024*1024}
+	code, stdout, stderr = runWithInput(t, repository, endless, "relic", "create", "--from-file", "-", "--json")
+	refused("endless white space on standard input", code, stdout, stderr, "the relic document from standard input",
+		"is more than 2147483648 bytes with its white space; the limit is 2147483648 bytes with white space between values and 67108864 bytes without it")
+	if endless.taken != maxRelicDocumentRawBytes+1 {
+		t.Fatalf("endless white space on standard input: %d bytes were read, want %d", endless.taken, maxRelicDocumentRawBytes+1)
+	}
+
+	// White space after the value is not counted: a document padded to one
+	// byte over the limit is read, from a file and from standard input.
 	document := relicTestDocument(t)
 	padded := func(size int) []byte {
 		return append(append(make([]byte, 0, size), document...), bytes.Repeat([]byte{' '}, size-len(document))...)
 	}
 	path := writeRelicDocumentFile(t, padded(maxRelicDocumentBytes+1))
-	code, stdout, stderr = run(t, repository, "relic", "create", "--from-file", path, "--json")
-	refused("a file one byte over", code, stdout, stderr)
-	code, stdout, stderr = runWithInput(t, repository, bytes.NewReader(padded(maxRelicDocumentBytes+1)),
-		"relic", "create", "--from-file", "-", "--json")
-	refused("standard input one byte over", code, stdout, stderr)
-	if code, stdout, _ := run(t, repository, "relic", "list", "--json"); code != 0 || !strings.Contains(stdout, `"data":[]`) {
-		t.Fatalf("relic list after the refusals = (%d, %q), want no relic", code, stdout)
+	if created := mustCreateRelic(t, repository, "--from-file", path); created.Relic.Title != "Archive plan" {
+		t.Fatalf("a padded file created %q", created.Relic.Title)
+	}
+	if created := mustCreateRelicWithInput(t, repository, string(padded(maxRelicDocumentBytes+1)), "--from-file", "-"); created.Relic.Title != "Archive plan" {
+		t.Fatalf("padded standard input created %q", created.Relic.Title)
 	}
 
-	if err := os.WriteFile(path, padded(maxRelicDocumentBytes), 0o644); err != nil {
+	// A document of exactly the limit without white space is read, and a body
+	// that large is then refused by the stored limit, as before. One byte more
+	// is refused by the document limit, from a file and from standard input.
+	grown := func(size int) []byte {
+		prefix := []byte(`"text":"`)
+		at := bytes.Index(document, prefix) + len(prefix)
+		filler := bytes.Repeat([]byte{'x'}, size-len(document))
+		return append(append(append(make([]byte, 0, size), document[:at]...), filler...), document[at:]...)
+	}
+	if err := os.WriteFile(path, grown(maxRelicDocumentBytes), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	created := mustCreateRelic(t, repository, "--from-file", path)
-	if created.Relic.Title != "Archive plan" {
-		t.Fatalf("a document exactly at the limit created %q", created.Relic.Title)
+	code, stdout, stderr = run(t, repository, "relic", "create", "--from-file", path, "--json")
+	refused("a file at the limit", code, stdout, stderr, "the body of part 1 is 67108434 bytes; the limit is 1048576 bytes")
+	if strings.Contains(stderr, "67108864") {
+		t.Fatalf("a file at the limit was refused by the document limit: %s", stderr)
+	}
+	if err := os.WriteFile(path, grown(maxRelicDocumentBytes+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr = run(t, repository, "relic", "create", "--from-file", path, "--json")
+	refused("a file one byte over", code, stdout, stderr, overLimit...)
+	code, stdout, stderr = runWithInput(t, repository, bytes.NewReader(grown(maxRelicDocumentBytes+1)),
+		"relic", "create", "--from-file", "-", "--json")
+	refused("standard input one byte over", code, stdout, stderr, overLimit...)
+
+	var listed []core.RelicSummary
+	mustRelic(t, repository, &listed, "list")
+	if len(listed) != 2 {
+		t.Fatalf("relic list after the refusals = %+v, want the two padded documents' relics", listed)
 	}
 }
 

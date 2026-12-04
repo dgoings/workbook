@@ -13,6 +13,9 @@ import (
 // not be read, so its links are not listed.
 const WarningRelicLinksUnread = "relic-links-unread"
 
+// WarningRelicUnread says that relic list left out relics it could not read.
+const WarningRelicUnread = "relic-unread"
+
 // WarningRelicLinkTargetsUnread says that the tasks a relic's links point at
 // could not be read, so links to removed tasks are not marked.
 const WarningRelicLinkTargetsUnread = "relic-link-targets-unread"
@@ -186,7 +189,7 @@ func (s RelicService) LinkedTo(ctx context.Context, target string, filter RelicL
 	}
 	taskID, err := s.Tasks.Resolve(ctx, s.Config, target)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, namedDamagedTask(err)
 	}
 	return s.LinkedToTask(ctx, taskID, filter)
 }

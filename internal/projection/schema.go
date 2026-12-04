@@ -1,6 +1,18 @@
 package projection
 
-// schemaVersion is bumped to 15 because an operation row now keeps the merge a
+// schemaVersion is bumped to 17 because an operation row now keeps its pack's
+// version in pack_version, so a chain rebuilt from the rows carries the
+// version Git stored rather than the one this build writes. A version 16 cache
+// has no column for it, so it is discarded and Git read again.
+//
+// Version 16 was bumped because a relic row now records when Git
+// could not follow the relic's history: history_truncation holds the
+// truncation as JSON, NULL for a history read whole, and the operation rows
+// hold the chain below it. A version 15 cache dropped every row of such a
+// relic and recorded nothing, so a reader could not tell a history cut short
+// from one never indexed; it is discarded and Git read again.
+//
+// Version 15 was bumped because an operation row now keeps the merge a
 // description.merge records. A version 14 cache can hold such a row without
 // it, which would replay as a corrupt merge, so it is discarded and Git read
 // again.
@@ -89,7 +101,7 @@ package projection
 // checkpoint and every recorded pack, where a missing column reads as
 // generation zero — a claim rather than an absence, and the one claim that must
 // never be made wrongly.
-const schemaVersion = "15"
+const schemaVersion = "17"
 
 const schema = `
 CREATE TABLE projection_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -134,7 +146,8 @@ CREATE TABLE relics (
   deleted INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
   part_count INTEGER NOT NULL, link_count INTEGER NOT NULL,
   conformance TEXT NOT NULL, schema_problem TEXT NOT NULL,
-  compacted_run TEXT, compacted_at TEXT, compacted_boundary TEXT, compacted_since TEXT
+  compacted_run TEXT, compacted_at TEXT, compacted_boundary TEXT, compacted_since TEXT,
+  history_truncation TEXT
 );
 CREATE INDEX relics_by_type ON relics (type, relic_id);
 CREATE TABLE relic_properties (
@@ -156,6 +169,7 @@ CREATE TABLE relic_operations (
   logical_clock INTEGER NOT NULL, history_generation TEXT NOT NULL,
   min_reader INTEGER NOT NULL, actor TEXT NOT NULL, wall_time TEXT NOT NULL,
   type TEXT NOT NULL, part TEXT NOT NULL, payload TEXT NOT NULL,
+  pack_version INTEGER NOT NULL,
   PRIMARY KEY (relic_id, chain_index, pack_index)
 );
 CREATE INDEX relic_operations_by_id ON relic_operations (operation_id);

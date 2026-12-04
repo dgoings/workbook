@@ -206,29 +206,45 @@ func relicCreateProperties(options []relicPropertyOption) (map[string]json.RawMe
 }
 
 // maxRelicDocumentBytes is the largest workbook.relic document relic create
-// --from-file reads. It is an input limit, not part of the stored format. It
-// holds the export of a relic of ordinary text at the stored limits with room
-// to spare:
+// --from-file reads, counted without the white space between values: the
+// bytes json.Compact would keep. It is an input limit, not part of the stored
+// format. It holds the export of a relic of ordinary text at the stored limits
+// with room to spare:
 //
 //	16 MiB of live bodies, which a document may carry as base64  22.4 MiB
 //	2,000 live parts with 16 KiB of fields each                 31.3 MiB
 //	64 KiB of properties                                         0.1 MiB
 //
-// which is under 54 MiB before the document's own punctuation, its links and
-// any indentation. Stored values are measured with their escapes, so the
-// fields and properties cannot grow on the way out. A text body can: it is a
-// JSON string, where relic export writes '<', '>' and '&' as themselves (see
-// writeRelicExport) but a quote, a backslash, a tab or a line break takes two
-// bytes, every other control character six, and U+2028 or U+2029 six for its
-// three. A relic whose bodies are mostly such characters, or one over a total
-// after two clones merged, can export to a document over this limit, which
-// --from-file then refuses with exit 5 like any other.
+// which is under 54 MiB before the document's own punctuation and its links.
+// The export's indentation is not counted. Stored values are measured with
+// their escapes, so the fields and properties cannot grow on the way out. A
+// text body can: it is a JSON string, where relic export writes '<', '>' and
+// '&' as themselves (see writeRelicExport) but a quote, a backslash, a tab or
+// a line break takes two bytes, every other control character six, and U+2028
+// or U+2029 six for its three. A relic whose bodies are mostly such
+// characters, or one over a total after two clones merged, can export to a
+// document over this limit, which --from-file then refuses with exit 5 like
+// any other.
 const maxRelicDocumentBytes = 64 * 1024 * 1024
 
+// maxRelicDocumentRawBytes is the most --from-file reads with the white space
+// counted, 2 GiB, so input that never ends is refused even when it is only
+// white space, which would never fill maxRelicDocumentBytes. Memory is held to
+// maxRelicDocumentBytes whatever this is; it bounds only the time spent
+// reading. It is a fixed multiple of maxRelicDocumentBytes chosen to hold the
+// export of every relic within the stored limits. relic export indents by two
+// spaces, so a line of it is at most 72 spaces deep: four levels of document
+// above a field or property value, and 32 inside it. The leanest lines it
+// writes are a list of one-item lists, such as [[1],[1]], nested near that
+// depth, where the four bytes "[1]," take three lines and about 55 times their
+// size. Only fields and properties nest, and they hold at most 31.4 MiB of a
+// document, so such an export is under 1.8 GiB; bodies and the rest of the
+// document add little indentation.
+const maxRelicDocumentRawBytes = 32 * maxRelicDocumentBytes
+
 // readRelicDocument reads and decodes the workbook.relic document at path, or
-// on standard input for "-". It reads at most one byte more than
-// maxRelicDocumentBytes, which is enough to know a document is too large, so
-// input that never ends is refused after a bounded read.
+// on standard input for "-", through readCompactRelicDocument, so input that
+// never ends is refused after a bounded read.
 func readRelicDocument(path string, stdin io.Reader) (core.RelicDocument, error) {
 	source, reader := "standard input", stdin
 	if path != "-" {
@@ -243,19 +259,104 @@ func readRelicDocument(path string, stdin io.Reader) (core.RelicDocument, error)
 		defer file.Close()
 		reader = file
 	}
-	content, err := io.ReadAll(io.LimitReader(reader, maxRelicDocumentBytes+1))
+	content, size, err := readCompactRelicDocument(reader, maxRelicDocumentBytes, maxRelicDocumentRawBytes)
 	if err != nil {
 		if path == "-" {
 			return core.RelicDocument{}, core.Wrap(core.CategoryOperational, "cannot read the relic document from standard input", err)
 		}
 		return core.RelicDocument{}, core.Wrap(core.CategoryOperational, "cannot read "+source, err)
 	}
-	if len(content) > maxRelicDocumentBytes {
+	switch size {
+	case relicDocumentOverLimit:
 		return core.RelicDocument{}, core.Errorf(core.CategoryValidation,
-			"the relic document from %s is more than %d bytes; the limit is %d bytes",
+			"the relic document from %s is more than %d bytes; the limit is %d bytes, counted without the white space between values",
 			source, maxRelicDocumentBytes, maxRelicDocumentBytes)
+	case relicDocumentOverRawLimit:
+		return core.RelicDocument{}, core.Errorf(core.CategoryValidation,
+			"the relic document from %s is more than %d bytes with its white space; the limit is %d bytes with white space between values and %d bytes without it",
+			source, int64(maxRelicDocumentRawBytes), int64(maxRelicDocumentRawBytes), maxRelicDocumentBytes)
 	}
 	return core.DecodeRelicDocument(content)
+}
+
+// relicDocumentSize is what readCompactRelicDocument found of a document's
+// size.
+type relicDocumentSize int
+
+const (
+	relicDocumentFits relicDocumentSize = iota
+	// relicDocumentOverLimit is more than the limit of bytes kept.
+	relicDocumentOverLimit
+	// relicDocumentOverRawLimit is more than the limit of bytes read.
+	relicDocumentOverRawLimit
+)
+
+// readCompactRelicDocument reads a JSON document and keeps it without the
+// white space between values: a space, tab, line feed or carriage return
+// outside a string. Every byte of a string is kept, and a backslash's next
+// byte is never taken for a closing quote. It reads at most one byte more
+// than limit kept, or one byte more than rawLimit read, which is enough to know
+// a document is too large, and returns what it kept so far with the size it
+// found. Memory is held to limit however much white space the input holds.
+//
+// It does not check the document. Input that is not JSON stays as invalid as
+// it was, so the checks after it refuse it in the same words: white space
+// between two bytes that could run together into one token, as in "[1 2]" or
+// "tru e", is kept as one space. The checks report a place in the document
+// by its path, never by a byte offset or a line, so the white space they no
+// longer see does not change what they say.
+func readCompactRelicDocument(reader io.Reader, limit, rawLimit int64) ([]byte, relicDocumentSize, error) {
+	var content []byte
+	input := io.LimitReader(reader, rawLimit+1)
+	buffer := make([]byte, 64*1024)
+	var read int64
+	// gap is white space seen since the last byte kept, and word that the
+	// last byte kept outside a string could run on into the next one.
+	inString, escaped, gap, word := false, false, false, false
+	for {
+		count, err := input.Read(buffer)
+		read += int64(count)
+		for _, b := range buffer[:count] {
+			switch {
+			case inString:
+				if escaped {
+					escaped = false
+				} else if b == '\\' {
+					escaped = true
+				} else if b == '"' {
+					inString = false
+				}
+			case b == ' ' || b == '\t' || b == '\n' || b == '\r':
+				gap = true
+				continue
+			case b == '"':
+				inString, word = true, false
+			case b == '{' || b == '}' || b == '[' || b == ']' || b == ',' || b == ':':
+				word = false
+			default:
+				if word && gap {
+					if content = append(content, ' '); int64(len(content)) > limit {
+						return content, relicDocumentOverLimit, nil
+					}
+				}
+				word = true
+			}
+			gap = false
+			content = append(content, b)
+			if int64(len(content)) > limit {
+				return content, relicDocumentOverLimit, nil
+			}
+		}
+		if read > rawLimit {
+			return content, relicDocumentOverRawLimit, nil
+		}
+		if err == io.EOF {
+			return content, relicDocumentFits, nil
+		}
+		if err != nil {
+			return nil, relicDocumentFits, err
+		}
+	}
 }
 
 func runRelicList(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
@@ -280,7 +381,7 @@ func runRelicList(ctx context.Context, args []string, cwd string, stdout, stderr
 	if flagGiven(flags, "linked-to") {
 		return runRelicListLinkedTo(ctx, service, *linkedTo, filter, *jsonMode, stdout, stderr)
 	}
-	summaries, err := service.List(ctx, filter)
+	summaries, unread, err := service.ListReadable(ctx, filter)
 	if err != nil {
 		return err
 	}
@@ -290,7 +391,7 @@ func runRelicList(ctx context.Context, args []string, cwd string, stdout, stderr
 			newer = append(newer, summary.ID)
 		}
 	}
-	warnings := newerWriterRelicWarnings(newer)
+	warnings := append(newerWriterRelicWarnings(newer), unreadRelicWarnings(unread)...)
 	if *jsonMode {
 		writeResultWithWarnings(stdout, "relic list", summaries, warnings)
 		return nil

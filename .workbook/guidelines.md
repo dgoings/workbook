@@ -1,4 +1,4 @@
-<!-- workbook:begin generator=v0.7.0-268-gf41cf942 sha256=1dffe38727e2080908452c7a204195915939c759f7eaec2af82906ad4cf85a70 -->
+<!-- workbook:begin generator=v0.7.0-340-gb795b3d5 sha256=bef051d23c50e8ae9e18b879906c314e3c97b10a0d4fdb4e05db7d602e3fa1b3 -->
 # Workbook guidelines
 
 Workbook tracks this project's tasks in Git refs under `refs/workbook/tasks/`
@@ -180,8 +180,9 @@ saved text) and `theirs` (the text that stands), such as:
 ```
 
 `base` is absent when the part had no body there, or a compaction dropped that
-version. A sync keeps your text at `parkedRef`, and lists other local changes
-it did not apply in `unapplied`; make them again after saving the body. A
+version. A sync keeps your text at `parkedRef` and still applies your other
+changes to the relic. `unapplied` lists your later saves of the same part,
+which were not applied either; the text of `ours` already holds them. A
 `relic update` that could not merge your file keeps nothing. When a relic change
 exits 8 this way, it recorded nothing, its other changes included; make it
 again after you resolve the body.
@@ -261,6 +262,7 @@ behind. Each type below shows its newest version;
   - Required properties: `status` (one of `draft`, `approved`, `in-progress`, `done`)
   - Part `section`: required fields `title`; body optional
   - Part `step`: required fields `title`; body optional
+  - Beyond those listed: part types no others; properties others allowed
 - `spec`, built-in `workbook:spec:1`
   - Title: Spec
   - Description: A design for one feature or change: titled sections, the decisions it makes and the questions it leaves open.
@@ -268,6 +270,7 @@ behind. Each type below shows its newest version;
   - Part `decision`: required fields `title`; body optional
   - Part `open-question`: required fields `title`; body optional
   - Part `section`: required fields `title`; body optional
+  - Beyond those listed: part types no others; properties others allowed
 
 ## Machine-readable output
 

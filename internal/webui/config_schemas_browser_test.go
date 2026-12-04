@@ -399,3 +399,170 @@ func TestBrowserSettingsSubPagesFitPhoneAndDesktopInBothSchemes(t *testing.T) {
 		}
 	}
 }
+
+// heldSchemaFetches is prepended to a page script after settingsHelpers: it
+// holds each request whose address and method holdWhen accepts until the test
+// lets it go, so the order answers arrive in is the test's.
+const heldSchemaFetches = `
+const held = [];
+let holdWhen = () => false;
+const realFetch = window.fetch;
+window.fetch = (url, options = {}) => {
+  const address = String(url);
+  const method = (options.method || "GET").toUpperCase();
+  if (!holdWhen(address, method)) return realFetch(url, options);
+  return new Promise((resolve, reject) => {
+    held.push({ address, method, release: () => realFetch(url, options).then(resolve, reject) });
+  });
+};
+const waitForHeld = (count) => waitFor(() => held.length >= count, count + " held requests");
+// Lets the held request for address go and waits for the page to have taken
+// its answer.
+const release = async (address) => {
+  const index = held.findIndex((request) => request.address.startsWith(address));
+  if (index < 0) throw new Error("nothing held for " + address);
+  const [request] = held.splice(index, 1);
+  await request.release();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+};
+`
+
+func TestBrowserSchemaEditorDropsAnOpenNobodyIsWaitingFor(t *testing.T) {
+	t.Parallel()
+	var result struct {
+		Typed, TypedHeading  string
+		Second, SecondTitle  string
+		Reversed, ReversedOf string
+		Returned             bool
+		ReturnedEditor       bool
+	}
+	openInBrowser(t, settingsBoard(t, newSchemaFake()), browserPage{Width: 1440, Height: 900, Path: "/config/relics", Script: settingsHelpers + heldSchemaFetches + `
+(async () => {
+  const openButton = (type) => document.querySelector("[data-schema-type=\"" + type + "\"] button");
+  const title = () => document.querySelector("[data-schema-editor] .admin-add__title").textContent;
+  holdWhen = (address, method) => method === "GET" && address.startsWith("/api/schemas/");
+  const result = {};
+
+  // An Open whose answer comes after New schema and typing.
+  await waitForSchemaList();
+  openButton("note").click();
+  await waitForHeld(1);
+  button("New schema").click();
+  await waitFor(() => document.querySelector("[data-schema-type-field]"), "the new schema form");
+  type(editorText(), "{\"typed\": true}");
+  await release("/api/schemas/note");
+  result.typed = editorText().value;
+  result.typedHeading = title();
+  button("Back to the list").click();
+  await waitFor(() => !document.querySelector("[data-schema-confirm]").hidden, "the question about the draft");
+  document.querySelector("[data-schema-discard]").click();
+
+  // Two Opens in a row, the first answer arriving last.
+  await waitForSchemaList();
+  openButton("note").click();
+  await waitForHeld(1);
+  openButton("spec").click();
+  await waitForHeld(2);
+  await release("/api/schemas/spec");
+  await release("/api/schemas/note");
+  result.second = editorText().value;
+  result.secondTitle = title();
+  button("Back to the list").click();
+
+  // The same, the second answer arriving last.
+  await waitForSchemaList();
+  openButton("spec").click();
+  await waitForHeld(1);
+  openButton("note").click();
+  await waitForHeld(2);
+  await release("/api/schemas/note");
+  await release("/api/schemas/spec");
+  result.reversed = editorText().value;
+  result.reversedOf = title();
+  button("Back to the list").click();
+
+  // An Open answered after leaving the sub-page and coming back.
+  await waitForSchemaList();
+  openButton("note").click();
+  await waitForHeld(1);
+  await clickSubLink("board", "/config/board");
+  await clickSubLink("relics", "/config/relics");
+  await waitForSchemaList();
+  await release("/api/schemas/note");
+  result.returned = Boolean(document.querySelector("[data-schema-list]"));
+  result.returnedEditor = Boolean(document.querySelector("[data-schema-editor]"));
+  return result;
+})()`}, &result)
+	if result.Typed != "{\"typed\": true}" || result.TypedHeading != "New schema" {
+		t.Errorf("a late Open after New schema left %q under %q", result.Typed, result.TypedHeading)
+	}
+	if result.SecondTitle != "Schema for spec" || result.Second != fakeSpecText {
+		t.Errorf("two Opens, the first answered last, left %q under %q", result.Second, result.SecondTitle)
+	}
+	if result.ReversedOf != "Schema for note" || result.Reversed != "{\n  \"title\": \"two\"\n}\n" {
+		t.Errorf("two Opens, the second answered last, left %q under %q", result.Reversed, result.ReversedOf)
+	}
+	if !result.Returned || result.ReturnedEditor {
+		t.Errorf("a late Open after coming back drew the list %t and the editor %t", result.Returned, result.ReturnedEditor)
+	}
+}
+
+func TestBrowserSchemaSaveFinishedAfterComingBackReportsInThePanel(t *testing.T) {
+	t.Parallel()
+	for _, refused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refused=%t", refused), func(t *testing.T) {
+			t.Parallel()
+			fake := newSchemaFake()
+			if refused {
+				fake.refuse = core.Errorf(core.CategoryStaleWrite, "the schema for spec has changed")
+			}
+			var result struct {
+				Waiting      []string
+				Status       []string
+				Kind         string
+				Rows         []struct{ Type, Version string }
+				EditorStatus bool
+			}
+			openInBrowser(t, settingsBoard(t, fake), browserPage{Width: 1440, Height: 900, Path: "/config/relics", Script: settingsHelpers + heldSchemaFetches + `
+(async () => {
+  const panelStatus = () => [...document.querySelectorAll("[data-schema-panel-status] p")].map((line) => line.textContent);
+  holdWhen = (address, method) => method === "POST";
+  // The built-in saved unchanged: nothing unsaved holds the person there.
+  await openType("spec");
+  button("Save").click();
+  await waitForHeld(1);
+  await clickSubLink("board", "/config/board");
+  await clickSubLink("relics", "/config/relics");
+  await waitForSchemaList();
+  const waiting = panelStatus();
+  await release("/api/schemas/spec");
+  await waitFor(() => !panelStatus().includes("Saving a relic schema."), "the save's outcome");
+  await waitFor(() => ` + fmt.Sprint(refused) + ` || schemaRows().some((row) => row.type === "spec" && row.version === "version 1"), "the new version listed");
+  return {
+    waiting, status: panelStatus(), kind: document.querySelector("[data-schema-panel-status]").dataset.kind,
+    rows: schemaRows(), editorStatus: Boolean(document.querySelector("[data-schema-editor-status]")),
+  };
+})()`}, &result)
+			if !slices.Equal(result.Waiting, []string{"Saving a relic schema."}) {
+				t.Errorf("coming back during the save said %q", result.Waiting)
+			}
+			if result.EditorStatus {
+				t.Errorf("the editor came back after the save finished")
+			}
+			if refused {
+				if result.Kind != "error" || !slices.Equal(result.Status, []string{"the schema for spec has changed"}) {
+					t.Errorf("a refused save said %q (%s)", result.Status, result.Kind)
+				}
+				return
+			}
+			if result.Kind != "" || len(result.Status) == 0 || result.Status[0] != "Saved spec version 1." {
+				t.Errorf("a save said %q (%s)", result.Status, result.Kind)
+			}
+			if !slices.ContainsFunc(result.Rows, func(row struct{ Type, Version string }) bool {
+				return row.Type == "spec" && row.Version == "version 1"
+			}) {
+				t.Errorf("rows after the save = %+v", result.Rows)
+			}
+		})
+	}
+}

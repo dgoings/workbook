@@ -28,6 +28,10 @@
       // what to do once the person lets it go.
       let schemaLeaving = null;
       let schemaReadGeneration = 0;
+      // Which Open the person is waiting for. A newer Open, New schema and
+      // leaving the sub-page each move it on, so an answer that arrives after
+      // them is dropped instead of replacing what is on screen.
+      let schemaOpenGeneration = 0;
       const schemaSendingMessage = "Saving a relic schema.";
       const schemaWritable = Boolean(schemaPanel) && schemaPanel.dataset.schemaWritable === "true";
       const schemaLimit = schemaPanel ? Number(schemaPanel.dataset.schemaLimit) || 0 : 0;
@@ -146,14 +150,17 @@
         return payload.schema;
       }
       async function openSchema(relicType) {
+        const generation = ++schemaOpenGeneration;
         schemaReport("", "Reading the schema for " + relicType + ".");
         let view = null;
         try {
           view = await readSchemaVersion(relicType, 0);
         } catch (error) {
+          if (generation !== schemaOpenGeneration) return;
           schemaReport("error", error instanceof Error ? error.message : "The schema could not be read.");
           return;
         }
+        if (generation !== schemaOpenGeneration) return;
         clearSchemaReport();
         // A type with only its built-in starts from the built-in's text, so a
         // project can save its own by changing what is there.
@@ -165,6 +172,7 @@
         if (schemaEditor && schemaEditor.textarea) schemaEditor.textarea.focus();
       }
       function newSchema() {
+        schemaOpenGeneration++;
         clearSchemaReport();
         schemaEditor = {
           type: "", view: null, original: "", expected: "", older: null, creating: true,
@@ -254,20 +262,34 @@
         }
         schemaBusy = false;
         applyConfigBusy();
+        // The outcome goes beside the editor that sent it while that editor is
+        // on screen. Once the person has left it, and perhaps left the
+        // sub-page and come back to the sending message, the outcome goes to
+        // the panel's own status instead, and the list is read again.
+        const onScreen = schemaEditor === editor;
+        const report = (kind, message, warnings = []) => {
+          if (onScreen) {
+            schemaEditorReport(kind, message, warnings);
+          } else if (schemaPanel && !schemaPanel.hidden) {
+            schemaReport(kind, message, warnings);
+          }
+        };
         if (!answer) {
-          schemaEditorReport("error", "This schema could not be sent. Nothing was saved, and your text is still here.");
+          report("error", onScreen
+            ? "This schema could not be sent. Nothing was saved, and your text is still here."
+            : "The schema for " + relicType + " could not be sent. Nothing was saved.");
           return;
         }
         const payload = answer.payload;
         if (!answer.applied) {
           // The text stays exactly as it was; only the reason is drawn.
-          schemaEditorReport("error", payload.error && payload.error.message
+          report("error", payload.error && payload.error.message
             ? payload.error.message
             : "This schema was not saved. " + unexplainedRefusal(answer.response, 0));
           return;
         }
         const saved = payload.schema;
-        if (schemaEditor === editor) {
+        if (onScreen) {
           // The editor now holds what is stored, which is the version a save
           // of the same text would find again.
           editor.type = saved.type;
@@ -287,18 +309,24 @@
             : behind + (behind === 1 ? " " + saved.type + " relic is" : " " + saved.type + " relics are") +
               " behind it; workbook relic migrate moves them to it."
         ].concat((payload.warnings || []).map((warning) => warning.message));
-        schemaEditorReport("", payload.changed
+        report("", payload.changed
           ? "Saved " + schemaVersionName(saved) + "."
           : schemaVersionName(saved) + " already holds this schema, so nothing new was saved.", lines);
         readSchemaListQuietly();
       }
       // The list again after a save, so going back to it shows the new
-      // version; it says nothing unless it fails.
+      // version, and a list already on screen is drawn again; it says nothing
+      // unless it fails.
       async function readSchemaListQuietly() {
+        const generation = schemaReadGeneration;
         try {
           const response = await fetch("/api/schemas", { cache: "no-store" });
           const payload = await answerDocument(response);
-          if (response.ok && payload && Array.isArray(payload.schemas)) schemaList = payload.schemas;
+          if (generation !== schemaReadGeneration) return;
+          if (response.ok && payload && Array.isArray(payload.schemas)) {
+            schemaList = payload.schemas;
+            if (!schemaEditor && schemaPanel && !schemaPanel.hidden) renderSchemaPanel();
+          }
         } catch (_) {
           // The list is read again on the next visit.
         }
@@ -530,6 +558,7 @@
       }
       function leaveSchemaSection() {
         schemaReadGeneration++;
+        schemaOpenGeneration++;
         schemaEditor = null;
         schemaLeaving = null;
         schemaList = null;

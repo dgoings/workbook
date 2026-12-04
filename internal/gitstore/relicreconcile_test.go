@@ -63,6 +63,14 @@ func relicHistoryFrom(
 	return tip
 }
 
+// firstConflict is the first conflict the replay met, or nil.
+func (outcome relicReconcileOutcome) firstConflict() *core.RelicConflict {
+	if len(outcome.Conflicts) == 0 {
+		return nil
+	}
+	return &outcome.Conflicts[0]
+}
+
 func relicTombstone(operationNumber int) core.RelicOperation {
 	return core.RelicOperation{ID: relicTestID(operationNumber), Type: core.RelicOperationTombstone}
 }
@@ -193,7 +201,7 @@ func TestReplayedRelicHistoryIsValid(t *testing.T) {
 		relicID := scenario.root.Record.State.RelicID
 		outcome := replayDivergedSnapshots(t, repo, config, scenario.local, scenario.remote)
 		requireReplayed(t, outcome)
-		if outcome.Conflict != nil || outcome.Replayed != 1 || outcome.Skipped != 0 || outcome.ParkedHead != "" {
+		if outcome.firstConflict() != nil || outcome.Replayed != 1 || outcome.Skipped != 0 || outcome.ParkedHead != "" {
 			t.Fatalf("outcome = %+v, want one pack replayed and nothing parked", outcome)
 		}
 		if parents := relicParents(t, repo, outcome.Next); len(parents) != 1 || parents[0] != scenario.remote.Head {
@@ -264,7 +272,10 @@ func TestReplayReadsNoBodyText(t *testing.T) {
 	}
 }
 
-func TestReplayStopsOnTheSameBodyAndKeepsBothTexts(t *testing.T) {
+// TestReplayKeepsBothTextsOfTheSameBody has both sides save one part's body
+// from the same version. The local save is written onto the remote tip and
+// not applied, the remote's text stands, and the conflict holds all three.
+func TestReplayKeepsBothTextsOfTheSameBody(t *testing.T) {
 	t.Parallel()
 	forBothRelicFormats(t, func(t *testing.T, repo *Repository, config core.ProjectConfig) {
 		p := relicTestPartNumbered(1).withBody("md", []byte("shared text\n"))
@@ -275,7 +286,7 @@ func TestReplayStopsOnTheSameBodyAndKeepsBothTexts(t *testing.T) {
 
 		outcome := replayDivergedSnapshots(t, repo, config, local, remote)
 		requireReplayed(t, outcome)
-		conflict := outcome.Conflict
+		conflict := outcome.firstConflict()
 		if conflict == nil || conflict.Type != core.RelicConflictBody || conflict.Part != p.id || conflict.Body == nil || conflict.Body.Base == nil {
 			t.Fatalf("conflict = %+v, want a body conflict on part %s with three versions", conflict, p.id)
 		}
@@ -300,13 +311,19 @@ func TestReplayStopsOnTheSameBodyAndKeepsBothTexts(t *testing.T) {
 				t.Fatalf("%s = %+v, want %+v", check.name, check.got, want)
 			}
 		}
-		if conflict.Unreplayed != 1 || outcome.Replayed != 0 {
-			t.Fatalf("unreplayed = %d, replayed = %d; want 1 and 0", conflict.Unreplayed, outcome.Replayed)
+		if conflict.Unreplayed != 0 || len(conflict.Unapplied) != 0 || outcome.Replayed != 1 || len(outcome.Conflicts) != 1 {
+			t.Fatalf("outcome = %+v, want the one pack written, nothing unreplayed or unapplied, and one conflict", outcome)
 		}
-		if outcome.Next != remote.Head || outcome.ParkedHead != local.Head {
-			t.Fatalf("next = %s, parked = %s; want the remote tip %s and the local tip %s",
-				outcome.Next, outcome.ParkedHead, remote.Head, local.Head)
+		if parents := relicParents(t, repo, outcome.Next); len(parents) != 1 || parents[0] != remote.Head || outcome.ParkedHead != local.Head {
+			t.Fatalf("next's parents = %v, parked = %s; want the remote tip %s and the local tip %s",
+				parents, outcome.ParkedHead, remote.Head, local.Head)
 		}
+		// The save is in the history, as a save the fold did not apply.
+		written := relicCommitAt(t, repo, config, root.Record.State.RelicID, outcome.Next)
+		if len(written.Operation.Operations) != 1 || written.Operation.Operations[0].ID != relicTestID(101) {
+			t.Fatalf("written pack = %+v, want the local save", written.Operation)
+		}
+		assertReplayedHistory(t, repo, config, root.Record.State.RelicID, outcome.Next)
 		if got, want := gitOutput(t, repo, "rev-parse", outcome.Next+bodyPath), gitOutput(t, repo, "rev-parse", remote.Head+bodyPath); got != want {
 			t.Fatalf("the body at the next tip is %s, want the remote's %s", got, want)
 		}
@@ -326,7 +343,7 @@ func TestReplayTreatsIdenticalBodiesAsAgreement(t *testing.T) {
 	requireReplayed(t, outcome)
 	// The local save changes nothing once the two sides agree, so no commit
 	// records it.
-	if outcome.Conflict != nil || outcome.ParkedHead != "" || outcome.Skipped != 1 || outcome.Next != remote.Head {
+	if outcome.firstConflict() != nil || outcome.ParkedHead != "" || outcome.Skipped != 1 || outcome.Next != remote.Head {
 		t.Fatalf("outcome = %+v, want no conflict and the pack skipped", outcome)
 	}
 	part, _ := relicCommitAt(t, repo, config, root.Record.State.RelicID, outcome.Next).Record.State.Relic.Part(p.id)
@@ -336,7 +353,50 @@ func TestReplayTreatsIdenticalBodiesAsAgreement(t *testing.T) {
 	assertReplayedHistory(t, repo, config, root.Record.State.RelicID, outcome.Next)
 }
 
-func TestReplayStopsAtTheFirstConflictAndKeepsEarlierPacks(t *testing.T) {
+// TestASaveOnAnIdenticalSaveReplaysAsAnOrdinarySave has both sides save the
+// same text to one part, and the local side save again on top of its own
+// save before it synchronizes. The second save started from the text that
+// stands, so it replays as an ordinary save rebased onto origin's version: no
+// conflict and no merge.
+func TestASaveOnAnIdenticalSaveReplaysAsAnOrdinarySave(t *testing.T) {
+	t.Parallel()
+	repo, config := relicRepository(t, testrepo.FormatSHA1)
+	p := relicTestPartNumbered(1).withBody("md", []byte("shared text\n"))
+	root := writeRelicRoot(t, repo, config, p)
+	relicID := root.Record.State.RelicID
+	same, after := []byte("the same new text\n"), []byte("the same new text\nand a line saved after it\n")
+	local := relicHistoryFrom(t, repo, config, root,
+		relicOps(relicBodySet(101, p.id, p.id, same)).withBody(p.id, same),
+		relicOps(relicBodySet(102, p.id, relicTestID(101), after)).withBody(p.id, after))
+	remote := relicHistoryFrom(t, repo, config, root, relicOps(relicBodySet(201, p.id, p.id, same)).withBody(p.id, same))
+
+	outcome := replayDivergedSnapshots(t, repo, config, local, remote)
+	requireReplayed(t, outcome)
+	if outcome.firstConflict() != nil || outcome.ParkedHead != "" || outcome.Skipped != 1 || outcome.Replayed != 1 || len(outcome.Warnings) != 0 {
+		t.Fatalf("outcome = %+v, want no conflict, the identical save skipped, the second save replayed and no warning", outcome)
+	}
+	next := relicCommitAt(t, repo, config, relicID, outcome.Next)
+	if len(next.Operation.Operations) != 1 {
+		t.Fatalf("replayed pack = %+v, want the second save alone and no merge", next.Operation)
+	}
+	save := next.Operation.Operations[0]
+	if save.ID != relicTestID(102) || save.Type != core.RelicOperationPartBodySet || save.Body.Base != relicTestID(201) {
+		t.Fatalf("replayed save = %+v, want %s rebased onto origin's version %s", save, relicTestID(102), relicTestID(201))
+	}
+	part, _ := next.Record.State.Relic.Part(p.id)
+	if part.Body == nil || part.Body.Version != relicTestID(102) {
+		t.Fatalf("body at the next tip = %+v, want the second save's version %s", part.Body, relicTestID(102))
+	}
+	if got := string(relicBlob(t, repo, outcome.Next+":parts/"+p.id+"/body")); got != string(after) {
+		t.Fatalf("body at the next tip = %q, want %q", got, after)
+	}
+	assertReplayedHistory(t, repo, config, relicID, outcome.Next)
+}
+
+// TestReplayGoesOnPastABodyConflict replays a title, a conflicting body save
+// and a property: the title and the property apply around the save, which is
+// written and not applied.
+func TestReplayGoesOnPastABodyConflict(t *testing.T) {
 	t.Parallel()
 	repo, config := relicRepository(t, testrepo.FormatSHA1)
 	p := relicTestPartNumbered(1).withBody("md", []byte("shared text\n"))
@@ -351,23 +411,27 @@ func TestReplayStopsAtTheFirstConflictAndKeepsEarlierPacks(t *testing.T) {
 
 	outcome := replayDivergedSnapshots(t, repo, config, local, remote)
 	requireReplayed(t, outcome)
-	if outcome.Conflict == nil || outcome.Conflict.Type != core.RelicConflictBody || outcome.Conflict.Unreplayed != 2 {
-		t.Fatalf("conflict = %+v, want a body conflict with two packs unreplayed", outcome.Conflict)
+	if outcome.firstConflict() == nil || outcome.firstConflict().Type != core.RelicConflictBody || outcome.firstConflict().Unreplayed != 0 {
+		t.Fatalf("conflict = %+v, want a body conflict with nothing unreplayed", outcome.firstConflict())
 	}
-	if outcome.Replayed != 1 || outcome.ParkedHead != local.Head {
-		t.Fatalf("replayed = %d, parked = %s; want 1 and the local tip %s", outcome.Replayed, outcome.ParkedHead, local.Head)
+	if outcome.Replayed != 3 || outcome.ParkedHead != local.Head {
+		t.Fatalf("replayed = %d, parked = %s; want 3 and the local tip %s", outcome.Replayed, outcome.ParkedHead, local.Head)
 	}
-	if parents := relicParents(t, repo, outcome.Next); len(parents) != 1 || parents[0] != remote.Head {
-		t.Fatalf("next tip's parents = %v, want the remote tip %s", parents, remote.Head)
+	chain := strings.Fields(gitOutput(t, repo, "rev-list", "--first-parent", outcome.Next))
+	if len(chain) < 4 || chain[3] != remote.Head {
+		t.Fatalf("next tip's history = %v, want three commits on the remote tip %s", chain, remote.Head)
 	}
 	next := relicCommitAt(t, repo, config, relicID, outcome.Next)
 	if next.Record.State.Relic.Title != "The title from here" {
 		t.Fatalf("title at the next tip = %q, want the local one", next.Record.State.Relic.Title)
 	}
-	if _, set := next.Record.State.Relic.Properties["owner"]; set {
-		t.Fatalf("the property after the conflict was replayed: %v", next.Record.State.Relic.Properties)
+	if got := string(next.Record.State.Relic.Properties["owner"]); got != `"here"` {
+		t.Fatalf("the property after the conflict = %s, want it applied", got)
 	}
-	if conflict := outcome.Conflict.Body; conflict == nil || conflict.Ours.Version != relicTestID(102) || conflict.Theirs.Version != relicTestID(201) {
+	if part, _ := next.Record.State.Relic.Part(p.id); part.Body == nil || part.Body.Version != relicTestID(201) {
+		t.Fatalf("body at the next tip = %+v, want the remote's version", part.Body)
+	}
+	if conflict := outcome.firstConflict().Body; conflict == nil || conflict.Ours.Version != relicTestID(102) || conflict.Theirs.Version != relicTestID(201) {
 		t.Fatalf("body conflict = %+v, want ours %s and theirs %s", conflict, relicTestID(102), relicTestID(201))
 	}
 	assertReplayedHistory(t, repo, config, relicID, outcome.Next)
@@ -382,7 +446,7 @@ func TestReplayOntoADeletedRelicIsATombstoneConflict(t *testing.T) {
 
 	outcome := replayDivergedSnapshots(t, repo, config, local, remote)
 	requireReplayed(t, outcome)
-	conflict := outcome.Conflict
+	conflict := outcome.firstConflict()
 	if conflict == nil || conflict.Type != core.RelicConflictTombstone || conflict.Tombstone == nil ||
 		conflict.Tombstone.OperationID != relicTestID(101) || conflict.Tombstone.Operation != core.RelicOperationTitleSet {
 		t.Fatalf("conflict = %+v, want a tombstone conflict naming title.set %s", conflict, relicTestID(101))
@@ -392,14 +456,14 @@ func TestReplayOntoADeletedRelicIsATombstoneConflict(t *testing.T) {
 	}
 }
 
-// requireUnapplied asserts a stopped replay's list of the other local
-// operations it did not apply.
+// requireUnapplied asserts the first conflict's list of the other local
+// operations the replay did not apply.
 func requireUnapplied(t *testing.T, outcome relicReconcileOutcome, want ...core.RelicUnappliedOperation) {
 	t.Helper()
-	if outcome.Conflict == nil {
+	if outcome.firstConflict() == nil {
 		t.Fatalf("outcome = %+v, want a conflict", outcome)
 	}
-	got := outcome.Conflict.Unapplied
+	got := outcome.firstConflict().Unapplied
 	if len(got) != len(want) {
 		t.Fatalf("unapplied = %+v, want %+v", got, want)
 	}
@@ -414,45 +478,57 @@ func unappliedAt(operation core.RelicOperation, commit core.RelicSnapshot) core.
 	return core.RelicUnappliedOperation{OperationID: operation.ID, Operation: operation.Type, Commit: commit.Head}
 }
 
-func TestABodyConflictNamesTheOtherLocalChanges(t *testing.T) {
+// TestABodyConflictAppliesTheOtherLocalChanges has the other local changes
+// beside a conflicting save, in its command or a later one, applied and none
+// of them listed as unapplied.
+func TestABodyConflictAppliesTheOtherLocalChanges(t *testing.T) {
 	t.Parallel()
 	repo, config := relicRepository(t, testrepo.FormatSHA1)
 	p := relicTestPartNumbered(1).withBody("md", []byte("shared text\n"))
 	root := writeRelicRoot(t, repo, config, p)
+	relicID := root.Record.State.RelicID
 	ours, theirs := []byte("saved here\n"), []byte("saved there\n")
 	remote := relicHistoryFrom(t, repo, config, root, relicOps(relicBodySet(201, p.id, p.id, theirs)).withBody(p.id, theirs))
+	applied := func(t *testing.T, outcome relicReconcileOutcome, title string, owner bool) {
+		t.Helper()
+		requireReplayed(t, outcome)
+		if len(outcome.Conflicts) != 1 || outcome.Conflicts[0].Type != core.RelicConflictBody || outcome.Conflicts[0].Unreplayed != 0 {
+			t.Fatalf("conflicts = %+v, want one body conflict with nothing unreplayed", outcome.Conflicts)
+		}
+		requireUnapplied(t, outcome)
+		relic := relicCommitAt(t, repo, config, relicID, outcome.Next).Record.State.Relic
+		if relic.Title != title {
+			t.Fatalf("title = %q, want %q", relic.Title, title)
+		}
+		if _, set := relic.Properties["owner"]; set != owner {
+			t.Fatalf("properties = %v, want owner set %v", relic.Properties, owner)
+		}
+		assertReplayedHistory(t, repo, config, relicID, outcome.Next)
+	}
 
 	t.Run("in the same command", func(t *testing.T) {
-		body, property, title := relicBodySet(101, p.id, p.id, ours), relicPropertySet(102, "owner", "here"), relicTitleSet(103, "Lost title")
+		body, property, title := relicBodySet(101, p.id, p.id, ours), relicPropertySet(102, "owner", "here"), relicTitleSet(103, "Kept title")
 		local := relicHistoryFrom(t, repo, config, root, relicOps(body, property, title).withBody(p.id, ours))
-		outcome := replayDivergedSnapshots(t, repo, config, local, remote)
-		requireReplayed(t, outcome)
-		if outcome.Conflict.Type != core.RelicConflictBody || outcome.Conflict.Unreplayed != 1 {
-			t.Fatalf("conflict = %+v, want a body conflict with one pack unreplayed", outcome.Conflict)
-		}
-		requireUnapplied(t, outcome, unappliedAt(property, local), unappliedAt(title, local))
+		applied(t, replayDivergedSnapshots(t, repo, config, local, remote), "Kept title", true)
 	})
 
 	t.Run("in a later command", func(t *testing.T) {
-		body, title := relicBodySet(111, p.id, p.id, ours), relicTitleSet(112, "Lost title")
+		body, title := relicBodySet(111, p.id, p.id, ours), relicTitleSet(112, "Kept title")
 		first := relicHistoryFrom(t, repo, config, root, relicOps(body).withBody(p.id, ours))
 		local := relicHistoryFrom(t, repo, config, first, relicOps(title))
-		outcome := replayDivergedSnapshots(t, repo, config, local, remote)
-		requireReplayed(t, outcome)
-		if outcome.Conflict.Type != core.RelicConflictBody || outcome.Conflict.Unreplayed != 2 {
-			t.Fatalf("conflict = %+v, want a body conflict with two packs unreplayed", outcome.Conflict)
-		}
-		requireUnapplied(t, outcome, unappliedAt(title, local))
+		applied(t, replayDivergedSnapshots(t, repo, config, local, remote), "Kept title", false)
 	})
 
-	t.Run("not one the remote already holds", func(t *testing.T) {
-		body, title, property := relicBodySet(121, p.id, p.id, ours), relicTitleSet(122, "Lost title"), relicPropertySet(123, "owner", "here")
+	t.Run("beside one the remote already holds", func(t *testing.T) {
+		body, title, property := relicBodySet(121, p.id, p.id, ours), relicTitleSet(122, "Kept title"), relicPropertySet(123, "owner", "here")
 		first := relicHistoryFrom(t, repo, config, root, relicOps(body, title).withBody(p.id, ours))
 		local := relicHistoryFrom(t, repo, config, first, relicOps(property))
 		holding := relicHistoryFrom(t, repo, config, remote, relicOps(property))
 		outcome := replayDivergedSnapshots(t, repo, config, local, holding)
-		requireReplayed(t, outcome)
-		requireUnapplied(t, outcome, unappliedAt(title, first))
+		applied(t, outcome, "Kept title", true)
+		if outcome.Skipped != 1 {
+			t.Fatalf("skipped = %d, want the held pack skipped", outcome.Skipped)
+		}
 	})
 }
 
@@ -467,7 +543,7 @@ func TestATombstoneConflictNamesTheOtherLocalChanges(t *testing.T) {
 
 	outcome := replayDivergedSnapshots(t, repo, config, local, remote)
 	requireReplayed(t, outcome)
-	conflict := outcome.Conflict
+	conflict := outcome.firstConflict()
 	if conflict == nil || conflict.Type != core.RelicConflictTombstone || conflict.Tombstone == nil ||
 		conflict.Tombstone.OperationID != title.ID || conflict.Unreplayed != 2 {
 		t.Fatalf("conflict = %+v, want a tombstone conflict naming %s with two packs unreplayed", conflict, title.ID)
@@ -485,7 +561,7 @@ func TestReplayingADeletionOverAnEditDeletes(t *testing.T) {
 
 	outcome := replayDivergedSnapshots(t, repo, config, local, remote)
 	requireReplayed(t, outcome)
-	if outcome.Conflict != nil || outcome.Replayed != 1 || outcome.ParkedHead != "" {
+	if outcome.firstConflict() != nil || outcome.Replayed != 1 || outcome.ParkedHead != "" {
 		t.Fatalf("outcome = %+v, want the deletion replayed", outcome)
 	}
 	relic := relicCommitAt(t, repo, config, relicID, outcome.Next).Record.State.Relic
@@ -507,7 +583,7 @@ func TestReplayCombinedFieldsOverTheTotalApplyAndWarn(t *testing.T) {
 
 		outcome := replayDivergedSnapshots(t, repo, config, local, remote)
 		requireReplayed(t, outcome)
-		if outcome.Conflict != nil || outcome.Replayed != 1 {
+		if outcome.firstConflict() != nil || outcome.Replayed != 1 {
 			t.Fatalf("outcome = %+v, want the field replayed without a conflict", outcome)
 		}
 		fields := relicFieldsAt(t, repo, outcome.Next, p.id)
@@ -549,7 +625,7 @@ func TestReplayGrowingFieldsAlreadyOverTheTotalWarns(t *testing.T) {
 
 	outcome := replayDivergedSnapshots(t, repo, config, local, remote)
 	requireReplayed(t, outcome)
-	if outcome.Conflict != nil || outcome.Replayed != 1 {
+	if outcome.firstConflict() != nil || outcome.Replayed != 1 {
 		t.Fatalf("outcome = %+v, want the field replayed without a conflict", outcome)
 	}
 	if len(outcome.Warnings) != 1 || outcome.Warnings[0].Code != core.WarningRelicOverLimit ||
@@ -574,7 +650,7 @@ func TestReplayNeverRecordsAnOperationTwice(t *testing.T) {
 
 	outcome := replayDivergedSnapshots(t, repo, config, local, remote)
 	requireReplayed(t, outcome)
-	if outcome.Conflict != nil || outcome.Skipped != 1 || outcome.Replayed != 1 {
+	if outcome.firstConflict() != nil || outcome.Skipped != 1 || outcome.Replayed != 1 {
 		t.Fatalf("outcome = %+v, want one pack skipped and one replayed", outcome)
 	}
 	assertReplayedHistory(t, repo, config, relicID, outcome.Next)
@@ -583,7 +659,7 @@ func TestReplayNeverRecordsAnOperationTwice(t *testing.T) {
 	// held already, and nothing is written.
 	again := replayDiverged(t, repo, config, relicID, local.Head, outcome.Next)
 	requireReplayed(t, again)
-	if again.Next != outcome.Next || again.Skipped != 2 || again.Replayed != 0 || again.Conflict != nil {
+	if again.Next != outcome.Next || again.Skipped != 2 || again.Replayed != 0 || again.firstConflict() != nil {
 		t.Fatalf("retry outcome = %+v, want both packs skipped and the same tip %s", again, outcome.Next)
 	}
 }
@@ -603,10 +679,10 @@ func TestReplayKeepsTheStoredBodyFormatWhenComparing(t *testing.T) {
 
 	outcome := replayDivergedSnapshots(t, repo, config, local, remote)
 	requireReplayed(t, outcome)
-	if outcome.Conflict == nil || outcome.Conflict.Type != core.RelicConflictBody || outcome.Conflict.Part != p.id {
-		t.Fatalf("conflict = %+v, want a body conflict on part %s", outcome.Conflict, p.id)
+	if outcome.firstConflict() == nil || outcome.firstConflict().Type != core.RelicConflictBody || outcome.firstConflict().Part != p.id {
+		t.Fatalf("conflict = %+v, want a body conflict on part %s", outcome.firstConflict(), p.id)
 	}
-	if body := outcome.Conflict.Body; body.Ours.Object != body.Theirs.Object || body.Ours.Format != "txt" || body.Theirs.Format != "md" {
+	if body := outcome.firstConflict().Body; body.Ours.Object != body.Theirs.Object || body.Ours.Format != "txt" || body.Theirs.Format != "md" {
 		t.Fatalf("body conflict = %+v, want the same blob under txt and md", body)
 	}
 }
@@ -640,7 +716,7 @@ func TestReplayKeepsARemovedPartRemovedAndWarns(t *testing.T) {
 
 			outcome := replayDivergedSnapshots(t, repo, config, local, remote)
 			requireReplayed(t, outcome)
-			if outcome.Conflict != nil || outcome.Replayed != 1 {
+			if outcome.firstConflict() != nil || outcome.Replayed != 1 {
 				t.Fatalf("outcome = %+v, want the local pack replayed", outcome)
 			}
 			part, _ := relicCommitAt(t, repo, config, relicID, outcome.Next).Record.State.Relic.Part(p.id)
@@ -669,7 +745,7 @@ func TestReplaySkipsOperationsTheOtherSideAlreadyHolds(t *testing.T) {
 
 	outcome := replayDivergedSnapshots(t, repo, config, local, remote)
 	requireReplayed(t, outcome)
-	if outcome.Skipped != 1 || outcome.Replayed != 0 || outcome.Next != remote.Head || outcome.ParkedHead != "" || outcome.Conflict != nil {
+	if outcome.Skipped != 1 || outcome.Replayed != 0 || outcome.Next != remote.Head || outcome.ParkedHead != "" || outcome.firstConflict() != nil {
 		t.Fatalf("outcome = %+v, want the pack skipped and the remote tip %s next", outcome, remote.Head)
 	}
 }
@@ -691,7 +767,7 @@ func TestAReplayThatCannotFoldMovesNothing(t *testing.T) {
 	if outcome.Err == nil || !strings.HasPrefix(outcome.Err.Error(), "relic "+relicID) {
 		t.Fatalf("outcome = %+v, want an error naming relic %s", outcome, relicID)
 	}
-	if outcome.Next != "" || outcome.ParkedHead != "" || outcome.Conflict != nil {
+	if outcome.Next != "" || outcome.ParkedHead != "" || outcome.firstConflict() != nil {
 		t.Fatalf("outcome = %+v, want nothing to move", outcome)
 	}
 }
@@ -756,7 +832,7 @@ func TestReplayMergesAStaleSaveDeterministically(t *testing.T) {
 		relicID := root.Record.State.RelicID
 		outcome := replayDivergedSnapshots(t, repo, config, local, remote)
 		requireReplayed(t, outcome)
-		if outcome.Conflict != nil || outcome.Replayed != 1 || len(outcome.Warnings) != 1 ||
+		if outcome.firstConflict() != nil || outcome.Replayed != 1 || len(outcome.Warnings) != 1 ||
 			outcome.Warnings[0].Code != core.WarningRelicBodyMerged {
 			t.Fatalf("outcome = %+v, want one merged pack and its warning", outcome)
 		}
@@ -792,8 +868,8 @@ func TestReplayReadsBodiesOnlyForAMerge(t *testing.T) {
 	outcome := replayDivergedSnapshots(t, repo, config, local, remote)
 	repo.relicObjectObserver = nil
 	requireReplayed(t, outcome)
-	if outcome.Conflict != nil {
-		t.Fatalf("conflict = %+v", outcome.Conflict)
+	if outcome.firstConflict() != nil {
+		t.Fatalf("conflict = %+v", outcome.firstConflict())
 	}
 	bodies := map[string]bool{}
 	for _, commit := range []string{root.Head, local.Head, remote.Head} {
@@ -838,20 +914,31 @@ func TestSaveFromACompactedVersionIsBaseDropped(t *testing.T) {
 		summary, _ := checkpoint.Operation.Checkpoint()
 
 		requests := observeRelicObjects(repo)
-		outcome := repo.replayAcrossGenerations(ctx, config, relicReconcileRequest{RelicID: relicID, Local: local.Head, Remote: remote.Head},
-			[]string{retired.Head, local.Head}, []core.RelicOperationPack{checkpoint.Operation, remote.Operation}, summary.CompactedOperations)
+		objects := repo.newRelicReplayObjects()
+		defer objects.close()
+		outcome := repo.replayAcrossGenerations(ctx, objects, config, relicReconcileRequest{RelicID: relicID, Local: local.Head, Remote: remote.Head},
+			[]string{retired.Head, local.Head}, []core.RelicOperationPack{checkpoint.Operation, remote.Operation}, summary.CompactedOperations, false)
 		repo.relicObjectObserver = nil
-		if outcome.Err != nil || outcome.Conflict == nil || outcome.Conflict.Type != core.RelicConflictBody ||
-			outcome.Conflict.Body == nil || outcome.Conflict.Body.Reason != core.RelicMergeBaseDropped {
+		if outcome.Err != nil || outcome.firstConflict() == nil || outcome.firstConflict().Type != core.RelicConflictBody ||
+			outcome.firstConflict().Body == nil || outcome.firstConflict().Body.Reason != core.RelicMergeBaseDropped {
 			t.Fatalf("outcome = %+v, want a base-dropped body conflict", outcome)
 		}
-		if outcome.Next != remote.Head || outcome.ParkedHead != local.Head {
-			t.Fatalf("next %s parked %s, want %s and %s", outcome.Next, outcome.ParkedHead, remote.Head, local.Head)
+		if outcome.ParkedHead != local.Head || outcome.Replayed != 1 {
+			t.Fatalf("parked %s, replayed %d; want %s and the save written", outcome.ParkedHead, outcome.Replayed, local.Head)
 		}
 		for _, request := range *requests {
 			if strings.HasSuffix(request, "/body") {
 				t.Fatalf("a base-dropped replay read body %q", request)
 			}
+		}
+		// The objects are written once the pass flushes; the save is on
+		// origin's tip and not applied.
+		if err := objects.flush(ctx); err != nil {
+			t.Fatalf("flush() error = %v", err)
+		}
+		requireWrittenOnto(t, repo, outcome.Next, remote.Head)
+		if got := relicBodyVersionAtTip(t, repo, config, relicID, outcome.Next, p); got != relicTestID(201) {
+			t.Fatalf("body version = %s, want origin's", got)
 		}
 	})
 }

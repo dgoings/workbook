@@ -154,8 +154,11 @@
         }
         const changes = Array.isArray(history_.changes) ? history_.changes : [];
         const total = Number(history_.total) || 0;
-        nodes.push(relicElement("p", "relic-view__note",
-          "Showing " + changes.length + " of " + total + (total === 1 ? " change." : " changes.")));
+        // A history cut short before any change lists none, which is not a
+        // relic with no changes.
+        nodes.push(relicElement("p", "relic-view__note", history_.truncated && total === 0
+          ? "History is incomplete: no change is listed."
+          : "Showing " + changes.length + " of " + total + (total === 1 ? " change." : " changes.")));
         if (changes.length < total && relicAddressableID(relicID)) {
           const more = relicElement("p", "relic-view__note");
           more.append(relicAnchor(relicHistoryAddress(relicID, part, true), "Show all " + total + " changes", "relicShowAll"));
@@ -174,7 +177,7 @@
           nodes.push(above);
         }
         if (!rows.length) {
-          nodes.push(relicElement("p", "relic-view__empty", "No changes are recorded."));
+          if (!history_.truncated) nodes.push(relicElement("p", "relic-view__empty", "No changes are recorded."));
           relicSettle(relicReady, ...nodes);
           return;
         }

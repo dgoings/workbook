@@ -131,9 +131,13 @@ func parseRelicDiffContext(value string) (int, error) {
 func writeRelicHistory(stdout io.Writer, history core.RelicHistory) {
 	relic := history.Relic
 	fmt.Fprintf(stdout, "%s\t%s\t%s\n", relic.ID, singleLine(relic.Type), singleLine(relic.Title))
-	if history.Showing < history.Total {
+	switch {
+	case history.Truncated != nil && history.Total == 0:
+		// An empty list would read as a relic with no history.
+		fmt.Fprintln(stdout, "History is incomplete: no change is listed.")
+	case history.Showing < history.Total:
 		fmt.Fprintf(stdout, "Showing %d most recent changes out of %d.\n", history.Showing, history.Total)
-	} else {
+	default:
 		fmt.Fprintf(stdout, "Showing all %d change(s).\n", history.Total)
 	}
 	for _, change := range history.Changes {

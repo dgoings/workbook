@@ -147,7 +147,7 @@ func RunColdCLI(ctx context.Context, spec RunSpec, fixtureRoot string, selected 
 		buildFixture:      BuildFixture,
 		prepareProjection: prepareProjection,
 		measureCommand:    MeasureCommandOutput,
-		cleanupFixture:    os.RemoveAll,
+		cleanupFixture:    removeFixtureTree,
 	})
 }
 
@@ -190,7 +190,7 @@ func runColdCLI(ctx context.Context, spec RunSpec, fixtureRoot string, selected 
 	}
 	cleanupFixture := dependencies.cleanupFixture
 	if cleanupFixture == nil {
-		cleanupFixture = os.RemoveAll
+		cleanupFixture = removeFixtureTree
 	}
 	if err := os.MkdirAll(fixtureRoot, 0o755); err != nil {
 		return nil, fmt.Errorf("create fixture root: %w", err)
@@ -689,7 +689,7 @@ func RunWarmHTTP(ctx context.Context, spec RunSpec, fixtureRoot string, selected
 			server, err := startWarmHTTPServer(ctx, binary, root, timeout)
 			return server, err
 		},
-		cleanupFixture: os.RemoveAll,
+		cleanupFixture: removeFixtureTree,
 	})
 }
 
@@ -711,7 +711,7 @@ func runWarmHTTP(ctx context.Context, spec RunSpec, fixtureRoot string, selected
 	}
 	cleanupFixture := dependencies.cleanupFixture
 	if cleanupFixture == nil {
-		cleanupFixture = os.RemoveAll
+		cleanupFixture = removeFixtureTree
 	}
 	if err := os.MkdirAll(fixtureRoot, 0o755); err != nil {
 		return nil, fmt.Errorf("create warm fixture root: %w", err)

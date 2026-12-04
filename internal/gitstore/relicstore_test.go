@@ -1753,7 +1753,7 @@ func TestReplayAppliesMigrateAndEditTogether(t *testing.T) {
 
 		outcome := replayDivergedSnapshots(t, repo, config, local, remote)
 		requireReplayed(t, outcome)
-		if outcome.Conflict != nil || outcome.Replayed != 1 {
+		if outcome.firstConflict() != nil || outcome.Replayed != 1 {
 			t.Fatalf("outcome = %+v, want one pack replayed and no conflict", outcome)
 		}
 		next := relicCommitAt(t, repo, config, relicID, outcome.Next)
@@ -1786,7 +1786,7 @@ func TestConcurrentMigrationsFoldLastSyncWins(t *testing.T) {
 		} {
 			outcome := replayDivergedSnapshots(t, repo, config, test.local, test.remote)
 			requireReplayed(t, outcome)
-			if outcome.Conflict != nil || outcome.Replayed != 1 {
+			if outcome.firstConflict() != nil || outcome.Replayed != 1 {
 				t.Fatalf("%s: outcome = %+v, want one pack replayed and no conflict", label, outcome)
 			}
 			relic := relicCommitAt(t, repo, config, relicID, outcome.Next).Record.State.Relic

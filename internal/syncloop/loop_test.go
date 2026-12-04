@@ -1114,6 +1114,10 @@ func watcherClone(t *testing.T, bare string) *gitstore.Repository {
 	watcherGit(t, t.TempDir(), "clone", "--quiet", bare, path)
 	watcherGit(t, path, "config", "user.name", "Workbook Test")
 	watcherGit(t, path, "config", "user.email", "workbook@example.test")
+	// A synchronization's fetch lets Git run its automatic maintenance, which
+	// detaches and can still be writing in the clone when t.TempDir removes
+	// it.
+	watcherGit(t, path, "config", "maintenance.auto", "false")
 	repository, err := gitstore.Open(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)

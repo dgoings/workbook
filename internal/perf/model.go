@@ -87,6 +87,9 @@ type Report struct {
 	// Relics is the descriptive account of a workbook-bench --relics run. It
 	// is absent from runs that did not measure relics.
 	Relics *RelicBenchmarkReport `json:"relics,omitempty"`
+	// LongHistory is what Git was asked to list for one change to a long
+	// relic or task. It is absent from runs that did not measure them.
+	LongHistory *LongHistoryReport `json:"longHistory,omitempty"`
 }
 
 func Summarize(samples []Sample) Summary {
@@ -154,6 +157,11 @@ func (r Report) WriteMarkdown(w io.Writer) error {
 	}
 	if err := writeWatcherMarkdown(w, r.WatcherSteadyState); err != nil {
 		return err
+	}
+	if r.LongHistory != nil {
+		if err := r.LongHistory.writeMarkdown(w); err != nil {
+			return err
+		}
 	}
 	return writeRelicMarkdown(w, r.Relics)
 }

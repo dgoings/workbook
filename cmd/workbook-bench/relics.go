@@ -27,8 +27,10 @@ var relicRefusedFlags = []string{"scaling", "storage-resources", "scenario", "sc
 func configureRelicOptions(flags *flag.FlagSet, options *options) (bool, error) {
 	explicit := explicitFlagNames(flags)
 	if !options.relics {
-		if _, set := explicit["relic-scale"]; set {
-			return false, fmt.Errorf("--relic-scale requires --relics")
+		for _, name := range []string{"relic-scale", "relic-loose-checkout"} {
+			if _, set := explicit[name]; set {
+				return false, fmt.Errorf("--%s requires --relics", name)
+			}
 		}
 		return false, nil
 	}
@@ -71,10 +73,14 @@ func runRelicBenchmark(ctx context.Context, options options, environment perf.En
 	defer os.RemoveAll(root)
 
 	fixtureSpec := relics.TaskFixture(options.objectFormat)
-	scenarios, report, err := perf.RunRelicBenchmark(ctx, perf.RelicRunSpec{
-		RunSpec: benchmarkRunSpec(options, fixtureSpec),
-		Relics:  relics,
-	}, filepath.Join(root, "relics"))
+	spec := perf.RelicRunSpec{RunSpec: benchmarkRunSpec(options, fixtureSpec), Relics: relics}
+	scenarios := []perf.ScenarioResult{}
+	var report *perf.RelicBenchmarkReport
+	if options.relicLooseCheckout {
+		report, err = perf.RunRelicLooseCheckout(ctx, spec, filepath.Join(root, "relics"))
+	} else {
+		scenarios, report, err = perf.RunRelicBenchmark(ctx, spec, filepath.Join(root, "relics"))
+	}
 	if err != nil {
 		return perf.Report{}, fmt.Errorf("run relic scenarios: %w", err)
 	}

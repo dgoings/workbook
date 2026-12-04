@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -263,5 +264,46 @@ func TestTaskRelicLinksWarnsWhenTheReaderIsNotAStore(t *testing.T) {
 	}}
 	if !slices.Equal(warnings, want) {
 		t.Fatalf("taskRelicLinks() warnings = %#v, want %#v", warnings, want)
+	}
+}
+
+// A show in a repository with no relics starts the Git processes 0.7.0, the
+// last release before relics, started for the same show: the one listing of
+// the relic refs that says there are none takes the place of a second
+// inspection of the task's ref.
+func TestShowInARepositoryWithNoRelicsCostsWhatItDidBeforeRelics(t *testing.T) {
+	repository := initializedRepository(t)
+	task := decodeMutationTask(t, mustRun(t, repository, "create", "Measure the show", "--json"), "create")
+	// Bring the index up to the task.
+	mustRun(t, repository, "show", task.ID)
+
+	trace := filepath.Join(t.TempDir(), "trace.json")
+	t.Setenv("GIT_TRACE2_EVENT", trace)
+	cursor := &gitTraceCursor{path: trace}
+	code, stdout, stderr := run(t, repository, "show", task.ID)
+	cost := cursor.next(t)
+	os.Unsetenv("GIT_TRACE2_EVENT")
+	if code != 0 || stderr != "" {
+		t.Fatalf("show = (%d, %q, %q)", code, stdout, stderr)
+	}
+	// What 0.7.0 runs: the open, the project and its config, the actor, and
+	// the task's ref, read twice; here the second read of the task's ref is
+	// the relic listing.
+	want := []string{
+		"rev-parse --show-toplevel",
+		"for-each-ref --format=%(refname)%00%(objectname)%00%(symref)",
+		"cat-file --batch",
+		"for-each-ref --format=%(refname)%00%(objectname)%00%(symref)",
+		"cat-file --batch",
+		"config --get",
+		"for-each-ref --format=%(refname)%00%(objectname)%00%(symref)",
+		"for-each-ref --format=%(refname)%00%(objectname)%00%(symref)",
+		"for-each-ref --format=%(refname)%00%(objectname)%00%(symref)",
+	}
+	if cost.processes != len(want) || !slices.Equal(cost.commands, want) {
+		t.Fatalf("show ran %d Git processes %q, want %d: %q", cost.processes, cost.lines, len(want), want)
+	}
+	if !strings.HasSuffix(cost.lines[len(cost.lines)-1], " refs/workbook/relics/") {
+		t.Fatalf("the last Git process of a show is %q, want the relic listing", cost.lines[len(cost.lines)-1])
 	}
 }

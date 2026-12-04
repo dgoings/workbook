@@ -273,8 +273,9 @@ these combined with bitwise operators. It does not follow a mode held in a
 variable, a constant declared in another file, or a `Chmod` after the
 write; review still has to catch those.
 
-CI still runs the whole tree with `-timeout 45m` as margin, in the `Test`
-step of `.github/workflows/ci.yml`.
+CI still runs the whole tree with `-timeout 75m` as margin, in the `Test`
+step of `.github/workflows/ci.yml`. The limit is for each package, and
+`internal/cli` has taken between 40 and 55 minutes on the macOS runner.
 
 ## Releasing
 

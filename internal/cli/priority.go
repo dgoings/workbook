@@ -1250,6 +1250,7 @@ func writePriorityEnvelope(
 	session *taskSession,
 	warnings []core.Warning,
 ) {
+	session.readRelicBodies()
 	envelope := ResultEnvelope{
 		Format:         "workbook.result",
 		Version:        1,

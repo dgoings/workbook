@@ -55,8 +55,9 @@ type options struct {
 	storageOperations string
 	storageDepths     []int
 
-	relics     bool
-	relicScale string
+	relics             bool
+	relicScale         string
+	relicLooseCheckout bool
 }
 
 type stringListFlag []string
@@ -167,6 +168,7 @@ func newFlagSet(stderr io.Writer) (*flag.FlagSet, *options) {
 	flags.StringVar(&options.storageOperations, "storage-operations", "20,100", "comma-separated operations-per-task depths for --storage-resources")
 	flags.BoolVar(&options.relics, "relics", false, "build the relic benchmark set and measure the relic scenarios instead")
 	flags.StringVar(&options.relicScale, "relic-scale", relicScaleFull, "relic benchmark scale for --relics: full or smoke")
+	flags.BoolVar(&options.relicLooseCheckout, "relic-loose-checkout", false, "with --relics, measure only the loose-checkout comparison")
 	return flags, options
 }
 
@@ -478,6 +480,15 @@ func runBenchmark(ctx context.Context, options options) (perf.Report, error) {
 		}
 		scenarios = append(scenarios, validation...)
 	}
+	var longHistory *perf.LongHistoryReport
+	if longHistoryScenarios := selectedLongHistoryScenarioNames(options.scenarios); len(longHistoryScenarios) != 0 {
+		measured, report, err := perf.RunLongHistoryScenarios(ctx, runSpec, filepath.Join(fixtureRoot, "long-history"), longHistoryScenarios)
+		if err != nil {
+			return perf.Report{}, fmt.Errorf("run long-history scenarios: %w", err)
+		}
+		scenarios = append(scenarios, measured...)
+		longHistory = &report
+	}
 	var watcherSteadyState *perf.WatcherSteadyStateReport
 	if selectsWatcherScenario(options.scenarios) {
 		observed, err := perf.RunWatcherSteadyState(ctx, runSpec, filepath.Join(fixtureRoot, "watcher"))
@@ -496,7 +507,18 @@ func runBenchmark(ctx context.Context, options options) (perf.Report, error) {
 		Repository:         repositoryMetrics,
 		ProjectionRefresh:  projectionRefresh,
 		WatcherSteadyState: watcherSteadyState,
+		LongHistory:        longHistory,
 	}, nil
+}
+
+func selectedLongHistoryScenarioNames(scenarios []string) []string {
+	var selected []string
+	for _, scenario := range scenarios {
+		if perf.IsLongHistoryScenario(scenario) {
+			selected = append(selected, scenario)
+		}
+	}
+	return selected
 }
 
 // runStorageResourceBenchmark measures descriptive storage and peak resource

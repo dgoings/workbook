@@ -483,45 +483,24 @@ func checkRelicMerges(relicID string, pack core.RelicOperationPack, merges map[s
 	return nil
 }
 
-// verifyRelicMergeTexts reads every blob of a commit's merges/ through one Git
-// batch process and refuses one that is not UTF-8 text, the part of R-merges
+// relicMergeTextReads returns the blobs of a commit's merges/ in name order,
+// each to be read and refused unless it is UTF-8 text, the part of R-merges
 // that takes a read. checkRelicMerges has already held each to the size its
 // merge records, which is within the limit for one body.
-func (r *Repository) verifyRelicMergeTexts(ctx context.Context, commit RelicCommit) error {
+func relicMergeTextReads(commit RelicCommit) []relicMergeTextRead {
 	if len(commit.Merges) == 0 {
 		return nil
 	}
-	relicID := commit.Record.State.RelicID
 	names := make([]string, 0, len(commit.Merges))
 	for name := range commit.Merges {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	var input bytes.Buffer
-	for _, name := range names {
-		fmt.Fprintf(&input, "%s\n", commit.Merges[name].Blob)
+	reads := make([]relicMergeTextRead, len(names))
+	for index, name := range names {
+		reads[index] = relicMergeTextRead{name: name, blob: commit.Merges[name].Blob}
 	}
-	batch, err := r.startRelicObjectBatch(ctx, input.Bytes())
-	if err != nil {
-		return err
-	}
-	defer batch.Close()
-	for _, name := range names {
-		object, err := readBatchObjectWithin(batch.Reader(), core.MaxRelicBodyBytes)
-		if err != nil {
-			return batch.ReadFailure("cannot read relic merge texts from Git batch", err)
-		}
-		switch {
-		case object.missing || object.kind != "blob" || object.size > core.MaxRelicBodyBytes:
-			return corruptRelic(relicID, "the commit's %s/%s is missing from Git or is not a blob", relicMergesPath, name)
-		case object.refused != nil:
-			return object.refused
-		case !utf8.Valid(object.contents):
-			return corruptRelic(relicID, "the commit's %s/%s, the text merge %s merged in, is not UTF-8 text",
-				relicMergesPath, name, name)
-		}
-	}
-	return batch.Finish()
+	return reads
 }
 
 // startRelicObjectBatch starts one Git batch process for requests, which holds
@@ -568,25 +547,42 @@ func relicCommitParent(contents []byte) (string, error) {
 // VerifyRelicTransition checks a commit against its parent, nil for a root.
 // Rules R1, R5 and R6, the case of R7 that object IDs settle, and R-merges
 // short of reading a blob, need only what ReadRelicCommit returned for the
-// two, and are always checked. The rest of R7 is checked when deep is true, by
-// reading the fields.json of the parts the commit's pack names through one Git
-// batch process, and so is the rest of R-merges, by reading each blob of
-// merges/ through one more.
+// two, and are always checked. The rest of R7, which reads the fields.json of
+// the parts the commit's pack names, and the rest of R-merges, which reads
+// each blob of merges/, are checked when deep is true, through one Git batch
+// process.
 //
 // Either commit declaring a newer generation is CategoryNewerWriter: this
 // build cannot say whether one follows from the other.
 func (r *Repository) VerifyRelicTransition(ctx context.Context, parent *RelicCommit, commit RelicCommit, deep bool) error {
+	reads, err := r.verifyRelicTransitionShallow(ctx, parent, commit)
+	if err != nil || !deep {
+		return err
+	}
+	return r.verifyRelicDeepReads(ctx, []relicDeepReads{reads})[0]
+}
+
+// verifyRelicTransitionShallow is VerifyRelicTransition short of every read of
+// a blob. It returns the reads the rest of the rules need, for
+// verifyRelicDeepReads to make, so that a caller checking many commits can
+// make all of theirs through one Git process.
+func (r *Repository) verifyRelicTransitionShallow(
+	ctx context.Context,
+	parent *RelicCommit,
+	commit RelicCommit,
+) (relicDeepReads, error) {
 	relicID := commit.Record.State.RelicID
+	reads := relicDeepReads{relicID: relicID, operations: commit.Operation.Operations}
 	parentID := ""
 	if parent != nil {
 		parentID = parent.ObjectID
 	}
 	if commit.Parent != parentID {
-		return core.Errorf(core.CategoryValidation,
+		return reads, core.Errorf(core.CategoryValidation,
 			"relic %s: commit %s cannot be checked against a commit that is not its parent", relicID, commit.ObjectID)
 	}
 	if commit.needsNewerReader() || (parent != nil && parent.needsNewerReader()) {
-		return newerRelicHistory(relicID)
+		return reads, newerRelicHistory(relicID)
 	}
 
 	var parentRecord *core.RelicRecord
@@ -596,18 +592,18 @@ func (r *Repository) VerifyRelicTransition(ctx context.Context, parent *RelicCom
 	}
 	if err := core.ValidateRelicCheckpoint(parentRecord, commit.Operation, commit.Record); err != nil {
 		if core.CategoryOf(err) == core.CategoryNewerWriter {
-			return err
+			return reads, err
 		}
 		// The fold's refusal is the whole cause: what the pack may not do, or
 		// that the stored relic is not what its operations produce.
-		return corruptRelic(relicID, "%s", err.Error())
+		return reads, corruptRelic(relicID, "%s", err.Error())
 	}
 	if err := checkRelicMerges(relicID, commit.Operation, commit.Merges); err != nil {
-		return err
+		return reads, err
 	}
 
 	if _, isCheckpoint := commit.Operation.Checkpoint(); parent == nil && isCheckpoint {
-		return r.verifyRelicCheckpointRoot(ctx, commit, deep)
+		return r.verifyRelicCheckpointRoot(ctx, commit, reads)
 	}
 
 	named := make(map[string]struct{})
@@ -621,44 +617,45 @@ func (r *Repository) VerifyRelicTransition(ctx context.Context, parent *RelicCom
 		if part.Dropped != nil {
 			// Only a checkpoint makes a stub, so the parent has it too.
 			if !existed || objects.Tree != before.Tree {
-				return corruptRelic(relicID, "part %s changed, but its content was dropped when the relic was compacted",
+				return reads, corruptRelic(relicID, "part %s changed, but its content was dropped when the relic was compacted",
 					part.ID)
 			}
 			continue
 		}
 		if _, isNamed := named[part.ID]; !isNamed {
 			if !existed || objects.Tree != before.Tree {
-				return corruptRelic(relicID, "part %s changed, but no operation in the commit names it", part.ID)
+				return reads, corruptRelic(relicID, "part %s changed, but no operation in the commit names it", part.ID)
 			}
 			continue
 		}
 		// before.Body is empty for a part the commit adds, which then has a
 		// body only if the commit saved one.
 		if objects.Body != before.Body && !core.RelicBodySavedBy(parentRecord, commit.Operation, commit.Record, part.ID) {
-			return corruptRelic(relicID, "the body of part %s changed, but no operation in the commit saved it", part.ID)
+			return reads, corruptRelic(relicID, "the body of part %s changed, but no operation in the commit saved it", part.ID)
 		}
 		// The case of rule R7 that takes no read. A part the commit adds is
 		// not held to it: its fields arrive in the tree.
 		if _, isEdited := fieldsEdited[part.ID]; existed && !isEdited && objects.Fields != before.Fields {
-			return corruptRelic(relicID,
+			return reads, corruptRelic(relicID,
 				"the fields of part %s changed, but no operation in the commit sets or clears one", part.ID)
 		}
 	}
-	if !deep {
-		return nil
-	}
-	if err := r.verifyRelicMergeTexts(ctx, commit); err != nil {
-		return err
-	}
-	return r.verifyRelicFields(ctx, parentParts, commit, core.RelicPartsNamedBy(commit.Operation), fieldsEdited)
+	reads.merges = relicMergeTextReads(commit)
+	reads.fields = relicFieldsChecks(parentParts, commit, core.RelicPartsNamedBy(commit.Operation), fieldsEdited)
+	return reads, nil
 }
 
 // verifyRelicCheckpointRoot checks the part of a checkpoint root's rules that
 // is Git's to judge, once core has held its pack and record to the root
 // rules: each stub's subtree holds the empty fields.json and nothing else,
-// which R3 has already held to fields.json and no body, and, when deep is
-// true, every other part's fields.json is a canonical fields document.
-func (r *Repository) verifyRelicCheckpointRoot(ctx context.Context, commit RelicCommit, deep bool) error {
+// which R3 has already held to fields.json and no body. It adds to reads the
+// read that holds every other part's fields.json to being a canonical fields
+// document.
+func (r *Repository) verifyRelicCheckpointRoot(
+	ctx context.Context,
+	commit RelicCommit,
+	reads relicDeepReads,
+) (relicDeepReads, error) {
 	relicID := commit.Record.State.RelicID
 	var live []string
 	var emptyFields string
@@ -670,21 +667,19 @@ func (r *Repository) verifyRelicCheckpointRoot(ctx context.Context, commit Relic
 		if emptyFields == "" {
 			var err error
 			if emptyFields, err = r.emptyRelicFieldsObjectID(ctx); err != nil {
-				return err
+				return reads, err
 			}
 		}
 		if objects := commit.Parts[part.ID]; objects.Fields != emptyFields || objects.Body != "" {
-			return corruptRelic(relicID,
+			return reads, corruptRelic(relicID,
 				"part %s was dropped when the relic was compacted, so its %s must be the empty one, alone",
 				part.ID, relicFieldsPath)
 		}
 	}
-	if !deep {
-		return nil
-	}
 	// Every live part is held to its fields as a part a commit adds is: they
 	// arrive in the tree, and nothing in the pack says otherwise.
-	return r.verifyRelicFields(ctx, nil, commit, live, nil)
+	reads.fields = relicFieldsChecks(nil, commit, live, nil)
+	return reads, nil
 }
 
 // emptyRelicFieldsObjectID returns the object ID Git gives the canonical
@@ -746,22 +741,18 @@ type relicFieldsCheck struct {
 	after  string
 }
 
-// verifyRelicFields checks the part of rule R7 that has to read fields.json:
+// relicFieldsChecks returns the part of rule R7 that has to read fields.json:
 // of the parts given, which are the parts a commit's pack names, the ones it
-// adds, and the ones it sets or clears a field of. VerifyRelicTransition has
-// already held every other part the pack names to the fields.json object it
-// had. The blobs are read two at a time, so the check holds one part's fields
-// in memory however many parts the pack names.
-func (r *Repository) verifyRelicFields(
-	ctx context.Context,
+// adds, and the ones it sets or clears a field of. verifyRelicTransitionShallow
+// has already held every other part the pack names to the fields.json object
+// it had.
+func relicFieldsChecks(
 	parentParts map[string]RelicPartObjects,
 	commit RelicCommit,
 	parts []string,
 	fieldsEdited map[string]struct{},
-) error {
-	relicID := commit.Record.State.RelicID
+) []relicFieldsCheck {
 	var checks []relicFieldsCheck
-	var input bytes.Buffer
 	for _, partID := range parts {
 		objects, listed := commit.Parts[partID]
 		if !listed {
@@ -775,54 +766,148 @@ func (r *Repository) verifyRelicFields(
 		check := relicFieldsCheck{partID: partID, after: objects.Fields}
 		if existed {
 			check.before = before.Fields
-			fmt.Fprintf(&input, "%s\n", check.before)
 		}
-		fmt.Fprintf(&input, "%s\n", check.after)
 		checks = append(checks, check)
 	}
-	if len(checks) == 0 {
-		return nil
-	}
+	return checks
+}
 
+// relicMergeTextRead is one blob of a commit's merges/ that R-merges holds to
+// being UTF-8 text.
+type relicMergeTextRead struct{ name, blob string }
+
+// relicDeepReads is what the rules still have to read of one commit once
+// verifyRelicTransitionShallow has passed it: the blobs of its merges/, then
+// the fields.json of the parts rule R7 reads.
+type relicDeepReads struct {
+	relicID    string
+	operations []core.RelicOperation
+	merges     []relicMergeTextRead
+	fields     []relicFieldsCheck
+}
+
+// verifyRelicDeepReads makes the reads of every commit given through one Git
+// batch process, and returns, in the order given, the first rule each commit
+// breaks, or nil. A commit is read in the order VerifyRelicTransition always
+// judged it: its merge texts, then each part's fields, the parent's before the
+// commit's. Each object is read one at a time, so the check holds one object
+// in memory however many commits it is given, and each is held to the bound it
+// always was: a merge text to the limit for one body, a fields.json to the
+// ceiling for one object.
+//
+// One commit's refusal never fails another: the objects it still had to read
+// are read and dropped, which keeps the stream in step. Only a stream this
+// reader cannot follow fails every commit not yet judged.
+func (r *Repository) verifyRelicDeepReads(ctx context.Context, commits []relicDeepReads) []error {
+	errs := make([]error, len(commits))
+	var input bytes.Buffer
+	for _, reads := range commits {
+		for _, merge := range reads.merges {
+			fmt.Fprintf(&input, "%s\n", merge.blob)
+		}
+		for _, check := range reads.fields {
+			if check.before != "" {
+				fmt.Fprintf(&input, "%s\n", check.before)
+			}
+			fmt.Fprintf(&input, "%s\n", check.after)
+		}
+	}
+	if input.Len() == 0 {
+		return errs
+	}
+	failFrom := func(position int, err error) []error {
+		for index := position; index < len(errs); index++ {
+			if errs[index] == nil {
+				errs[index] = err
+			}
+		}
+		return errs
+	}
 	batch, err := r.startRelicObjectBatch(ctx, input.Bytes())
 	if err != nil {
-		return err
+		return failFrom(0, err)
 	}
 	defer batch.Close()
-	readFields := func(partID string) ([]byte, error) {
+	for position, reads := range commits {
+		refusal, err := readRelicDeepObjects(batch, reads)
+		if err != nil {
+			return failFrom(position, err)
+		}
+		errs[position] = refusal
+	}
+	if err := batch.Finish(); err != nil {
+		// Git and this reader disagree about the stream, so no object read
+		// from it can be trusted.
+		return failFrom(0, err)
+	}
+	return errs
+}
+
+// readRelicDeepObjects reads every object one commit asked verifyRelicDeepReads
+// for, and returns the first rule they break. err is for a stream that cannot
+// be followed past the object it failed at.
+func readRelicDeepObjects(batch *objectBatch, reads relicDeepReads) (refusal, err error) {
+	relicID := reads.relicID
+	for _, merge := range reads.merges {
+		object, err := readBatchObjectWithin(batch.Reader(), core.MaxRelicBodyBytes)
+		if err != nil {
+			return nil, batch.ReadFailure("cannot read relic merge texts from Git batch", err)
+		}
+		if refusal != nil {
+			continue
+		}
+		switch {
+		case object.missing || object.kind != "blob" || object.size > core.MaxRelicBodyBytes:
+			refusal = corruptRelic(relicID, "the commit's %s/%s is missing from Git or is not a blob",
+				relicMergesPath, merge.name)
+		case object.refused != nil:
+			refusal = object.refused
+		case !utf8.Valid(object.contents):
+			refusal = corruptRelic(relicID, "the commit's %s/%s, the text merge %s merged in, is not UTF-8 text",
+				relicMergesPath, merge.name, merge.name)
+		}
+	}
+	readFields := func(partID string) ([]byte, error, error) {
 		object, err := readBatchObject(batch.Reader())
 		if err != nil {
-			return nil, batch.ReadFailure("cannot read relic part fields from Git batch", err)
+			return nil, nil, batch.ReadFailure("cannot read relic part fields from Git batch", err)
 		}
 		switch {
 		case object.missing:
-			return nil, corruptRelic(relicID, "part %s: its %s is missing from Git", partID, relicFieldsPath)
+			return nil, corruptRelic(relicID, "part %s: its %s is missing from Git", partID, relicFieldsPath), nil
 		case object.kind != "blob":
-			return nil, corruptRelic(relicID, "part %s: its %s is not a blob", partID, relicFieldsPath)
+			return nil, corruptRelic(relicID, "part %s: its %s is not a blob", partID, relicFieldsPath), nil
 		case object.size > MaxObjectBytes:
 			return nil, corruptRelic(relicID, "part %s: its %s is %d bytes; the limit is %d bytes",
-				partID, relicFieldsPath, object.size, MaxObjectBytes)
+				partID, relicFieldsPath, object.size, MaxObjectBytes), nil
 		case object.refused != nil:
-			return nil, object.refused
+			return nil, object.refused, nil
 		}
-		return object.contents, nil
+		return object.contents, nil, nil
 	}
-	for _, check := range checks {
+	for _, check := range reads.fields {
 		var before []byte
 		if check.before != "" {
-			if before, err = readFields(check.partID); err != nil {
-				return err
+			contents, failed, err := readFields(check.partID)
+			if err != nil {
+				return nil, err
+			}
+			if refusal == nil {
+				before, refusal = contents, failed
 			}
 		}
-		after, err := readFields(check.partID)
+		after, failed, err := readFields(check.partID)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := checkRelicFields(relicID, check, commit.Operation.Operations, before, after); err != nil {
-			return err
+		if refusal != nil {
+			continue
+		}
+		if refusal = failed; refusal == nil {
+			refusal = checkRelicFields(relicID, check, reads.operations, before, after)
 		}
 	}
-	return batch.Finish()
+	return refusal, nil
 }
 
 // checkRelicFields judges one part's fields.json by rule R7. before is the
@@ -987,6 +1072,20 @@ func (r *Repository) relicHistoryGap(ctx context.Context, config core.ProjectCon
 	return "", nil
 }
 
+// relicValidationRound is how many commits ValidateRelicHistories reads and
+// checks at a time, across all the histories it walks. It bounds the commits
+// held in memory, and so the Git processes started grow by a handful for each
+// round, not for each commit.
+const relicValidationRound = 128
+
+// RelicHistoryResult is what ValidateRelicHistories reports of one history,
+// as ValidateRelicHistory reports it.
+type RelicHistoryResult struct {
+	Checked int
+	Failure *RelicHistoryFailure
+	Err     error
+}
+
 // ValidateRelicHistory checks every commit of one relic's history, root to
 // tip, against all seven rules and for an operation ID an earlier commit of
 // the same history already used, and stops at the first that fails. checked is
@@ -1001,106 +1100,363 @@ func (r *Repository) ValidateRelicHistory(
 	config core.ProjectConfig,
 	head core.RelicHead,
 ) (checked int, failure *RelicHistoryFailure, err error) {
-	if err := r.verifyIdentity(ctx); err != nil {
+	results, err := r.ValidateRelicHistories(ctx, config, []core.RelicHead{head})
+	if err != nil {
 		return 0, nil, err
+	}
+	return results[0].Checked, results[0].Failure, results[0].Err
+}
+
+// ValidateRelicHistories is ValidateRelicHistory for every head given, in the
+// order given. Each history is judged alone, exactly as ValidateRelicHistory
+// judges it, and one history's failure or error never touches another's. err
+// is for a repository that cannot be checked at all, or a context that ended.
+//
+// The histories are walked together, relicValidationRound commits at a time,
+// so that Git is started a handful of times for each round and not for each
+// commit: once to list every history, then for each round once for the
+// commits' documents, three times for their parts and once for the blobs the
+// rules read, as readRelicCommitsPartial and verifyRelicDeepReads describe. A
+// history Git cannot list with the others is listed alone, as it always was.
+func (r *Repository) ValidateRelicHistories(
+	ctx context.Context,
+	config core.ProjectConfig,
+	heads []core.RelicHead,
+) ([]RelicHistoryResult, error) {
+	return r.validateRelicHistories(ctx, config, heads, relicValidationRound)
+}
+
+// validateRelicHistories is ValidateRelicHistories checking at most round
+// commits at a time.
+func (r *Repository) validateRelicHistories(
+	ctx context.Context,
+	config core.ProjectConfig,
+	heads []core.RelicHead,
+	round int,
+) ([]RelicHistoryResult, error) {
+	if err := r.verifyIdentity(ctx); err != nil {
+		return nil, err
 	}
 	if err := r.validateRepositoryConfig(config); err != nil {
-		return 0, nil, err
+		return nil, err
 	}
-	if _, err := decodeObjectID(head.ObjectID); err != nil {
-		return 0, nil, core.Wrap(core.CategoryValidation, "relic head object ID is invalid", err)
+	walks := make([]*relicHistoryWalk, len(heads))
+	var listable []*relicHistoryWalk
+	for index, head := range heads {
+		walk := &relicHistoryWalk{head: head, usedIn: map[string]string{}, compacted: map[string]struct{}{}}
+		walks[index] = walk
+		if _, err := decodeObjectID(head.ObjectID); err != nil {
+			walk.finish(RelicHistoryResult{Err: core.Wrap(core.CategoryValidation, "relic head object ID is invalid", err)})
+			continue
+		}
+		listable = append(listable, walk)
 	}
-	// failed sorts a refusal into the failure this history is reported with,
-	// or an error that says nothing about the history.
-	failed := func(commit string, refusal error) (int, *RelicHistoryFailure, error) {
-		refusal = namedRelicError(head.RelicID, refusal)
-		switch core.CategoryOf(refusal) {
-		case core.CategoryCorruptData, core.CategoryNewerWriter:
-			if ctx.Err() == nil {
-				return checked, &RelicHistoryFailure{Commit: commit, Err: refusal}, nil
+	r.listRelicHistories(ctx, config, listable)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var steps []relicHistoryStep
+		for _, walk := range walks {
+			for !walk.done && len(walk.pending) > 0 && len(steps) < round {
+				steps = append(steps, relicHistoryStep{walk: walk, objectID: walk.pending[0]})
+				walk.pending = walk.pending[1:]
 			}
 		}
-		return checked, nil, refusal
-	}
-
-	output, err := r.Git(ctx, nil, "rev-list", "--reverse", "--first-parent", head.ObjectID)
-	commits := strings.Fields(string(output))
-	if err != nil || len(commits) == 0 || commits[len(commits)-1] != head.ObjectID {
-		// Git walks only from a commit it has: it fails for an object it does
-		// not have, and lists nothing for a tree or a blob. Why this head is
-		// not a relic commit is the head's failure to report, and reading it
-		// says why.
-		if _, readErr := r.readRelicCommit(ctx, config, head.RelicID, head.ObjectID); readErr != nil {
-			return failed(head.ObjectID, readErr)
+		if len(steps) == 0 {
+			break
 		}
-		if err != nil {
-			// The head is a relic commit, and Git still could not walk from
-			// it: some commit further back is not in the object store. Which
-			// one is this relic's failure to report, in words of our own.
-			if gitExitedWithFailure(ctx, err) {
-				if commit, gap := r.relicHistoryGap(ctx, config, head); gap != nil {
-					return failed(commit, gap)
-				}
-			}
-			return 0, nil, namedRelicError(head.RelicID, err)
-		}
-		return 0, nil, core.Errorf(core.CategoryOperational,
-			"relic %s: Git did not list the history of commit %s", head.RelicID, head.ObjectID)
+		r.checkRelicHistoryRound(ctx, config, steps)
 	}
+	results := make([]RelicHistoryResult, len(walks))
+	for index, walk := range walks {
+		results[index] = walk.result
+	}
+	return results, nil
+}
 
+// relicHistoryWalk is one history ValidateRelicHistories is walking.
+type relicHistoryWalk struct {
+	head core.RelicHead
+	// pending is what is still to be checked, oldest first.
+	pending []string
+	done    bool
+	result  RelicHistoryResult
+	// previous is the last commit that passed.
+	previous *RelicCommit
 	// usedIn is the commit each operation ID of this history first appeared
 	// in. It covers this one walk and nothing else: another ref may hold the
 	// same commits, and so the same IDs, and that is no fault of either.
-	usedIn := map[string]string{}
+	usedIn map[string]string
 	// compactedBy is the checkpoint the history is rooted at, when it is, and
 	// compacted the operations that checkpoint replaced. No later commit may
 	// record one of them again.
-	compactedBy, compacted := "", map[string]struct{}{}
-	var previous *RelicCommit
-	for _, objectID := range commits {
-		commit, err := r.readRelicCommit(ctx, config, head.RelicID, objectID)
-		if err != nil {
-			return failed(objectID, err)
+	compactedBy string
+	compacted   map[string]struct{}
+}
+
+func (walk *relicHistoryWalk) finish(result RelicHistoryResult) {
+	walk.done, walk.pending, walk.result = true, nil, result
+}
+
+// fail ends the walk on a refusal of commit, sorting it into the failure the
+// history is reported with, or an error that says nothing about the history.
+// checked is the number of commits that passed before it.
+func (walk *relicHistoryWalk) fail(ctx context.Context, checked int, commit string, refusal error) {
+	refusal = namedRelicError(walk.head.RelicID, refusal)
+	switch core.CategoryOf(refusal) {
+	case core.CategoryCorruptData, core.CategoryNewerWriter:
+		if ctx.Err() == nil {
+			walk.finish(RelicHistoryResult{Checked: checked, Failure: &RelicHistoryFailure{Commit: commit, Err: refusal}})
+			return
 		}
+	}
+	walk.finish(RelicHistoryResult{Checked: checked, Err: refusal})
+}
+
+// relicHistoryStep is one commit of one walk in a round.
+type relicHistoryStep struct {
+	walk     *relicHistoryWalk
+	objectID string
+}
+
+// listRelicHistories sets each walk's pending commits to its history, root to
+// tip, by following first parents. Every history is listed by one Git process.
+// A walk that listing does not settle, because Git refused it or because its
+// head or one of its commits is not in what Git listed, is listed alone by
+// listRelicHistory.
+func (r *Repository) listRelicHistories(ctx context.Context, config core.ProjectConfig, walks []*relicHistoryWalk) {
+	if len(walks) == 0 {
+		return
+	}
+	var input bytes.Buffer
+	for _, walk := range walks {
+		fmt.Fprintf(&input, "%s\n", walk.head.ObjectID)
+	}
+	parents := map[string]string{}
+	output, err := r.Git(ctx, input.Bytes(), "rev-list", "--first-parent", "--parents", "--stdin")
+	if err == nil {
+		for _, line := range strings.Split(string(output), "\n") {
+			fields := strings.Fields(line)
+			switch {
+			case len(fields) == 0:
+			case len(fields) == 1:
+				parents[fields[0]] = ""
+			default:
+				parents[fields[0]] = fields[1]
+			}
+		}
+	}
+	for _, walk := range walks {
+		if history := relicFirstParentChain(parents, walk.head.ObjectID); history != nil {
+			walk.pending = history
+			continue
+		}
+		r.listRelicHistory(ctx, config, walk)
+	}
+}
+
+// relicFirstParentChain follows first parents from head through what Git
+// listed, and returns the commits root first, or nil when head or a parent on
+// the way is not among them.
+func relicFirstParentChain(parents map[string]string, head string) []string {
+	var chain []string
+	for objectID := head; ; {
+		parent, listed := parents[objectID]
+		if !listed || len(chain) > len(parents) {
+			return nil
+		}
+		chain = append(chain, objectID)
+		if parent == "" {
+			break
+		}
+		objectID = parent
+	}
+	for left, right := 0, len(chain)-1; left < right; left, right = left+1, right-1 {
+		chain[left], chain[right] = chain[right], chain[left]
+	}
+	return chain
+}
+
+// listRelicHistory lists one walk's history by itself, and says why it cannot
+// when Git does not walk from the head.
+func (r *Repository) listRelicHistory(ctx context.Context, config core.ProjectConfig, walk *relicHistoryWalk) {
+	head := walk.head
+	output, err := r.Git(ctx, nil, "rev-list", "--reverse", "--first-parent", head.ObjectID)
+	commits := strings.Fields(string(output))
+	if err == nil && len(commits) > 0 && commits[len(commits)-1] == head.ObjectID {
+		walk.pending = commits
+		return
+	}
+	// Git walks only from a commit it has: it fails for an object it does
+	// not have, and lists nothing for a tree or a blob. Why this head is
+	// not a relic commit is the head's failure to report, and reading it
+	// says why.
+	if _, readErr := r.readRelicCommit(ctx, config, head.RelicID, head.ObjectID); readErr != nil {
+		walk.fail(ctx, 0, head.ObjectID, readErr)
+		return
+	}
+	if err != nil {
+		// The head is a relic commit, and Git still could not walk from
+		// it: some commit further back is not in the object store. Which
+		// one is this relic's failure to report, in words of our own.
+		if gitExitedWithFailure(ctx, err) {
+			if commit, gap := r.relicHistoryGap(ctx, config, head); gap != nil {
+				walk.fail(ctx, 0, commit, gap)
+				return
+			}
+		}
+		walk.finish(RelicHistoryResult{Err: namedRelicError(head.RelicID, err)})
+		return
+	}
+	walk.finish(RelicHistoryResult{Err: core.Errorf(core.CategoryOperational,
+		"relic %s: Git did not list the history of commit %s", head.RelicID, head.ObjectID)})
+}
+
+// checkRelicHistoryRound reads every commit of a round and checks each walk's
+// commits in order, as a walk of one history commit by commit would, and with
+// the same result: the first commit that fails is the one reported.
+//
+// Each commit is first held to everything but the rules that read a blob,
+// until one fails or the operation ID rule refuses one. The blobs of the
+// commits that passed, and of one the operation ID rule refused, are then read
+// together, and a refusal among them reports the earliest such commit, since
+// a walk commit by commit read a commit's blobs before it came to the
+// operation ID rule, and before it came to the next commit.
+func (r *Repository) checkRelicHistoryRound(ctx context.Context, config core.ProjectConfig, round []relicHistoryStep) {
+	heads := make([]core.RelicHead, len(round))
+	for index, step := range round {
+		heads[index] = core.RelicHead{RelicID: step.walk.head.RelicID, ObjectID: step.objectID}
+	}
+	commits, errs := r.readRelicCommitsPartial(ctx, config, heads)
+
+	// stop is a walk's first refusal in this round short of the blob reads:
+	// the position of its commit among the walk's commits in the round, and
+	// whether the commit's own blobs were to be read before it.
+	type stop struct {
+		position   int
+		commit     string
+		refusal    error
+		afterReads bool
+	}
+	type walkRound struct {
+		walk *relicHistoryWalk
+		// first is where the walk's deep reads start in deep.
+		first, count int
+		stop         *stop
+		checked      int
+	}
+	var walks []*walkRound
+	var deep []relicDeepReads
+	var deepCommits []string
+	byWalk := map[*relicHistoryWalk]*walkRound{}
+	for index, step := range round {
+		state := byWalk[step.walk]
+		if state == nil {
+			state = &walkRound{walk: step.walk, first: len(deep), checked: step.walk.result.Checked}
+			byWalk[step.walk] = state
+			walks = append(walks, state)
+		}
+		if state.stop != nil {
+			continue
+		}
+		walk, objectID, position := step.walk, step.objectID, state.count
+		state.count++
+		halt := func(refusal error, afterReads bool) {
+			state.stop = &stop{position: position, commit: objectID, refusal: refusal, afterReads: afterReads}
+		}
+		if errs[index] != nil {
+			halt(errs[index], false)
+			continue
+		}
+		commit := &commits[index]
 		if commit.needsNewerReader() {
-			return failed(objectID, newerRelicHistory(head.RelicID))
+			halt(newerRelicHistory(walk.head.RelicID), false)
+			continue
 		}
-		if previous == nil && commit.Parent != "" {
+		if walk.previous == nil && commit.Parent != "" {
 			// Git listed this commit first, so it does not have the parent the
 			// commit names.
-			return failed(objectID, corruptRelic(head.RelicID,
-				"the history does not reach the commit that created the relic"))
+			halt(corruptRelic(walk.head.RelicID, "the history does not reach the commit that created the relic"), false)
+			continue
 		}
-		if err := r.VerifyRelicTransition(ctx, previous, commit, true); err != nil {
-			return failed(objectID, err)
+		reads, err := r.verifyRelicTransitionShallow(ctx, walk.previous, *commit)
+		if err != nil {
+			halt(err, false)
+			continue
 		}
+		deep, deepCommits = append(deep, reads), append(deepCommits, objectID)
 		// An operation ID is used once in a relic's history. The rules above
 		// judge a commit against its parent alone, and the parent's state
 		// keeps only some IDs: a body's earlier versions and most operations
 		// leave no trace in it, so only the walk can see one used again.
-		for _, operation := range commit.Operation.Operations {
-			if first, used := usedIn[operation.ID]; used {
-				return failed(objectID, corruptRelic(head.RelicID,
-					"operation ID %s is used in commit %s and again in commit %s; an operation ID is used once in a relic's history",
-					operation.ID, first, objectID))
-			}
-			if _, replaced := compacted[operation.ID]; replaced {
-				return failed(objectID, corruptRelic(head.RelicID,
-					"operation ID %s is used in commit %s, but checkpoint %s lists it among the changes it replaced; an operation ID is used once in a relic's history",
-					operation.ID, objectID, compactedBy))
-			}
+		if refusal := walk.reusedOperationID(objectID, *commit); refusal != nil {
+			halt(refusal, true)
+			continue
 		}
-		if summary, isCheckpoint := commit.Operation.Checkpoint(); previous == nil && isCheckpoint {
-			compactedBy = objectID
+		if summary, isCheckpoint := commit.Operation.Checkpoint(); walk.previous == nil && isCheckpoint {
+			walk.compactedBy = objectID
 			for _, id := range summary.CompactedOperations {
-				compacted[id] = struct{}{}
+				walk.compacted[id] = struct{}{}
 			}
 		}
 		for _, operation := range commit.Operation.Operations {
-			usedIn[operation.ID] = objectID
+			walk.usedIn[operation.ID] = objectID
 		}
-		checked++
-		previous = &commit
+		walk.previous = commit
 	}
-	return checked, nil, nil
+
+	deepErrs := r.verifyRelicDeepReads(ctx, deep)
+	for _, state := range walks {
+		walk := state.walk
+		passed := state.count
+		if state.stop != nil {
+			passed = state.stop.position
+			if state.stop.afterReads {
+				passed++
+			}
+		}
+		failedReads := false
+		for offset := range passed {
+			if err := deepErrs[state.first+offset]; err != nil {
+				walk.fail(ctx, state.checked+offset, deepCommits[state.first+offset], err)
+				failedReads = true
+				break
+			}
+		}
+		switch {
+		case failedReads:
+		case state.stop != nil:
+			walk.fail(ctx, state.checked+state.stop.position, state.stop.commit, state.stop.refusal)
+		default:
+			walk.result.Checked += state.count
+			if len(walk.pending) == 0 {
+				walk.finish(walk.result)
+			} else {
+				// Keep the walk's last commit alone, not the round's whole
+				// slice of commits it points into.
+				previous := *walk.previous
+				walk.previous = &previous
+			}
+		}
+	}
+}
+
+// reusedOperationID refuses a commit that records an operation ID an earlier
+// commit of the walk used, or one the checkpoint the history is rooted at
+// lists among those it replaced.
+func (walk *relicHistoryWalk) reusedOperationID(objectID string, commit RelicCommit) error {
+	for _, operation := range commit.Operation.Operations {
+		if first, used := walk.usedIn[operation.ID]; used {
+			return corruptRelic(walk.head.RelicID,
+				"operation ID %s is used in commit %s and again in commit %s; an operation ID is used once in a relic's history",
+				operation.ID, first, objectID)
+		}
+		if _, replaced := walk.compacted[operation.ID]; replaced {
+			return corruptRelic(walk.head.RelicID,
+				"operation ID %s is used in commit %s, but checkpoint %s lists it among the changes it replaced; an operation ID is used once in a relic's history",
+				operation.ID, objectID, walk.compactedBy)
+		}
+	}
+	return nil
 }

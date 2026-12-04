@@ -2198,7 +2198,7 @@ func (handler *handler) serveBoard(writer http.ResponseWriter, request *http.Req
 		TaskRelicsReadable:         handler.relicsReadable() && handler.TaskRelics != nil,
 		BoardSettingsAdministrable: handler.boardSettingsAdministrable(),
 		RelicSchemasAdministrable:  handler.relicSchemasAdministrable(),
-		RelicSchemasWritable:       handler.relicSchemasAdministrable() && handler.relicSchemasWritable(),
+		RelicSchemasWritable:       handler.relicSchemasWritable(),
 		RelicSchemaLimit:           core.MaxRelicSchemaBytes,
 	}); err != nil {
 		return

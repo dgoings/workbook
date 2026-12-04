@@ -497,6 +497,7 @@ func writeDisplayMutation(
 		})
 	}
 	if jsonMode {
+		session.readRelicBodies()
 		envelope := ResultEnvelope{
 			Format:         "workbook.result",
 			Version:        1,

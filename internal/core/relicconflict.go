@@ -83,20 +83,28 @@ type RelicTombstoneConflict struct {
 	Operation   RelicOperationType `json:"operation"`
 }
 
-// RelicUnappliedOperation is a local operation a stopped replay did not
-// apply, other than the one its conflict names. Commit is the local commit
-// whose operation.json holds it.
+// RelicUnappliedOperation is a local operation a replay did not apply, other
+// than the one its conflict names. Commit is the local commit whose
+// operation.json holds it.
 type RelicUnappliedOperation struct {
 	OperationID string             `json:"operationId"`
 	Operation   RelicOperationType `json:"operation"`
 	Commit      string             `json:"commit"`
 }
 
-// RelicConflict is one relic whose replay stopped. ParkedRef names the ref
-// that keeps the local tip, and Unreplayed counts the local packs that were
-// not replayed. Unapplied lists, oldest first, every operation of those packs
-// other than the one the conflict names and those the remote already holds.
-// Remote names the remote when it is not origin.
+// RelicConflict is one conflict a relic's replay met. ParkedRef names the
+// ref that keeps the local tip, and Unreplayed counts the local packs that
+// were not replayed.
+//
+// A replay goes on past a body or dropped conflict: every pack is written, the
+// fold ignores the operations the conflict set aside, and Unreplayed is 0.
+// Unapplied then lists, oldest first, the conflict's own operations after the
+// one it names: the later saves of the part's body, whose text the parked tip
+// holds, or the other changes to the stub. One relic can report several such
+// conflicts, one per part. A replay stops on a tombstone conflict, and on a
+// link added from a stub: Unapplied then lists every operation of the packs
+// not replayed other than the one the conflict names and those the remote
+// already holds. Remote names the remote when it is not origin.
 type RelicConflict struct {
 	RelicID    string                    `json:"relicId"`
 	Type       RelicConflictType         `json:"type"`
@@ -118,12 +126,24 @@ func SetRelicBodyVersionContent(version *RelicBodyVersion, content []byte) {
 
 // RelicConflictError summarizes a relic conflict list as the command's
 // failure. The envelope carries each conflict in full.
+//
+// One relic can hold several conflicts, one per part, so the summary counts
+// relics and conflicts apart.
 func RelicConflictError(conflicts []RelicConflict) error {
 	if len(conflicts) == 1 {
 		return Errorf(CategoryConflict, "%s", RelicConflictDetail(conflicts[0]))
 	}
-	return Errorf(CategoryConflict,
-		"%d relic(s) need a decision before their local changes can be replayed", len(conflicts))
+	relics := map[string]struct{}{}
+	for _, conflict := range conflicts {
+		relics[conflict.RelicID] = struct{}{}
+	}
+	if len(relics) == 1 {
+		return Errorf(CategoryConflict, "relic %s has %d conflicts that need a decision", conflicts[0].RelicID, len(conflicts))
+	}
+	if len(relics) == len(conflicts) {
+		return Errorf(CategoryConflict, "%d relics have a conflict that needs a decision", len(relics))
+	}
+	return Errorf(CategoryConflict, "%d relics have %d conflicts that need a decision", len(relics), len(conflicts))
 }
 
 // RelicConflictFailure is a command's failure on relic conflicts it met
@@ -146,6 +166,10 @@ func RelicConflictDetail(conflict RelicConflict) string {
 	remote := conflictRemote(conflict.Remote)
 	switch conflict.Type {
 	case RelicConflictBody:
+		if relicReplayWentOn(conflict) {
+			return relic + relicBodyConflictDetail(conflict, remote) + relicAppliedDetail(conflict,
+				" later save(s) of this part's body were not applied either, and the text saved here holds them: ", false)
+		}
 		return relic + relicBodyConflictDetail(conflict, remote) + relicUnappliedDetail(conflict, "saving the body")
 	case RelicConflictTombstone:
 		detail := remote + " deleted this relic, so the local changes cannot apply"
@@ -166,6 +190,9 @@ func RelicConflictDetail(conflict RelicConflict) string {
 		}
 		detail += "; `workbook relic show " + conflict.RelicID + "#" + conflict.Part +
 			"` shows when it was removed and dropped"
+		if relicReplayWentOn(conflict) {
+			return relic + detail + relicAppliedDetail(conflict, " other local change(s) to this part were not applied either: ", true)
+		}
 		return relic + detail + relicUnappliedDetail(conflict, "this sync")
 	default:
 		return relic + string(conflict.Type)
@@ -280,15 +307,33 @@ func relicMergeReasonWords(reason RelicMergeReason) string {
 // relicUnappliedNamed bounds how many unapplied operations a detail names.
 const relicUnappliedNamed = 5
 
-// relicUnappliedDetail is the end of a detail that names the other local
-// changes the replay did not apply, or "" when there are none. It names each
-// by its operation type and ID, never by anything the relic holds, and says
-// how to see them and to make them again after the recovery.
-func relicUnappliedDetail(conflict RelicConflict, after string) string {
+// relicReplayWentOn reports whether a sync's replay went on past the
+// conflict: it parked the local tip and replayed every local commit.
+func relicReplayWentOn(conflict RelicConflict) bool {
+	return conflict.ParkedRef != "" && conflict.Unreplayed == 0
+}
+
+// relicAppliedDetail is the end of the detail of a conflict the replay went
+// on past: that the other local changes were applied, then the conflict's own
+// operations that were not, named by type and ID as relicUnappliedDetail
+// names them, with how to see each when show is set.
+func relicAppliedDetail(conflict RelicConflict, what string, show bool) string {
+	detail := "; this checkout's other local changes to the relic were applied"
 	unapplied := conflict.Unapplied
 	if len(unapplied) == 0 {
-		return ""
+		return detail
 	}
+	detail += "; " + strconv.Itoa(len(unapplied)) + what + relicUnappliedList(unapplied)
+	if show {
+		detail += "; `git cat-file blob " + unapplied[0].Commit + ":operation.json` shows the first, " +
+			"and the report's `unapplied` list under --json gives the commit of each"
+	}
+	return detail
+}
+
+// relicUnappliedList names up to relicUnappliedNamed operations by type and
+// ID, and counts the rest.
+func relicUnappliedList(unapplied []RelicUnappliedOperation) string {
 	named := make([]string, 0, relicUnappliedNamed)
 	for index, operation := range unapplied {
 		if index == relicUnappliedNamed {
@@ -300,7 +345,20 @@ func relicUnappliedDetail(conflict RelicConflict, after string) string {
 	if more := len(unapplied) - len(named); more > 0 {
 		list += " and " + strconv.Itoa(more) + " more"
 	}
-	detail := "; " + strconv.Itoa(len(unapplied)) + " other local change(s) were not applied either: " + list
+	return list
+}
+
+// relicUnappliedDetail is the end of the detail of a conflict that stopped the
+// replay, naming the other local changes it did not apply, or "" when there
+// are none. It names each
+// by its operation type and ID, never by anything the relic holds, and says
+// how to see them and to make them again after the recovery.
+func relicUnappliedDetail(conflict RelicConflict, after string) string {
+	unapplied := conflict.Unapplied
+	if len(unapplied) == 0 {
+		return ""
+	}
+	detail := "; " + strconv.Itoa(len(unapplied)) + " other local change(s) were not applied either: " + relicUnappliedList(unapplied)
 	if conflict.ParkedRef != "" {
 		detail += "; they are kept at " + conflict.ParkedRef
 	}

@@ -54,14 +54,21 @@ func splitRelicLines(content []byte) []string {
 // negative. Equal bodies give no hunks. Lines split on "\n"; a line is equal to
 // another only with the same terminator, so the from side's equal and delete
 // lines rebuild from exactly, and the to side's equal and insert lines rebuild
-// to, when every line is shown. approximate reports that the edit bound was
-// passed and the differing middle is one replacement.
+// to, when every line is shown. approximate reports that the edit bound or
+// the work budget was passed and the differing middle is one replacement.
+//
+// The work budget is the merge's, maxLineMergeWork: repetitive text, such as
+// many copies of a few short lines, gives the search long snakes on every
+// diagonal, so its steps grow with lines times edits and an unbounded search
+// of a 1 MiB body takes seconds. The budget is a count of steps, so the same
+// bodies give the same diff on every machine, and a diff the merge could
+// compute exactly is shown exactly.
 func LineDiff(from, to []byte, context int) (hunks []RelicDiffHunk, approximate bool) {
 	if bytes.Equal(from, to) {
 		return nil, false
 	}
 	fromLines, toLines := splitRelicLines(from), splitRelicLines(to)
-	kinds, approximate := relicLineEdits(fromLines, toLines, maxRelicDiffEditLines, 0)
+	kinds, approximate := relicLineEdits(fromLines, toLines, maxRelicDiffEditLines, maxLineMergeWork)
 	lines := relicDiffLines(fromLines, toLines, kinds)
 	// No hunk reaches further than every line, and the bound keeps the hunk
 	// arithmetic from overflowing.

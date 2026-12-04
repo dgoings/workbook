@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"testing"
 
@@ -18,8 +19,10 @@ import (
 // code of a Markdown text against the command schemas: each inline code span
 // and each line of a fenced block. An invocation must name a command that
 // exists, and a subcommand when its command has them; every --option given in
-// the same span or line must be one that command takes. `help` and --help are
-// always allowed. Prose outside code is not checked.
+// the same span or line must be one that command takes, whether written
+// --name or -name. `help`, and --help or -h right after `workbook` or after a
+// command path the schemas know, are allowed. Prose outside code is not
+// checked.
 //
 // Each violation names the line the code starts on and the invocation.
 func guidanceCommandViolations(text string) []string {
@@ -34,10 +37,12 @@ func guidanceCommandViolations(text string) []string {
 	return violations
 }
 
-// guidanceCode is one piece of code in a Markdown text and the line it starts on.
+// guidanceCode is one piece of code in a Markdown text, the line it starts on,
+// and whether it is a line of a fenced block rather than an inline span.
 type guidanceCode struct {
-	line int
-	code string
+	line   int
+	code   string
+	fenced bool
 }
 
 // guidanceCodeUnits returns each line of every fenced block and every inline
@@ -62,7 +67,7 @@ func guidanceCodeUnits(text string) []guidanceCode {
 				proseStart = index + 2
 				continue
 			}
-			units = append(units, guidanceCode{line: index + 1, code: line})
+			units = append(units, guidanceCode{line: index + 1, code: line, fenced: true})
 			continue
 		}
 		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
@@ -121,31 +126,45 @@ func guidanceCodeSpans(prose string, first int) []guidanceCode {
 }
 
 // guidanceInvocations splits code into the `workbook` invocations it holds,
-// each the words after `workbook` up to the end of the code or a shell
-// operator.
+// each the words after `workbook` up to the end of the code, a shell operator,
+// a shell comment, or a word that ends in a comma, as prose quoted in code
+// does. A command substitution inside an invocation, such as
+// `--set notes="$(head -c 4 file)"`, is a value, so its words are left out.
 func guidanceInvocations(code string) [][]string {
 	var invocations [][]string
 	var current []string
 	inside := false
+	depth := 0
+	end := func() {
+		if inside {
+			invocations = append(invocations, current)
+		}
+		inside, current = false, nil
+	}
 	for _, word := range strings.Fields(code) {
+		if depth > 0 {
+			depth = max(0, depth+strings.Count(word, "$(")-strings.Count(word, ")"))
+			continue
+		}
 		switch {
+		case strings.HasPrefix(word, "#"):
+			end()
+			return invocations
 		case guidanceShellOperator(word):
-			if inside {
-				invocations = append(invocations, current)
-			}
-			inside, current = false, nil
+			end()
 		case strings.TrimLeft(word, `"'$(`) == "workbook":
-			if inside {
-				invocations = append(invocations, current)
-			}
+			end()
 			inside, current = true, []string{}
 		case inside:
 			current = append(current, word)
+			if strings.Contains(word, "$(") {
+				depth = max(0, strings.Count(word, "$(")-strings.Count(word, ")"))
+			} else if strings.HasSuffix(word, ",") {
+				end()
+			}
 		}
 	}
-	if inside {
-		invocations = append(invocations, current)
-	}
+	end()
 	return invocations
 }
 
@@ -157,22 +176,27 @@ func guidanceShellOperator(word string) bool {
 	return false
 }
 
-var guidanceOptionName = regexp.MustCompile(`^--([a-z0-9][a-z0-9-]*)`)
+var guidanceOptionName = regexp.MustCompile(`^(--?)([a-zA-Z][a-zA-Z0-9-]*)`)
+
+// guidanceHelp reports whether word asks for help, as --help and -h do.
+func guidanceHelp(word string) bool {
+	return word == "--help" || word == "-h"
+}
 
 // guidanceInvocationViolation says what is wrong with one invocation, the
 // words after `workbook`, or returns "" when nothing is.
 func guidanceInvocationViolation(words []string) string {
-	for _, word := range words {
-		if word == "--help" || word == "-h" {
-			return ""
-		}
+	if len(words) > 0 && guidanceHelp(words[0]) {
+		return ""
 	}
 	// The command path is the longest run of leading words the schemas know.
 	var path []string
 	var metadata commandMetadata
 	rest := words
 	for len(rest) > 0 {
-		word := rest[0]
+		// A command quoted in a message, as `run "workbook validate" for
+		// details` does, carries the punctuation around it.
+		word := strings.TrimRight(rest[0], `"'),.:;`)
 		if strings.HasPrefix(word, "-") || strings.HasPrefix(word, "<") || strings.HasPrefix(word, "[") {
 			break
 		}
@@ -193,19 +217,33 @@ func guidanceInvocationViolation(words []string) string {
 			break
 		}
 	}
-	if len(path) > 0 && len(metadata.Subcommands) > 0 {
-		return fmt.Sprintf("%q needs one of its subcommands: %s", strings.Join(path, " "), strings.Join(metadata.SubcommandOrder, ", "))
+	if len(path) == 0 {
+		for _, word := range rest {
+			if match := guidanceOptionName.FindStringSubmatch(word); match != nil && !guidanceHelp(word) {
+				return fmt.Sprintf("%s names no command", word)
+			}
+		}
+		return ""
+	}
+	if len(metadata.Subcommands) > 0 {
+		switch {
+		case len(rest) > 0 && guidanceHelp(rest[0]):
+			return ""
+		case len(rest) > 0 && strings.HasPrefix(rest[0], "<"):
+			// A placeholder stands for any subcommand, so an option any of
+			// them takes may follow it.
+			metadata, rest = subcommandUnion(metadata), rest[1:]
+		default:
+			return fmt.Sprintf("%q needs one of its subcommands: %s", strings.Join(path, " "), strings.Join(metadata.SubcommandOrder, ", "))
+		}
 	}
 	for _, word := range rest {
 		match := guidanceOptionName.FindStringSubmatch(word)
-		if match == nil || match[1] == "help" {
+		if match == nil || guidanceHelp(word) {
 			continue
 		}
-		if len(path) == 0 {
-			return fmt.Sprintf("--%s names no command", match[1])
-		}
-		if _, exists := metadata.optionKind(match[1]); !exists {
-			return fmt.Sprintf("%q takes no --%s", strings.Join(path, " "), match[1])
+		if _, exists := metadata.optionKind(match[2]); !exists {
+			return fmt.Sprintf("%q takes no %s%s", strings.Join(path, " "), match[1], match[2])
 		}
 	}
 	return ""
@@ -221,6 +259,13 @@ func TestGuidanceScannerReportsUnbuiltCommands(t *testing.T) {
 		"```sh\nworkbook relic show <relic>#<part> --pointer <path> --json\n```",
 		"Run `workbook relic update <relic>\n--part <part> --body-file <file> --made-up --json`.",
 		"```sh\ngit cat-file -p HEAD | workbook relic create --from-file - --template\n```",
+		// Help is allowed only once the command path resolves.
+		"Ask with `workbook frobnicate --help`.",
+		"Ask with `workbook relic frobnicate -h`.",
+		"Ask with `workbook frobnicate show --help`.",
+		// A short option is held to the command's options too.
+		"Read it with `workbook relic show <relic> -x`.",
+		"Read it with `workbook show <id> -Z --json`.",
 	} {
 		if violations := guidanceCommandViolations(text); len(violations) != 1 {
 			t.Errorf("guidanceCommandViolations(%q) = %q, want one violation", text, violations)
@@ -240,6 +285,10 @@ func TestGuidanceScannerReportsUnbuiltCommands(t *testing.T) {
 		"Use the `workbook` CLI, `workbook help relic` or `workbook relic --help`.",
 		"Run `workbook update <id> --status <status> --assign self\n--json` first.",
 		"`refs/workbook/relics/` and `.workbook/config.json` are not commands.",
+		"Ask with `workbook -h`, `workbook show <id> -h` or `workbook relic <command> --help`.",
+		"Set it with `workbook update <id> --due +3d  # then list --overdue`.",
+		"Fill it with `workbook relic update <relic> --set notes=\"$(head -c 4 file | tr a b)\" --json`.",
+		"The board logs `workbook serve: skipped parked ref <ref>`.",
 	} {
 		if violations := guidanceCommandViolations(text); len(violations) != 0 {
 			t.Errorf("guidanceCommandViolations(%q) = %q, want none", text, violations)
@@ -281,88 +330,240 @@ func relicGuidanceBlock(t *testing.T, guidelines string) []string {
 	return strings.Split(strings.TrimSuffix(block[:strings.Index(block, "```")], "\n"), "\n")
 }
 
-// jsonKeys collects every object member name in a JSON value, at any depth.
-func jsonKeys(t *testing.T, value any, into map[string]bool) {
+// guidanceSamples marshals one value of each result the agent guidance
+// describes, every member it names filled in, so a path the guidance names can
+// be resolved from the root it starts at. A path resolves only along the
+// members the code marshals today: renaming a JSON tag breaks the path.
+func guidanceSamples(t *testing.T) map[string]any {
 	t.Helper()
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
+	text, version, notText := "one\n", "01M87F0T8ZACFWH3F27EK4CYVH", "AP8="
+	relicID := "WB-R-01M87F0SQYHP3HCR4QEN3RTVEX"
+	values := map[string]any{
+		"show": ResultEnvelope{
+			Format: "workbook.result", Version: 1, Command: "show",
+			Data: core.TaskDetail{
+				Task: core.Task{ID: "WB-01M87F0T8ZACFWH3F27EK4CYVH", TaskData: core.TaskData{
+					Title: "Implement compaction", Dependencies: []string{"WB-01M87F0SQYHP3HCR4QEN3RTVEX"},
+				}},
+				Relics: []core.TaskRelicLink{{Relic: relicID, Part: version, Link: version, Rel: "implemented-by", Retired: true}},
+			},
+			Conflict: []core.Conflict{{
+				TaskID: "WB-01M87F0T8ZACFWH3F27EK4CYVH", Type: core.ConflictDescription,
+				Description: &core.DescriptionConflict{Base: "a", Ours: "b", Theirs: "c"},
+			}},
+			RelicConflict: []core.RelicConflict{{
+				RelicID: relicID, Type: core.RelicConflictBody, Part: version,
+				Body: &core.RelicBodyConflict{
+					Reason: core.RelicMergeOverlap,
+					Base:   &core.RelicBodyVersion{Version: version, Bytes: 4, Object: "a", Text: &text},
+					Ours:   core.RelicBodyVersion{Version: version, Bytes: 4, Object: "b", Text: &text},
+					Theirs: core.RelicBodyVersion{Version: version, Bytes: 4, Object: "c", Text: &text},
+				},
+				ParkedRef: "refs/workbook/reconciled-relics/" + relicID + "/1",
+				Unapplied: []core.RelicUnappliedOperation{{OperationID: version, Operation: "title.set", Commit: "d"}},
+			}},
+			Sync: &syncReport{Enabled: true, Status: "completed"},
+		},
+		"relic show": ResultEnvelope{Format: "workbook.result", Version: 1, Command: "relic show", Data: core.RelicDocument{
+			Format: core.RelicDocumentFormat, Version: 1,
+			Parts: []core.RelicDocumentPart{
+				{ID: version, Type: "section", Body: &core.RelicDocumentBody{Version: version, Bytes: 4, Text: &text}},
+				{ID: version, Type: "section", Body: &core.RelicDocumentBody{Version: version, Bytes: 2, Base64: &notText}},
+			},
+			LinkedFrom: []core.RelicIncomingLink{{Relic: relicID, Link: version, Rel: "derived-from"}},
+		}},
+		"error": ErrorEnvelope{Format: "workbook.error", Version: 1, Error: ErrorBody{Category: core.CategoryValidation, Message: "no"}},
 	}
-	var decoded any
-	if err := json.Unmarshal(encoded, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	var walk func(any)
-	walk = func(node any) {
-		switch typed := node.(type) {
-		case map[string]any:
-			for key, child := range typed {
-				into[key] = true
-				walk(child)
-			}
-		case []any:
-			for _, child := range typed {
-				walk(child)
-			}
+	samples := make(map[string]any, len(values))
+	for root, value := range values {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
 		}
+		var decoded any
+		if err := json.Unmarshal(encoded, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		samples[root] = decoded
 	}
-	walk(decoded)
+	return samples
 }
 
-func TestGuidelinesNameRealRelicJSONMembers(t *testing.T) {
-	t.Parallel()
-	text, version := "one\n", "01M87F0T8ZACFWH3F27EK4CYVH"
-	notText := "AP8="
-	keys := map[string]bool{}
-	jsonKeys(t, ResultEnvelope{
-		Format: "workbook.result", Version: 1, Command: "sync",
-		RelicConflict: []core.RelicConflict{{
-			RelicID: "WB-R-01M87F0SQYHP3HCR4QEN3RTVEX", Type: "body", Part: version,
-			Body: &core.RelicBodyConflict{
-				Base:   &core.RelicBodyVersion{Version: version, Bytes: 4, Object: "a", Text: &text},
-				Ours:   core.RelicBodyVersion{Version: version, Bytes: 4, Object: "b", Text: &text},
-				Theirs: core.RelicBodyVersion{Version: version, Bytes: 2, Object: "c", Base64: &notText},
-			},
-			ParkedRef: "refs/workbook/reconciled-relics/WB-R-01M87F0SQYHP3HCR4QEN3RTVEX/1",
-			Unapplied: []core.RelicUnappliedOperation{{OperationID: version, Operation: "title.set", Commit: "d"}},
-		}},
-	}, keys)
-	jsonKeys(t, ResultEnvelope{Format: "workbook.result", Version: 1, Command: "relic show", Data: core.RelicDocument{
-		Format: core.RelicDocumentFormat, Version: 1,
-		Parts: []core.RelicDocumentPart{{
-			ID: version, Type: "section",
-			Body: &core.RelicDocumentBody{Version: version, Bytes: 4, Text: &text},
-		}},
-	}}, keys)
-	jsonKeys(t, core.RelicDocumentBody{Version: version, Bytes: 2, Base64: &notText}, keys)
-	jsonKeys(t, ResultEnvelope{Format: "workbook.result", Version: 1, Command: "show", Data: core.TaskDetail{
-		Relics: []core.TaskRelicLink{{Relic: "WB-R-01M87F0SQYHP3HCR4QEN3RTVEX", Part: version, Link: version, Rel: "implemented-by"}},
-	}}, keys)
+// guidancePathResolves reports whether path names a member of node. Members
+// are separated by dots, and a member written `name[]` is a list some element
+// of which holds the rest of the path.
+func guidancePathResolves(node any, path string) bool {
+	if path == "" {
+		return true
+	}
+	segment, rest, _ := strings.Cut(path, ".")
+	name, list := strings.CutSuffix(segment, "[]")
+	object, ok := node.(map[string]any)
+	if !ok {
+		return false
+	}
+	child, exists := object[name]
+	if !exists {
+		return false
+	}
+	if !list {
+		return guidancePathResolves(child, rest)
+	}
+	items, ok := child.([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range items {
+		if guidancePathResolves(item, rest) {
+			return true
+		}
+	}
+	return false
+}
 
-	guidelines := agentdocs.RenderGuidelines(core.ProjectConfig{ProjectID: "01KY8964C8TQVBKVACB45DYTNY", Key: "WB"},
-		core.Vocabulary{}, core.PriorityVocabulary{}, core.KeySet{}, nil)
-	start := strings.Index(guidelines, "\n## Relics\n")
-	if start < 0 {
-		t.Fatalf("guidelines have no Relics section:\n%s", guidelines)
-	}
-	section := guidelines[start:]
-	if end := strings.Index(section[1:], "\n## "); end >= 0 {
-		section = section[:end+1]
-	}
-	for _, member := range []string{
-		"relics", "relic", "part", "rel", "parts", "body", "text", "base64", "version",
-		"relicConflict", "type", "base", "ours", "theirs", "parkedRef", "unapplied",
-	} {
-		if !keys[member] {
-			t.Errorf("no JSON result has a member %q", member)
+// guidanceJSONMissing returns the first member of example, a JSON example the
+// guidance shows, that sample does not have at the same place, or "" when it
+// has them all. Values are not compared, only the members that hold them.
+func guidanceJSONMissing(example, sample any, at string) string {
+	switch typed := example.(type) {
+	case map[string]any:
+		object, ok := sample.(map[string]any)
+		if !ok {
+			return at
 		}
-		if !regexp.MustCompile("[`.]" + member + "[`.\\[]").MatchString(section) {
-			t.Errorf("the Relics section does not name the member %q", member)
+		keys := make([]string, 0, len(typed))
+		for key := range typed {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		for _, key := range keys {
+			value, exists := object[key]
+			if !exists {
+				return at + "." + key
+			}
+			if missing := guidanceJSONMissing(typed[key], value, at+"."+key); missing != "" {
+				return missing
+			}
+		}
+	case []any:
+		items, ok := sample.([]any)
+		if !ok || len(items) == 0 {
+			return at + "[]"
+		}
+		for _, item := range typed {
+			if missing := guidanceJSONMissing(item, items[0], at+"[]"); missing != "" {
+				return missing
+			}
 		}
 	}
-	for _, path := range []string{"data.relics", "data.parts[0].body.text", "data.parts[0].body.base64", "data.parts[0].body.version"} {
-		if !strings.Contains(section, "`"+path+"`") {
-			t.Errorf("the Relics section does not name %q", path)
+	return ""
+}
+
+// guidanceMember is one JSON member the agent guidance names: the text that
+// names it, and the path it means from one of the guidanceSamples roots.
+type guidanceMember struct {
+	named string
+	root  string
+	path  string
+}
+
+// Both the guidelines and the skill name these members.
+var guidanceSharedMembers = []guidanceMember{
+	{"`data.id`", "show", "data.id"},
+	{"`data.relics`", "show", "data.relics"},
+	{"`data.parts[0].body.text`", "relic show", "data.parts[].body.text"},
+	{"`data.parts[0].body.version`", "relic show", "data.parts[].body.version"},
+	{"`relicConflict`", "show", "relicConflict"},
+	{"an entry of `type` `body`", "show", "relicConflict[].type"},
+	{"`body` carries `reason`", "show", "relicConflict[].body.reason"},
+	{"`base` (the text the save started from)", "show", "relicConflict[].body.base.text"},
+	{"`ours` (the saved text)", "show", "relicConflict[].body.ours.text"},
+	{"`theirs` (the text that stands)", "show", "relicConflict[].body.theirs.text"},
+	{"`--base` set to its `version`", "show", "relicConflict[].body.theirs.version"},
+	{"`parkedRef`", "show", "relicConflict[].parkedRef"},
+	{"`unapplied`", "show", "relicConflict[].unapplied"},
+	{"`conflict` list", "show", "conflict"},
+	{"`base`, `ours` and `theirs`", "show", "conflict[].description.base"},
+	{"`base`, `ours` and `theirs`", "show", "conflict[].description.ours"},
+	{"`base`, `ours` and `theirs`", "show", "conflict[].description.theirs"},
+	{"`sync` member", "show", "sync"},
+}
+
+// guidanceDocumentMembers lists, for each document, the members only it names.
+var guidanceDocumentMembers = map[string][]guidanceMember{
+	"guidelines": {
+		{`{"format":"workbook.result","version":1,"command":...,"data":...}`, "show", "format"},
+		{`{"format":"workbook.result","version":1,"command":...,"data":...}`, "show", "version"},
+		{`{"format":"workbook.result","version":1,"command":...,"data":...}`, "show", "command"},
+		{`{"format":"workbook.result","version":1,"command":...,"data":...}`, "show", "data"},
+		{"`\"format\":\"workbook.error\"`", "error", "format"},
+		{"`error.category`", "error", "error.category"},
+		{"`data.parts[0].body.base64`", "relic show", "data.parts[].body.base64"},
+		{"the `relic`, the `part` it links from", "show", "data.relics[].relic"},
+		{"the `relic`, the `part` it links from", "show", "data.relics[].part"},
+		{"and the `rel`", "show", "data.relics[].rel"},
+		{"`retired` set to `true`", "show", "data.relics[].retired"},
+		{"`data.linkedFrom`", "relic show", "data.linkedFrom"},
+		{"a `type` of `description`", "show", "conflict[].type"},
+	},
+	"skill": {
+		{"`data.title`", "show", "data.title"},
+		{"`data.dependencies`", "show", "data.dependencies"},
+		{"A `null` `data`", "show", "data"},
+		{"an entry with no `part`", "show", "data.relics[].part"},
+		{"(`base64` when it is not text)", "relic show", "data.parts[].body.base64"},
+		{"`status` is `completed`", "show", "sync.status"},
+	},
+}
+
+var guidanceMemberPath = regexp.MustCompile(`^(data|error)[.\[]`)
+
+// Every JSON member the guidelines and the skill name resolves, from the root
+// of the result it belongs to, against what the code marshals: a renamed member
+// breaks its path. Every `data.` or `error.` path either document names, and
+// every JSON example it shows, is held to the same rule.
+func TestAgentGuidanceNamesRealJSONMembers(t *testing.T) {
+	t.Parallel()
+	samples := guidanceSamples(t)
+	documents := map[string]string{
+		"guidelines": agentdocs.RenderGuidelines(core.ProjectConfig{ProjectID: "01KY8964C8TQVBKVACB45DYTNY", Key: "WB"},
+			core.DefaultVocabulary(), core.PriorityVocabulary{}, core.KeySet{}, nil),
+		"skill": skills.SkillMarkdown,
+	}
+	relicConflict := samples["show"].(map[string]any)["relicConflict"].([]any)[0]
+	for name, document := range documents {
+		collapsed := strings.Join(strings.Fields(document), " ")
+		members := append(append([]guidanceMember{}, guidanceSharedMembers...), guidanceDocumentMembers[name]...)
+		named := map[string]bool{}
+		for _, member := range members {
+			named[member.named] = true
+			if !strings.Contains(collapsed, member.named) {
+				t.Errorf("%s does not say %q", name, member.named)
+			}
+			if !guidancePathResolves(samples[member.root], member.path) {
+				t.Errorf("%s names %q, but the %s result has no member %s", name, member.named, member.root, member.path)
+			}
+		}
+		for _, unit := range guidanceCodeUnits(document) {
+			if guidanceMemberPath.MatchString(unit.code) && !named["`"+unit.code+"`"] {
+				t.Errorf("%s line %d names %q, which this test does not resolve", name, unit.line, unit.code)
+			}
+		}
+		examples := 0
+		for _, block := range strings.Split(document, "```json\n")[1:] {
+			block = block[:strings.Index(block, "```")]
+			var example any
+			if err := json.Unmarshal([]byte(block), &example); err != nil {
+				t.Errorf("%s has a JSON example that does not parse: %v\n%s", name, err, block)
+				continue
+			}
+			examples++
+			if missing := guidanceJSONMissing(example, relicConflict, "relicConflict[]"); missing != "" {
+				t.Errorf("%s shows a relicConflict entry with %s, which the code does not marshal", name, missing)
+			}
+		}
+		if examples == 0 {
+			t.Errorf("%s shows no relicConflict entry", name)
 		}
 	}
 }

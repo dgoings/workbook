@@ -18,6 +18,7 @@ import (
 //	        l1 - l2          l1' - l2'   Next
 //
 // l1' records l1's operations byte for byte except the logical clock, the
+// base of a save rebased onto a version holding the text it started from, the
 // merge operations appended and the minimum reader, in a commit of its own
 // whose parent is r2. A pack origin already holds, or that would change
 // nothing, is not written.
@@ -39,9 +40,22 @@ import (
 // The merge's ID derives from its inputs and the pack's wall time, so the
 // same replay always writes the same tree, and every other clone reads the
 // stored text rather than merging again. Overlapping edits, and every save
-// that cannot be merged safely, stop the replay with a body conflict whose
-// reason says why. When replay stops on a conflict, Next
-// is the fetched tip plus the packs written before the stop, and the old local
+// that cannot be merged safely, are a body conflict whose reason says why.
+// The replay goes on past it: the pack is written byte for byte all the same,
+// the fold ignores the stale save, and the rest of the pack applies. A later
+// save of that part is written and ignored with it, never merged and never a
+// second conflict, since the conflict's text is the parked tip's, which holds
+// it. An operation naming a part a checkpoint dropped is a dropped conflict,
+// and its pack is written the same way. Alice saved part A, and Bob saved A
+// and then set a title:
+//
+//	 c1 ── c2 (Alice: part.body.set base c1)               origin's tip
+//	        └── b1' [part.body.set 01SAVEBOB… base c1]      not applied
+//	              └── b2' [title.set …]                      applied
+//
+// Only a relic the remote deleted, or a link added from a dropped part, which
+// the fold would not ignore, stops the replay: Next is then the fetched tip
+// plus the packs written before the stop. With any conflict, the old local
 // tip l2 is returned as ParkedHead for the caller to keep.
 //
 // Nothing here moves a ref or talks to a remote. Every object written is
@@ -55,10 +69,11 @@ type relicReconcileRequest struct {
 }
 
 // relicReconcileOutcome is what replaying one relic's local packs produced.
-// Next is the fetched tip plus every pack replayed. ParkedHead is the old local
-// tip, set only when Conflict is set. With Err set, Next is empty and nothing
-// may move. Skipped counts the local packs not written because origin already
-// holds them or because they would change nothing.
+// Next is the fetched tip plus every pack replayed. Conflicts lists what the
+// replay met, at most one per part and kind, in the order met. ParkedHead is
+// the old local tip, set only when Conflicts is. With Err set, Next is empty
+// and nothing may move. Skipped counts the local packs not written because
+// origin already holds them or because they would change nothing.
 //
 // Four flags are set only by reconcileCompactedRelics, for two tips in
 // different history generations. Adopted is a move onto a checkpoint origin
@@ -70,7 +85,7 @@ type relicReconcileRequest struct {
 type relicReconcileOutcome struct {
 	RelicID, Next, ParkedHead string
 	Replayed, Skipped         int
-	Conflict                  *core.RelicConflict
+	Conflicts                 []core.RelicConflict
 	Warnings                  []core.Warning
 	Err                       error
 
@@ -234,11 +249,12 @@ func (r *Repository) reconcileDivergentRelics(
 	type divergence struct {
 		remote []string
 		// at is where the shared commit is among heads; the local commits and
-		// then the fetched tip follow it.
-		at, locals int
+		// then the fetched tip follow it. remoteAt is where origin's own
+		// commits start among remoteHeads.
+		at, locals, remoteAt int
 	}
 	divergences := make([]divergence, len(requests))
-	var heads []core.RelicHead
+	var heads, remoteHeads []core.RelicHead
 	for index, request := range requests {
 		outcomes[index].RelicID = request.RelicID
 		base, local, remote, err := relicDivergence(graph, request)
@@ -250,7 +266,10 @@ func (r *Repository) reconcileDivergentRelics(
 			outcomes[index].Err = err
 			continue
 		}
-		divergences[index] = divergence{remote: remote, at: len(heads), locals: len(local)}
+		divergences[index] = divergence{remote: remote, at: len(heads), locals: len(local), remoteAt: len(remoteHeads)}
+		for _, commit := range remote {
+			remoteHeads = append(remoteHeads, core.RelicHead{RelicID: request.RelicID, ObjectID: commit})
+		}
 		heads = append(heads, core.RelicHead{RelicID: request.RelicID, ObjectID: base})
 		for _, commit := range local {
 			heads = append(heads, core.RelicHead{RelicID: request.RelicID, ObjectID: commit})
@@ -261,7 +280,10 @@ func (r *Repository) reconcileDivergentRelics(
 		return outcomes
 	}
 	commits, errs := r.readRelicCommitsPartial(ctx, config, heads)
+	remoteCommits, remoteErrs := r.readRelicCommitDocuments(ctx, config, remoteHeads)
 
+	objects := r.newRelicReplayObjects()
+	defer objects.close()
 	for index, request := range requests {
 		if outcomes[index].Err != nil {
 			continue
@@ -279,14 +301,40 @@ func (r *Repository) reconcileDivergentRelics(
 			outcomes[index].Err = namedRelicError(request.RelicID, err)
 			continue
 		}
-		remotePacks, err := r.relicChainPacks(ctx, config, request.RelicID, divergence.remote)
+		remotePacks := make([]core.RelicOperationPack, len(divergence.remote))
+		for offset := range divergence.remote {
+			if err = remoteErrs[divergence.remoteAt+offset]; err != nil {
+				break
+			}
+			remotePacks[offset] = remoteCommits[divergence.remoteAt+offset].Operation
+		}
 		if err != nil {
 			outcomes[index].Err = namedRelicError(request.RelicID, err)
 			continue
 		}
-		outcomes[index] = r.replayRelic(ctx, request, commits[divergence.at:end], remotePacks, nil)
+		outcomes[index] = r.replayRelic(ctx, objects, request, commits[divergence.at:end], remotePacks, nil, false)
 	}
+	flushReplayedRelics(ctx, objects, outcomes)
 	return outcomes
+}
+
+// flushReplayedRelics writes every object the pass's replays hold. If that
+// fails, each outcome that names an unwritten commit fails with it, so no ref
+// moves to one; an outcome that wrote nothing stands.
+func flushReplayedRelics(ctx context.Context, objects *relicReplayObjects, outcomes []relicReconcileOutcome) {
+	held := make([]bool, len(outcomes))
+	for index, outcome := range outcomes {
+		held[index] = outcome.Err == nil && objects.holds(outcome.Next)
+	}
+	err := objects.flush(ctx)
+	if err == nil {
+		return
+	}
+	for index, outcome := range outcomes {
+		if held[index] {
+			outcomes[index] = relicReconcileOutcome{RelicID: outcome.RelicID, Err: namedRelicError(outcome.RelicID, err)}
+		}
+	}
 }
 
 // replayRelic replays one relic. read is the commit the local commits build
@@ -298,13 +346,18 @@ func (r *Repository) reconcileDivergentRelics(
 //
 // Each pack is written in the fetched tip's history generation. Within one
 // generation that changes nothing; across a checkpoint it is what puts a
-// local change from the old history onto the new one.
+// local change from the old history onto the new one. aboveDroppedCheckpoint
+// is set when the local commits build on this clone's own unpublished
+// checkpoint, which gives way to origin's history: a stale body save made
+// above it is still merged (mergeReplayedBodies).
 func (r *Repository) replayRelic(
 	ctx context.Context,
+	objects *relicReplayObjects,
 	request relicReconcileRequest,
 	read []RelicCommit,
 	remotePacks []core.RelicOperationPack,
 	listed []string,
+	aboveDroppedCheckpoint bool,
 ) relicReconcileOutcome {
 	relicID := request.RelicID
 	fail := func(err error) relicReconcileOutcome {
@@ -349,6 +402,8 @@ func (r *Repository) replayRelic(
 	outcome := relicReconcileOutcome{RelicID: relicID}
 	parent := tip
 	var replayed []core.RelicOperationPack
+	var met relicReplayConflicts
+	setAside := map[string]bool{}
 	for index, source := range locals {
 		sourceParent := base
 		if index > 0 {
@@ -358,48 +413,57 @@ func (r *Repository) replayRelic(
 		pack.HistoryGeneration = parent.Record.State.History.Generation
 		step, err := core.PlanRelicReplay(parent.Record, pack, core.RelicReplayInput{
 			Held: held, SameBody: sameRelicBodies(parent, source, pack),
-			Source: &source.Record, SourceParent: &sourceParent.Record,
+			SameBase: sameRelicBodies(parent, sourceParent, pack),
+			SetAside: setAside,
+			Source:   &source.Record, SourceParent: &sourceParent.Record,
 		})
 		if err != nil {
 			return fail(err)
 		}
-		replay := pack
-		replay.LogicalClock = parent.Record.State.LogicalClock + 1
-		record := step.Record
-		var merged relicReplayMerges
-		if step.Merges != nil {
-			merged, err = r.mergeReplayedBodies(ctx, parent, source, sourceParent, pack, step.Merges)
-			if err != nil {
-				return fail(err)
-			}
-			if merged.conflict != nil {
-				step.Conflict, step.ConflictOperation = merged.conflict, merged.conflictOperation
-			} else {
-				replay, record = merged.pack, merged.record
-			}
-		}
 		if step.Conflict != nil {
+			// A relic the remote deleted, or a link from a dropped part:
+			// nothing from here on is written.
 			conflict := *step.Conflict
 			conflict.Unreplayed = len(locals) - index
 			conflict.Unapplied = relicUnappliedOperations(locals[index:], step.ConflictOperation, held)
-			if conflict.Type == core.RelicConflictBody {
-				// The save that stopped started from its own commit's parent,
-				// so that parent's body is the version both edits share.
-				body := relicBodyConflictAt(sourceParent, locals[len(locals)-1], parent, conflict.Part)
-				if step.Conflict.Body != nil {
-					body.Reason, body.Overlaps = step.Conflict.Body.Reason, step.Conflict.Body.Overlaps
-				}
-				conflict.Body = body
-			}
-			outcome.Conflict, outcome.ParkedHead = &conflict, request.Local
+			met.list = append(met.list, relicReplayConflict{conflict: conflict, sourceParent: sourceParent})
 			break
 		}
 		if step.Skip {
 			outcome.Skipped++
 			continue
 		}
+		if len(step.Pack.Operations) > 0 {
+			// A save from a version whose text stands is rebased onto it.
+			pack = step.Pack
+		}
+		replay := pack
+		replay.LogicalClock = parent.Record.State.LogicalClock + 1
+		record := step.Record
+		aside := step.SetAside
+		var merged relicReplayMerges
+		if step.Merges != nil {
+			merged, err = r.mergeReplayedBodies(ctx, objects, parent, source, sourceParent, pack, step.Merges, aboveDroppedCheckpoint)
+			if err != nil {
+				return fail(err)
+			}
+			replay, record = merged.pack, merged.record
+			aside = append(aside, merged.refused...)
+		}
+		for _, entry := range aside {
+			met.note(entry, source, sourceParent, held)
+			if entry.Type == core.RelicConflictBody {
+				setAside[entry.Part] = true
+			}
+		}
 
-		written, warnings, err := r.writeReplayedRelic(ctx, parent, source, sourceParent, replay, record, merged.texts, merged.inputs)
+		// A pack holding a change the conflict set aside is written even when
+		// nothing else in it changes the relic, so the history records the
+		// change as not applied. A later replay of that pack, before it is
+		// published, sets nothing aside and skips it like any other pack that
+		// changes nothing; the parked tip still holds what it saved.
+		written, warnings, err := r.writeReplayedRelic(ctx, objects, parent, source, sourceParent, replay, record,
+			merged.texts, merged.inputs, len(aside) > 0)
 		if err != nil {
 			return fail(err)
 		}
@@ -416,12 +480,80 @@ func (r *Repository) replayRelic(
 	}
 
 	outcome.Next = parent.ObjectID
+	if len(met.list) > 0 {
+		outcome.Conflicts = met.conflicts(locals[len(locals)-1], parent)
+		outcome.ParkedHead = request.Local
+	}
 	outcome.Warnings = append(outcome.Warnings, core.RelicRemovedPartWarnings(relicID, replayed, remotePacks, parent.Record)...)
 	outcome.Warnings = append(outcome.Warnings, core.RelicOverLimitWarnings(relicID, tip.Record, parent.Record)...)
 	if len(outcome.Warnings) == 0 {
 		outcome.Warnings = nil
 	}
 	return outcome
+}
+
+// relicReplayConflict is one conflict a replay met, with the parent of the
+// local commit that raised it: a body conflict's base is that commit's body.
+type relicReplayConflict struct {
+	conflict     core.RelicConflict
+	sourceParent RelicCommit
+}
+
+// relicReplayConflicts gathers the conflicts one replay meets, one per part
+// and kind, each with the operations set aside after the one it names.
+type relicReplayConflicts struct {
+	list   []relicReplayConflict
+	byPart map[string]int
+}
+
+// note records an operation the replay of source set aside: it raises the
+// part's conflict the first time, and is listed as unapplied under it after
+// that. An operation the remote already holds is not listed.
+func (met *relicReplayConflicts) note(entry core.RelicSetAside, source, sourceParent RelicCommit, held map[string]core.RelicOperation) {
+	if met.byPart == nil {
+		met.byPart = map[string]int{}
+	}
+	key := string(entry.Type) + "\x00" + entry.Part
+	at, found := met.byPart[key]
+	if !found {
+		if entry.Conflict == nil {
+			return
+		}
+		met.byPart[key] = len(met.list)
+		met.list = append(met.list, relicReplayConflict{conflict: *entry.Conflict, sourceParent: sourceParent})
+		return
+	}
+	if _, holds := held[entry.Operation]; holds {
+		return
+	}
+	for _, operation := range source.Operation.Operations {
+		if operation.ID == entry.Operation {
+			met.list[at].conflict.Unapplied = append(met.list[at].conflict.Unapplied, core.RelicUnappliedOperation{
+				OperationID: operation.ID, Operation: operation.Type, Commit: source.ObjectID,
+			})
+			return
+		}
+	}
+}
+
+// conflicts returns the conflicts met, each body conflict with its three
+// versions: the body its save started from, the one at the parked local tip
+// and the one that stands at the replay's last commit, with the reason the
+// replay gave.
+func (met *relicReplayConflicts) conflicts(local, stands RelicCommit) []core.RelicConflict {
+	conflicts := make([]core.RelicConflict, len(met.list))
+	for index, item := range met.list {
+		conflict := item.conflict
+		if conflict.Type == core.RelicConflictBody {
+			body := relicBodyConflictAt(item.sourceParent, local, stands, conflict.Part)
+			if conflict.Body != nil {
+				body.Reason, body.Overlaps = conflict.Body.Reason, conflict.Body.Overlaps
+			}
+			conflict.Body = body
+		}
+		conflicts[index] = conflict
+	}
+	return conflicts
 }
 
 // relicUnappliedOperations lists, oldest first, the operations of the local
@@ -443,8 +575,10 @@ func relicUnappliedOperations(stopped []RelicCommit, named string, held map[stri
 }
 
 // sameRelicBodies says, for each part the pack saves a body for, whether the
-// body the local commit stores for it is the one parent stores: the same blob
-// under the same stored format label.
+// body the local commit (source) stores for it is the one parent stores: the
+// same blob under the same stored format label. Given the local commit's
+// parent as source, it says whether each save started from the text that
+// stands.
 func sameRelicBodies(parent, source RelicCommit, pack core.RelicOperationPack) map[string]bool {
 	same := map[string]bool{}
 	for _, operation := range pack.Operations {
@@ -460,16 +594,16 @@ func sameRelicBodies(parent, source RelicCommit, pack core.RelicOperationPack) m
 
 // relicReplayMerges is what merging one pack's stale body saves produced:
 // the pack with its merges appended and its fold, the merged texts and the
-// other side's blob of each merge by merge ID, and a warning per merge. With
-// conflict set, nothing else is, and conflictOperation is the save it names.
+// other side's blob of each merge by merge ID, and a warning per merge.
+// refused lists the stale saves of each part that could not be merged, in
+// part order, the first of each carrying its body conflict.
 type relicReplayMerges struct {
-	pack              core.RelicOperationPack
-	record            core.RelicRecord
-	texts             map[string][]byte
-	inputs            map[string]RelicMergeObject
-	warnings          []core.Warning
-	conflict          *core.RelicConflict
-	conflictOperation string
+	pack     core.RelicOperationPack
+	record   core.RelicRecord
+	texts    map[string][]byte
+	inputs   map[string]RelicMergeObject
+	warnings []core.Warning
+	refused  []core.RelicSetAside
 }
 
 // mergeReplayedBodies merges each stale body save PlanRelicReplay found in
@@ -477,53 +611,69 @@ type relicReplayMerges struct {
 //
 //  1. A source in another history generation than parent's is base-dropped:
 //     a compaction lies between them, and the version it started from is not
-//     trusted to be shared (story 12 adopts such a history).
-//  2. Each need's labels are judged in part order, and the three texts of
-//     every need before the first refused one are read in one Git batch.
-//  3. Each is merged in part order; the first that cannot be is the conflict.
+//     trusted to be shared (story 12 adopts such a history). The exception is
+//     a source above this clone's own unpublished checkpoint, dropped for
+//     origin's history (aboveDroppedCheckpoint): the checkpoint compacted a
+//     tip origin's history holds, so the version a save made above it started
+//     from is shared, or is a local one the replay carries, and its text is in
+//     the source parent. Such a source is base-dropped only when the source
+//     parent holds no body for the part.
+//  2. Each need's labels are judged, and the three texts of every need not
+//     refused are read in one Git batch.
+//  3. Each is merged in part order; one that cannot be is a body conflict,
+//     its stale saves are set aside, and the others are still merged.
 //  4. A merged text equal to parent's records no merge, so the stale save
 //     replays as one the fold ignores; every other one appends a
-//     part.body.merge, and the pack is folded at parent's next clock.
+//     part.body.merge, and the pack is folded at parent's next clock, with
+//     the saves of a refused part ignored by the fold.
 //
-// No text is read when the first need is refused on its labels or its
-// generation, and nothing is written here.
+// No text is read for a need refused on its labels or its generation, and
+// nothing is written here.
 func (r *Repository) mergeReplayedBodies(
 	ctx context.Context,
+	objects *relicReplayObjects,
 	parent, source, sourceParent RelicCommit,
 	pack core.RelicOperationPack,
 	needs []core.RelicBodyMergeNeed,
+	aboveDroppedCheckpoint bool,
 ) (relicReplayMerges, error) {
 	relicID := parent.Record.State.RelicID
-	refuse := func(need core.RelicBodyMergeNeed, reason core.RelicMergeReason, overlaps []core.LineMergeOverlap) relicReplayMerges {
-		return relicReplayMerges{
-			conflict: &core.RelicConflict{RelicID: relicID, Type: core.RelicConflictBody, Part: need.Part,
-				Body: &core.RelicBodyConflict{Reason: reason, Overlaps: overlaps}},
-			conflictOperation: need.Stale,
+	result := relicReplayMerges{texts: map[string][]byte{}, inputs: map[string]RelicMergeObject{}}
+	refuse := func(need core.RelicBodyMergeNeed, reason core.RelicMergeReason, overlaps []core.LineMergeOverlap) {
+		for _, save := range need.StaleSaves {
+			aside := core.RelicSetAside{Type: core.RelicConflictBody, Part: need.Part, Operation: save}
+			if save == need.Stale {
+				aside.Conflict = &core.RelicConflict{RelicID: relicID, Type: core.RelicConflictBody, Part: need.Part,
+					Body: &core.RelicBodyConflict{Reason: reason, Overlaps: overlaps}}
+			}
+			result.refused = append(result.refused, aside)
 		}
 	}
-	if source.Operation.HistoryGeneration != parent.Record.State.History.Generation ||
-		sourceParent.Record.State.History.Generation != source.Record.State.History.Generation {
-		return refuse(needs[0], core.RelicMergeBaseDropped, nil), nil
-	}
-	readable := needs
-	var refused *core.RelicBodyMergeNeed
-	var refusedFor core.RelicMergeReason
-	for index := range needs {
-		if reason := core.CheckRelicBodyMerge(needs[index]); reason != "" {
-			readable, refused, refusedFor = needs[:index], &needs[index], reason
-			break
+	differentGeneration := source.Operation.HistoryGeneration != parent.Record.State.History.Generation
+	var readable []core.RelicBodyMergeNeed
+	for _, need := range needs {
+		switch {
+		case sourceParent.Record.State.History.Generation != source.Record.State.History.Generation,
+			differentGeneration && (!aboveDroppedCheckpoint || need.Ancestor.Version == ""):
+			refuse(need, core.RelicMergeBaseDropped, nil)
+		default:
+			if reason := core.CheckRelicBodyMerge(need); reason != "" {
+				refuse(need, reason, nil)
+				continue
+			}
+			readable = append(readable, need)
 		}
 	}
-	texts, err := r.readRelicMergeTexts(ctx, relicID, parent, source, sourceParent, readable)
+	texts, err := r.readRelicMergeTexts(ctx, objects, relicID, parent, source, sourceParent, readable)
 	if err != nil {
 		return relicReplayMerges{}, err
 	}
-	result := relicReplayMerges{texts: map[string][]byte{}, inputs: map[string]RelicMergeObject{}}
 	var operations []core.RelicOperation
 	for index, need := range readable {
 		merged, reason, overlaps := core.MergeRelicBody(need, texts[index])
 		if reason != "" {
-			return refuse(need, reason, overlaps), nil
+			refuse(need, reason, overlaps)
+			continue
 		}
 		if bytes.Equal(merged, texts[index].Current) {
 			continue
@@ -535,9 +685,9 @@ func (r *Repository) mergeReplayedBodies(
 		result.inputs[operation.ID] = RelicMergeObject{Blob: other.Body, Bytes: other.BodyBytes}
 		result.warnings = append(result.warnings, core.RelicBodyMergedWarning(relicID, r.remote(), operation))
 	}
-	if refused != nil {
-		return refuse(*refused, refusedFor, nil), nil
-	}
+	// The refusals were met in two passes; the conflicts are reported in
+	// part order, as the needs are.
+	sort.SliceStable(result.refused, func(i, j int) bool { return result.refused[i].Part < result.refused[j].Part })
 	result.pack, result.record, err = core.AppendRelicBodyMerges(parent.Record, pack, operations)
 	if err != nil {
 		return relicReplayMerges{}, err
@@ -546,10 +696,11 @@ func (r *Repository) mergeReplayedBodies(
 }
 
 // readRelicMergeTexts reads the three texts of each need, the source parent's,
-// parent's and the source's body of its part, through one Git batch process,
-// each within the limit for one body.
+// parent's and the source's body of its part, through the pass's read
+// process, each within the limit for one body.
 func (r *Repository) readRelicMergeTexts(
 	ctx context.Context,
+	objects *relicReplayObjects,
 	relicID string,
 	parent, source, sourceParent RelicCommit,
 	needs []core.RelicBodyMergeNeed,
@@ -557,9 +708,9 @@ func (r *Repository) readRelicMergeTexts(
 	if len(needs) == 0 {
 		return nil, nil
 	}
-	var input bytes.Buffer
 	type wanted struct{ part, side, blob string }
 	var asked []wanted
+	var blobs []string
 	for _, need := range needs {
 		for _, side := range []struct {
 			name   string
@@ -571,20 +722,16 @@ func (r *Repository) readRelicMergeTexts(
 					side.commit.ObjectID, need.Part)
 			}
 			asked = append(asked, wanted{need.Part, side.name, blob})
-			fmt.Fprintf(&input, "%s\n", blob)
+			blobs = append(blobs, blob)
 		}
 	}
-	batch, err := r.startRelicObjectBatch(ctx, input.Bytes())
+	read, err := objects.read(ctx, blobs, core.MaxRelicBodyBytes, "cannot read relic bodies to merge from Git batch")
 	if err != nil {
 		return nil, err
 	}
-	defer batch.Close()
 	contents := make([][]byte, len(asked))
 	for index, item := range asked {
-		object, err := readBatchObjectWithin(batch.Reader(), core.MaxRelicBodyBytes)
-		if err != nil {
-			return nil, batch.ReadFailure("cannot read relic bodies to merge from Git batch", err)
-		}
+		object := read[index]
 		switch {
 		case object.missing || object.kind != "blob":
 			return nil, corruptRelic(relicID, "part %s: the %s body %s is missing from Git or is not a blob", item.part, item.side, item.blob)
@@ -593,9 +740,6 @@ func (r *Repository) readRelicMergeTexts(
 				item.part, item.side, object.size, core.MaxRelicBodyBytes)
 		}
 		contents[index] = object.contents
-	}
-	if err := batch.Finish(); err != nil {
-		return nil, err
 	}
 	texts := make([]core.RelicBodyMergeTexts, len(needs))
 	for index := range needs {
@@ -661,9 +805,11 @@ func relicBodyConflictAt(base, local, stands RelicCommit, partID string) *core.R
 //
 // A pack that changes neither the state, leaving the logical clock and the
 // time of the last change aside, nor any part's subtree writes nothing, and
-// parent itself is returned.
+// parent itself is returned, unless keep is set: the pack holds a change a
+// conflict set aside, which the history records all the same.
 func (r *Repository) writeReplayedRelic(
 	ctx context.Context,
+	objects *relicReplayObjects,
 	parent RelicCommit,
 	source RelicCommit,
 	sourceParent RelicCommit,
@@ -671,6 +817,7 @@ func (r *Repository) writeReplayedRelic(
 	record core.RelicRecord,
 	merged map[string][]byte,
 	inputs map[string]RelicMergeObject,
+	keep bool,
 ) (RelicCommit, []core.Warning, error) {
 	relicID := record.State.RelicID
 	if err := core.ValidateRelicCheckpoint(&parent.Record, pack, record); err != nil {
@@ -746,7 +893,7 @@ func (r *Repository) writeReplayedRelic(
 	var fieldBlobs [][]byte
 	var fieldParts []string
 	if len(combine) > 0 {
-		stored, err := r.readRelicFieldsBlobs(ctx, relicID, parent, combine)
+		stored, err := r.readRelicFieldsBlobs(ctx, objects, relicID, parent, combine)
 		if err != nil {
 			return RelicCommit{}, nil, err
 		}
@@ -786,7 +933,7 @@ func (r *Repository) writeReplayedRelic(
 			changedSubtree = true
 		}
 	}
-	if !changedSubtree && !relicRecordChanged(parent.Record, record) {
+	if !keep && !changedSubtree && !relicRecordChanged(parent.Record, record) {
 		return parent, nil, nil
 	}
 
@@ -807,7 +954,7 @@ func (r *Repository) writeReplayedRelic(
 		part, _ := record.State.Relic.Part(partID)
 		blobs = append(blobs, merged[part.Body.Version])
 	}
-	blobIDs, err := r.hashRelicBlobs(ctx, blobs)
+	blobIDs, err := objects.blobs(ctx, blobs)
 	if err != nil {
 		return RelicCommit{}, nil, err
 	}
@@ -843,7 +990,7 @@ func (r *Repository) writeReplayedRelic(
 		subtreeParts = append(subtreeParts, part.ID)
 	}
 	if len(subtrees) > 0 {
-		treeIDs, err := r.writeRelicTrees(ctx, subtrees)
+		treeIDs, err := objects.trees(ctx, subtrees)
 		if err != nil {
 			return RelicCommit{}, nil, err
 		}
@@ -864,7 +1011,7 @@ func (r *Repository) writeReplayedRelic(
 		for _, part := range record.State.Relic.Parts {
 			entries = append(entries, relicTreeEntry{mode: mktreeSubtreeMode, kind: "tree", objectID: parts[part.ID].Tree, name: part.ID})
 		}
-		partsTree, err := r.writeRelicTrees(ctx, [][]relicTreeEntry{entries})
+		partsTree, err := objects.trees(ctx, [][]relicTreeEntry{entries})
 		if err != nil {
 			return RelicCommit{}, nil, err
 		}
@@ -880,13 +1027,13 @@ func (r *Repository) writeReplayedRelic(
 		for _, name := range names {
 			entries = append(entries, relicTreeEntry{mode: regularBlobMode, kind: "blob", objectID: mergeEntries[name].Blob, name: name})
 		}
-		mergesTree, err := r.writeRelicTrees(ctx, [][]relicTreeEntry{entries})
+		mergesTree, err := objects.trees(ctx, [][]relicTreeEntry{entries})
 		if err != nil {
 			return RelicCommit{}, nil, err
 		}
 		top = append(top, relicTreeEntry{mode: mktreeSubtreeMode, kind: "tree", objectID: mergesTree[0], name: relicMergesPath})
 	}
-	tree, err := r.writeRelicTrees(ctx, [][]relicTreeEntry{top})
+	tree, err := objects.trees(ctx, [][]relicTreeEntry{top})
 	if err != nil {
 		return RelicCommit{}, nil, err
 	}
@@ -897,7 +1044,7 @@ func (r *Repository) writeReplayedRelic(
 	if err := r.VerifyRelicTransition(ctx, &parent, written, false); err != nil {
 		return RelicCommit{}, nil, err
 	}
-	written.ObjectID, err = r.writeCommit(ctx, tree[0], parent.ObjectID, "replay relic "+relicID, pack.Actor.ID, source.ObjectID)
+	written.ObjectID, err = objects.commit(ctx, tree[0], parent.ObjectID, "replay relic "+relicID, pack.Actor.ID, source.ObjectID)
 	if err != nil {
 		return RelicCommit{}, nil, err
 	}
@@ -951,23 +1098,26 @@ func relicRecordChanged(previous, next core.RelicRecord) bool {
 }
 
 // readRelicFieldsBlobs reads the fields.json commit stores for each part,
-// through one Git batch process, each under the ceiling for one stored object.
-func (r *Repository) readRelicFieldsBlobs(ctx context.Context, relicID string, commit RelicCommit, partIDs []string) ([][]byte, error) {
-	var input bytes.Buffer
-	for _, partID := range partIDs {
-		fmt.Fprintf(&input, "%s\n", commit.Parts[partID].Fields)
+// through the pass's read process, each under the ceiling for one stored
+// object.
+func (r *Repository) readRelicFieldsBlobs(
+	ctx context.Context,
+	objects *relicReplayObjects,
+	relicID string,
+	commit RelicCommit,
+	partIDs []string,
+) ([][]byte, error) {
+	blobs := make([]string, len(partIDs))
+	for index, partID := range partIDs {
+		blobs[index] = commit.Parts[partID].Fields
 	}
-	batch, err := r.startRelicObjectBatch(ctx, input.Bytes())
+	read, err := objects.read(ctx, blobs, MaxObjectBytes, "cannot read relic part fields from Git batch")
 	if err != nil {
 		return nil, err
 	}
-	defer batch.Close()
 	contents := make([][]byte, len(partIDs))
 	for index, partID := range partIDs {
-		object, err := readBatchObject(batch.Reader())
-		if err != nil {
-			return nil, batch.ReadFailure("cannot read relic part fields from Git batch", err)
-		}
+		object := read[index]
 		switch {
 		case object.missing:
 			return nil, corruptRelic(relicID, "part %s: its %s is missing from Git", partID, relicFieldsPath)
@@ -980,9 +1130,6 @@ func (r *Repository) readRelicFieldsBlobs(ctx context.Context, relicID string, c
 			return nil, object.refused
 		}
 		contents[index] = object.contents
-	}
-	if err := batch.Finish(); err != nil {
-		return nil, err
 	}
 	return contents, nil
 }
@@ -1131,14 +1278,18 @@ func (r *Repository) reconcileCompactedRelics(
 	graph map[string][]string,
 ) []relicReconcileOutcome {
 	outcomes := make([]relicReconcileOutcome, len(requests))
+	objects := r.newRelicReplayObjects()
+	defer objects.close()
 	for index, request := range requests {
-		outcomes[index] = r.reconcileCompactedRelic(ctx, config, request, graph)
+		outcomes[index] = r.reconcileCompactedRelic(ctx, objects, config, request, graph)
 	}
+	flushReplayedRelics(ctx, objects, outcomes)
 	return outcomes
 }
 
 func (r *Repository) reconcileCompactedRelic(
 	ctx context.Context,
+	objects *relicReplayObjects,
 	config core.ProjectConfig,
 	request relicReconcileRequest,
 	graph map[string][]string,
@@ -1187,8 +1338,8 @@ func (r *Repository) reconcileCompactedRelic(
 		if first == 0 {
 			return unrelated()
 		}
-		outcome := r.replayAcrossGenerations(ctx, config, request,
-			sides.localChain[first-1:], sides.remotePacks, remote.CompactedOperations)
+		outcome := r.replayAcrossGenerations(ctx, objects, config, request,
+			sides.localChain[first-1:], sides.remotePacks, remote.CompactedOperations, false)
 		outcome.Adopted = outcome.Err == nil
 		return outcome
 
@@ -1206,7 +1357,7 @@ func (r *Repository) reconcileCompactedRelic(
 		if len(sides.localChain) == 1 {
 			outcome = relicReconcileOutcome{RelicID: relicID, Next: request.Remote}
 		} else {
-			outcome = r.replayAcrossGenerations(ctx, config, request, sides.localChain, above, local.CompactedOperations)
+			outcome = r.replayAcrossGenerations(ctx, objects, config, request, sides.localChain, above, local.CompactedOperations, true)
 		}
 		if outcome.Err == nil {
 			outcome.Dropped = true
@@ -1229,13 +1380,16 @@ func relicPackHeldBy(pack core.RelicOperationPack, held map[string]struct{}) boo
 // replayAcrossGenerations replays chain[1:] onto request.Remote, with chain[0]
 // as the commit they build on. remotePacks are what origin holds with
 // content and listed what it holds by ID alone (replayRelic).
+// aboveDroppedCheckpoint is replayRelic's.
 func (r *Repository) replayAcrossGenerations(
 	ctx context.Context,
+	objects *relicReplayObjects,
 	config core.ProjectConfig,
 	request relicReconcileRequest,
 	chain []string,
 	remotePacks []core.RelicOperationPack,
 	listed []string,
+	aboveDroppedCheckpoint bool,
 ) relicReconcileOutcome {
 	heads := make([]core.RelicHead, 0, len(chain)+1)
 	for _, commit := range append(append([]string(nil), chain...), request.Remote) {
@@ -1247,5 +1401,5 @@ func (r *Repository) replayAcrossGenerations(
 			return relicReconcileOutcome{RelicID: request.RelicID, Err: namedRelicError(request.RelicID, err)}
 		}
 	}
-	return r.replayRelic(ctx, request, commits, remotePacks, listed)
+	return r.replayRelic(ctx, objects, request, commits, remotePacks, listed, aboveDroppedCheckpoint)
 }

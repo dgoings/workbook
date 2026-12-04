@@ -185,6 +185,13 @@ func driveBrowser(node, chrome, profile, base string, page browserPage, deadline
 		// Without it, Chrome on macOS can ask the login keychain for its
 		// storage key, which on a desktop is a dialog nobody is there to answer.
 		"--use-mock-keychain",
+		// A page another page opens takes the front, and Chrome then runs the
+		// page behind it, or the one in front of a window it counts as
+		// covered, at background priority. Beside a full test run on a small
+		// machine that is next to no processor time: on the macOS runner a
+		// page of one line took 28 s to answer and the opened body never did.
+		"--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
+		"--disable-background-timer-throttling",
 		"--hide-scrollbars", "--remote-debugging-port=0", "--user-data-dir=" + profile,
 		"--window-size=1920,1200", "about:blank",
 	}
@@ -238,17 +245,16 @@ func driveBrowser(node, chrome, profile, base string, page browserPage, deadline
 	command.Stdin = strings.NewReader(devtoolsDriver)
 	command.Env = append(os.Environ(), "WORKBOOK_BROWSER_REQUEST="+string(request))
 	command.WaitDelay = 5 * time.Second
+	var driverSaid bytes.Buffer
+	command.Stderr = &driverSaid
 	output, err := command.Output()
+	steps, complaint := driverSteps(driverSaid.String())
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return nil, fmt.Errorf("measure %s at %dx%d: the browser driver did not finish within %s, so it and Chrome were killed",
-			page.Path, page.Width, page.Height, deadline)
+		return nil, fmt.Errorf("measure %s at %dx%d: the browser driver did not finish within %s, so it and Chrome were killed; it got as far as:\n%s",
+			page.Path, page.Width, page.Height, deadline, steps)
 	}
 	if err != nil {
-		stderr := ""
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			stderr = string(exit.Stderr)
-		}
+		stderr := complaint
 		// A driver that failed because Chrome went away fails a moment before
 		// Chrome's exit can be collected, so it is given that moment. A Chrome
 		// that crashed or was killed by the system is the machine's failure,
@@ -266,6 +272,58 @@ func driveBrowser(node, chrome, profile, base string, page browserPage, deadline
 		return nil, fmt.Errorf("measure %s at %dx%d: %w\n%s", page.Path, page.Width, page.Height, err, stderr)
 	}
 	return output, nil
+}
+
+// A page the first one opens is listed at its address before its document
+// arrives, and on a slow machine that gap is long. The driver waits for the
+// document rather than evaluating in whatever is there: a script evaluated
+// too early failed with "Cannot find default execution context" on one
+// Chrome, and on another never answered, so the test ran to its deadline.
+func TestBrowserDriverWaitsForAnOpenedPageThatArrivesSlowly(t *testing.T) {
+	t.Parallel()
+	node := requireNode(t)
+	chrome := requireChrome(t)
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/slow" {
+			time.Sleep(750 * time.Millisecond)
+			_, _ = response.Write([]byte("<!doctype html><title>slow</title><p id=\"said\">arrived</p>"))
+			return
+		}
+		_, _ = response.Write([]byte("<!doctype html><title>opener</title>"))
+	}))
+	t.Cleanup(server.Close)
+	output, err := driveBrowser(node, chrome, browserProfile(t), server.URL, browserPage{
+		Width: 800, Height: 600, Path: "/",
+		Script: `(() => { window.open("/slow", "_blank", "noopener"); return "opened"; })()`,
+		Opened: &openedPage{URL: "/slow", Script: `document.getElementById("said").textContent`},
+	}, browserDeadline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer struct {
+		Page   string `json:"page"`
+		Opened string `json:"opened"`
+	}
+	if err := json.Unmarshal(output, &answer); err != nil {
+		t.Fatalf("decode the driver's answer %q: %v", output, err)
+	}
+	if answer.Page != "opened" || answer.Opened != "arrived" {
+		t.Errorf("the driver answered %+v, want the opener's \"opened\" and the slow page's \"arrived\"", answer)
+	}
+}
+
+// driverSteps splits what the driver wrote to its standard error into the
+// steps it logged and everything else, which is what it failed with.
+func driverSteps(said string) (steps, complaint string) {
+	var logged, rest []string
+	for _, line := range strings.SplitAfter(said, "\n") {
+		if strings.HasPrefix(line, "step: ") {
+			logged = append(logged, line)
+		} else {
+			rest = append(rest, line)
+		}
+	}
+	return strings.Join(logged, ""), strings.Join(rest, "")
 }
 
 // A page that never answers does not hold the test until the package times
@@ -313,6 +371,10 @@ func TestBrowserDriverStopsAPageThatNeverAnswersAtItsDeadline(t *testing.T) {
 const devtoolsDriver = `
 const fs = require("fs");
 const request = JSON.parse(process.env.WORKBOOK_BROWSER_REQUEST);
+// What the driver had done and when, for a run that is stopped at its
+// deadline: the test's failure then names the step it never got past.
+const driverStarted = Date.now();
+const step = (what) => process.stderr.write("step: " + (Date.now() - driverStarted) + " ms " + what + "\n");
 // What a phone page is given to touch with: touchInput({ x, y }) taps there,
 // touchInput({ x, y, dx, dy, steps }) strokes from there by dx, dy, after
 // holding still for press milliseconds when one is given,
@@ -337,7 +399,11 @@ const phoneInput = ` + "`" + `
 ` + "`" + `;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // Finds the page another page opened, by its address, and evaluates
-// opened.Script in it.
+// opened.Script in it. The page is listed at its address before its document
+// has arrived, and a script evaluated then runs in a document about to be
+// thrown away, or in none: its answer is an error or never comes. So the
+// document is asked for its address and state first, until it is the opened
+// page's own and has loaded, and every question has a wait of its own.
 async function evaluateInOpened(port, openerID, opened) {
   let found = null;
   for (let attempt = 0; attempt < 400 && !found; attempt++) {
@@ -348,12 +414,48 @@ async function evaluateInOpened(port, openerID, opened) {
     if (!found) await sleep(50);
   }
   if (!found) throw new Error("no page was opened at " + opened.URL);
+  step("the opened page is listed");
   const socket = new WebSocket(found.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = () => reject(new Error("the opened page's DevTools socket did not open")); });
-  const answer = new Promise((resolve) => { socket.onmessage = (event) => { const message = JSON.parse(event.data); if (message.id === 1) resolve(message); }; });
-  socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: opened.Script, awaitPromise: true, returnByValue: true } }));
-  const message = await answer;
+  step("the opened page's DevTools socket is open");
+  const waiting = new Map();
+  socket.onmessage = (event) => {
+    const message = JSON.parse(event.data);
+    const resolve = waiting.get(message.id);
+    if (resolve) { waiting.delete(message.id); resolve(message); }
+  };
+  let nextID = 0;
+  // Resolves to null when no answer came within the wait.
+  const ask = (params, within) => new Promise((resolve) => {
+    const id = ++nextID;
+    const timer = setTimeout(() => { waiting.delete(id); resolve(null); }, within);
+    waiting.set(id, (message) => { clearTimeout(timer); resolve(message); });
+    socket.send(JSON.stringify({ id, method: "Runtime.evaluate", params }));
+  });
+  let state = "never answered";
+  let ready = false;
+  const giveUp = Date.now() + 30000;
+  while (!ready && Date.now() < giveUp) {
+    const message = await ask({ expression: "location.href + ' ' + document.readyState", returnByValue: true }, 2000);
+    const before = state;
+    if (!message) {
+      state = "no answer within 2 s";
+    } else if (message.error) {
+      state = message.error.message;
+    } else if (message.result.exceptionDetails) {
+      state = message.result.exceptionDetails.text;
+    } else {
+      state = String(message.result.result.value);
+      ready = state.includes(opened.URL) && state.endsWith(" complete");
+    }
+    if (state !== before) step("the opened page says: " + state);
+    if (!ready) await sleep(50);
+  }
+  if (!ready) { socket.close(); throw new Error("the page opened at " + opened.URL + " did not finish loading within 30 s: " + state); }
+  const message = await ask({ expression: opened.Script, awaitPromise: true, returnByValue: true }, 30000);
   socket.close();
+  step("the opened page's script " + (message ? "answered" : "did not answer"));
+  if (!message) throw new Error("the script in the page opened at " + opened.URL + " did not answer within 30 s");
   if (message.error) throw new Error(message.error.message);
   if (message.result.exceptionDetails) {
     const details = message.result.exceptionDetails;
@@ -365,9 +467,13 @@ async function evaluateInOpened(port, openerID, opened) {
   if (typeof WebSocket !== "function") throw new Error("this node has no WebSocket client; node 22 or later is needed");
   let port = "";
   for (let attempt = 0; attempt < 400 && !port; attempt++) {
-    try { port = fs.readFileSync(request.portFile, "utf8").split("\n")[0].trim(); } catch (_) { await sleep(50); }
+    // The file is there before Chrome has written the port into it, so an
+    // empty one is waited on like a missing one.
+    try { port = fs.readFileSync(request.portFile, "utf8").split("\n")[0].trim(); } catch (_) {}
+    if (!port) await sleep(50);
   }
   if (!port) throw new Error("Chrome never wrote " + request.portFile);
+  step("Chrome wrote its DevTools port");
   let target = null;
   for (let attempt = 0; attempt < 100 && !target; attempt++) {
     try {
@@ -468,6 +574,7 @@ async function evaluateInOpened(port, openerID, opened) {
   const loaded = once("Page.loadEventFired");
   await send("Page.navigate", { url: request.url });
   await loaded;
+  step("the page loaded");
   const evaluate = async (expression, userGesture = false) => {
     const evaluated = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture });
     if (evaluated.exceptionDetails) {
@@ -497,6 +604,7 @@ async function evaluateInOpened(port, openerID, opened) {
   }
   const manifest = request.manifest ? await send("Page.getAppManifest", {}) : null;
   const evaluated = await evaluate(request.expression, !!request.opened);
+  step("the page's script answered");
   if (request.screenshot) {
     const shot = await send("Page.captureScreenshot", { format: "png" });
     fs.writeFileSync(request.screenshot, Buffer.from(shot.data, "base64"));

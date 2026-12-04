@@ -319,11 +319,12 @@ func (r *Repository) syncFetchedRelics(ctx context.Context, config core.ProjectC
 		if len(outcome.Warnings) > 0 {
 			warnedBy[relicID] = outcome.Warnings
 		}
-		if outcome.Conflict != nil {
-			conflict := *outcome.Conflict
-			conflict.Remote = r.remote()
+		if len(outcome.Conflicts) > 0 {
+			for _, conflict := range outcome.Conflicts {
+				conflict.Remote = r.remote()
+				conflicts = append(conflicts, conflict)
+			}
 			update.ParkedHead = outcome.ParkedHead
-			conflicts = append(conflicts, conflict)
 			planned[relicID] = SyncRelicResult{RelicID: relicID, Status: SyncConflicted}
 		} else if outcome.Replayed == 0 && outcome.Next == requests[index].Remote {
 			// Every local change was already on origin or changed nothing, so
@@ -347,10 +348,16 @@ func (r *Repository) syncFetchedRelics(ctx context.Context, config core.ProjectC
 			}
 			return fail(err)
 		}
+		// A relic with a conflict on two parts gives both details, in the
+		// order the replay met them.
+		details := map[string][]string{}
 		for _, conflict := range conflicts {
-			result := planned[conflict.RelicID]
-			result.Detail = core.RelicConflictDetail(conflict)
-			planned[conflict.RelicID] = result
+			details[conflict.RelicID] = append(details[conflict.RelicID], core.RelicConflictDetail(conflict))
+		}
+		for relicID, lines := range details {
+			result := planned[relicID]
+			result.Detail = strings.Join(lines, "; ")
+			planned[relicID] = result
 		}
 	}
 	if err := r.moveFetchedRelicRefs(ctx, updates); err != nil {
@@ -464,26 +471,50 @@ func (r *Repository) moveFetchedRelicRefs(ctx context.Context, updates []relicRe
 	if len(updates) == 0 {
 		return nil
 	}
-	var input bytes.Buffer
-	input.WriteString("start\noption no-deref\n")
-	for _, update := range updates {
-		if update.ParkedRef != "" {
-			fmt.Fprintf(&input, "create %s %s\n", update.ParkedRef, update.ParkedHead)
+	// A refused transaction is tried again as fetchRefAttempts describes.
+	for attempt := 1; ; attempt++ {
+		var input bytes.Buffer
+		input.WriteString("start\noption no-deref\n")
+		for _, update := range updates {
+			if update.ParkedRef != "" {
+				fmt.Fprintf(&input, "create %s %s\n", update.ParkedRef, update.ParkedHead)
+			}
+			ref := relicRefPrefix + update.RelicID
+			if update.Expected == "" {
+				fmt.Fprintf(&input, "create %s %s\n", ref, update.Next)
+				continue
+			}
+			fmt.Fprintf(&input, "update %s %s %s\n", ref, update.Next, update.Expected)
 		}
-		ref := relicRefPrefix + update.RelicID
-		if update.Expected == "" {
-			fmt.Fprintf(&input, "create %s %s\n", ref, update.Next)
-			continue
+		input.WriteString("prepare\ncommit\n")
+		_, err := r.Git(ctx, input.Bytes(), "update-ref", "--no-deref", "--create-reflog",
+			"-m", relicFetchReflogMessage+r.remote(), "--stdin")
+		if err == nil {
+			r.noteRelicRefsMoved(r.remote())
+			return nil
 		}
-		fmt.Fprintf(&input, "update %s %s %s\n", ref, update.Next, update.Expected)
+		if attempt == fetchRefAttempts || ctx.Err() != nil {
+			return r.relicMovedDuringSync(ctx, updates, err)
+		}
+		records, listErr := r.relicRefRecords(ctx, relicRefPrefix)
+		if listErr != nil {
+			return r.relicMovedDuringSync(ctx, updates, err)
+		}
+		current := make(map[string]string, len(records))
+		for _, record := range records {
+			current[strings.TrimPrefix(record.name, relicRefPrefix)] = record.objectID
+		}
+		pending, planned := pendingAfterRefusal(updates, func(update relicRefUpdate) plannedRefMove {
+			return plannedRefMove{id: update.RelicID, expected: update.Expected, next: update.Next}
+		}, current)
+		if !planned {
+			return r.relicMovedDuringSync(ctx, updates, err)
+		}
+		if len(pending) == 0 {
+			return nil
+		}
+		updates = pending
 	}
-	input.WriteString("prepare\ncommit\n")
-	if _, err := r.Git(ctx, input.Bytes(), "update-ref", "--no-deref", "--create-reflog",
-		"-m", relicFetchReflogMessage+r.remote(), "--stdin"); err != nil {
-		return r.relicMovedDuringSync(ctx, updates, err)
-	}
-	r.noteRelicRefsMoved(r.remote())
-	return nil
 }
 
 // relicMovedDuringSync is the refusal for a relic transaction Git would not

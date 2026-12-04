@@ -41,6 +41,17 @@ type rebuildResult struct {
 	TaskCount  int    `json:"taskCount"`
 	RelicCount int    `json:"relicCount"`
 	CachePath  string `json:"cachePath"`
+	// UnindexedRelics is each relic the rebuild could not index, in relic ID
+	// order; it is empty, never absent, when every relic was indexed.
+	UnindexedRelics []unindexedRelic `json:"unindexedRelics"`
+}
+
+// unindexedRelic is a relic rebuild left out of the cache: its ID, the error
+// category, and the reason, without the relic's ID repeated.
+type unindexedRelic struct {
+	ID       string        `json:"id"`
+	Category core.Category `json:"category"`
+	Reason   string        `json:"reason"`
 }
 
 type helpRequest struct {
@@ -193,7 +204,7 @@ func runWithEnvironment(
 		if pending != nil {
 			pending.writeUnsaid(stderr, jsonMode)
 		}
-		writeError(stderr, err, jsonMode)
+		writeCommandError(stderr, err, jsonMode, args)
 		return core.ExitCode(err)
 	}
 	return 0
@@ -1795,11 +1806,27 @@ func runRebuild(ctx context.Context, args []string, cwd string, stdout, stderr i
 	if err != nil {
 		return err
 	}
-	result := rebuildResult{TaskCount: counts.Tasks, RelicCount: counts.Relics, CachePath: store.CachePath()}
+	result := rebuildResult{
+		TaskCount: counts.Tasks, RelicCount: counts.Relics, CachePath: store.CachePath(),
+		UnindexedRelics: []unindexedRelic{},
+	}
+	for _, relic := range counts.Unindexed {
+		// Each refusal names the relic first, which its line already does.
+		reason := strings.TrimPrefix(relic.Err.Error(), "relic "+relic.ID+": ")
+		reason = singleLine(strings.TrimPrefix(reason, "relic "+relic.ID+" "))
+		result.UnindexedRelics = append(result.UnindexedRelics,
+			unindexedRelic{ID: relic.ID, Category: core.CategoryOf(relic.Err), Reason: reason})
+	}
 	if *jsonMode {
 		writeResult(stdout, "rebuild", result)
-	} else {
-		fmt.Fprintf(stdout, "Rebuilt %d task(s) and %d relic(s) at %s.\n", result.TaskCount, result.RelicCount, result.CachePath)
+		return nil
+	}
+	fmt.Fprintf(stdout, "Rebuilt %d task(s) and %d relic(s) at %s.\n", result.TaskCount, result.RelicCount, result.CachePath)
+	if len(result.UnindexedRelics) > 0 {
+		fmt.Fprintf(stdout, "%d relic(s) were not indexed and are read from Git instead:\n", len(result.UnindexedRelics))
+		for _, relic := range result.UnindexedRelics {
+			fmt.Fprintf(stdout, "\t%s\t%s\n", singleLine(relic.ID), relic.Reason)
+		}
 	}
 	return nil
 }
@@ -3064,6 +3091,28 @@ func openProjection(
 	return store, func() { _ = store.Close() }, nil
 }
 
+// openReadProjection is openProjection for a command that only reads tasks.
+// When this checkout's cache folder cannot be written, it reads through a
+// cache of its own in a temporary folder, built from the task refs and removed
+// by the release, and says so once on stderr. The answer is the one the shared
+// cache gives; stdout, JSON included, is unchanged. A command that writes
+// opens the shared cache through openProjection and fails as it did.
+func openReadProjection(
+	ctx context.Context,
+	repository *gitstore.Repository,
+	config core.ProjectConfig,
+	stderr io.Writer,
+) (*projection.Store, func(), error) {
+	store, unwritable, err := projection.OpenForReading(ctx, repository, config)
+	if err != nil {
+		return nil, nil, err
+	}
+	if unwritable != "" {
+		fmt.Fprintf(stderr, "workbook: the projection cache folder %s cannot be written, so the cache is not in use; this read answers from Git\n", unwritable)
+	}
+	return store, func() { _ = store.Close() }, nil
+}
+
 // openLongLivedProjection is openProjection for the two paths that keep one
 // store for the whole life of a process — `workbook serve` and the sync
 // watcher.
@@ -3205,7 +3254,7 @@ func openReadServiceWithRepository(ctx context.Context, cwd string, stderr io.Wr
 	}
 	// Opened last, after the read above that can fail, for the reason
 	// openServiceParts opens it last.
-	store, release, err := openProjection(ctx, repository, config)
+	store, release, err := openReadProjection(ctx, repository, config, stderr)
 	if err != nil {
 		return core.Service{}, nil, nil, err
 	}

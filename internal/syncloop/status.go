@@ -97,24 +97,32 @@ type RelicConflictEntry struct {
 }
 
 // conflictRecord is what conflictSet needs of an entry: the record it names,
-// the tip it was recorded against, and the kind of conflict it is.
+// the tip it was recorded against, the kind of conflict it is, and the key it
+// is kept under. A task has one conflict at a time, so its key is the task; a
+// relic can have one per part, so its key adds the kind and the part.
 type conflictRecord interface {
 	ConflictEntry | RelicConflictEntry
 	recordID() string
 	recordedHead() string
 	kind() string
+	key() string
 }
 
 func (e ConflictEntry) recordID() string     { return e.TaskID }
 func (e ConflictEntry) recordedHead() string { return e.Head }
 func (e ConflictEntry) kind() string         { return string(e.Type) }
+func (e ConflictEntry) key() string          { return e.TaskID }
 
 func (e RelicConflictEntry) recordID() string     { return e.RelicID }
 func (e RelicConflictEntry) recordedHead() string { return e.Head }
 func (e RelicConflictEntry) kind() string         { return string(e.Type) }
+func (e RelicConflictEntry) key() string {
+	return e.RelicID + "\x00" + string(e.Type) + "\x00" + e.Part
+}
 
 // conflictSet is the watcher's memory of conflicts no command has reported,
-// one set for tasks and one for relics, each keyed by the record it names.
+// one set for tasks and one for relics, each keyed by the record it names and,
+// for a relic, the part.
 //
 // The generated guidelines used to promise that no conflict state is kept
 // between invocations, which held while the fetch that dropped operations and
@@ -138,24 +146,28 @@ func newConflictSet[E conflictRecord]() *conflictSet[E] {
 func (c *conflictSet[E]) add(entry E) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	existing, found := c.entries[entry.recordID()]
+	existing, found := c.entries[entry.key()]
 	if found && existing.recordedHead() == entry.recordedHead() && existing.kind() == entry.kind() {
 		return false
 	}
-	c.entries[entry.recordID()] = entry
+	c.entries[entry.key()] = entry
 	return true
 }
 
-// acknowledge drops the entry a command just reported, reproducing the one-shot
-// semantics of the inline gate: the identical retry then proceeds.
+// acknowledge drops the entries a command just reported, every one naming the
+// record, reproducing the one-shot semantics of the inline gate: the identical
+// retry then proceeds.
 func (c *conflictSet[E]) acknowledge(id string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, found := c.entries[id]; !found {
-		return false
+	dropped := false
+	for key, entry := range c.entries {
+		if entry.recordID() == id {
+			delete(c.entries, key)
+			dropped = true
+		}
 	}
-	delete(c.entries, id)
-	return true
+	return dropped
 }
 
 // heads returns the record IDs and recorded tips, for expiry.
@@ -163,20 +175,25 @@ func (c *conflictSet[E]) heads() map[string]string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	heads := make(map[string]string, len(c.entries))
-	for id, entry := range c.entries {
-		heads[id] = entry.recordedHead()
+	for _, entry := range c.entries {
+		heads[entry.recordID()] = entry.recordedHead()
 	}
 	return heads
 }
 
 // expire drops entries whose record has moved past the recorded tip. It
 // retires conflicts on records nobody returns to, and costs nothing beyond the
-// ref reads the watcher already performs.
-func (c *conflictSet[E]) expire(moved []string) {
+// ref reads the watcher already performs. current gives each record's tip now,
+// empty for one that is gone; a record it does not name is left alone. Each
+// entry is judged by its own recorded tip, since a relic's conflicts on two
+// parts may have been recorded at two tips.
+func (c *conflictSet[E]) expire(current map[string]string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, id := range moved {
-		delete(c.entries, id)
+	for key, entry := range c.entries {
+		if head, judged := current[entry.recordID()]; judged && head != entry.recordedHead() {
+			delete(c.entries, key)
+		}
 	}
 }
 
@@ -187,7 +204,7 @@ func (c *conflictSet[E]) list() []E {
 	for _, entry := range c.entries {
 		entries = append(entries, entry)
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].recordID() < entries[j].recordID() })
+	sort.Slice(entries, func(i, j int) bool { return entries[i].key() < entries[j].key() })
 	return entries
 }
 

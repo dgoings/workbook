@@ -122,11 +122,11 @@ func TestParseRelicUpdateArgsAcceptsEveryFlagForm(t *testing.T) {
 			}},
 		},
 		{
-			name: "an option that takes a value takes the next argument, whatever it is",
-			args: []string{"WB-R-X", "--title", "--json", "--part", "P1", "--field", "--field=x"},
+			name: "an option that takes a value takes the next argument unless relic update has it as an option",
+			args: []string{"WB-R-X", "--title", "--draft", "--part", "P1", "--field", "--other=x"},
 			want: relicUpdateRequest{Relic: "WB-R-X", Edits: []core.RelicEdit{
-				{Kind: core.RelicEditTitle, Title: "--json"},
-				{Kind: core.RelicEditPart, Part: "P1", Fields: []core.RelicFieldEdit{{Name: "--field", Value: text("x")}}},
+				{Kind: core.RelicEditTitle, Title: "--draft"},
+				{Kind: core.RelicEditPart, Part: "P1", Fields: []core.RelicFieldEdit{{Name: "--other", Value: text("x")}}},
 			}},
 		},
 		{
@@ -185,10 +185,25 @@ func TestParseRelicUpdateArgsAcceptsEveryFlagForm(t *testing.T) {
 		{
 			name: "a part address gives its part, and its relic to check",
 			args: []string{"WB-R-X", "--part", "wb-r-x#P1", "--field", "a=b", "--part", "P2", "--field", "a=b"},
-			want: relicUpdateRequest{Relic: "WB-R-X", PartRelics: []string{"wb-r-x"}, Edits: []core.RelicEdit{
+			want: relicUpdateRequest{Relic: "WB-R-X", PartRelics: []relicUpdatePartRelic{{"part", "wb-r-x"}}, Edits: []core.RelicEdit{
 				{Kind: core.RelicEditPart, Part: "P1", Fields: []core.RelicFieldEdit{{Name: "a", Value: text("b")}}},
 				{Kind: core.RelicEditPart, Part: "P2", Fields: []core.RelicFieldEdit{{Name: "a", Value: text("b")}}},
 			}},
+		},
+		{
+			name: "every option that names a part takes a part address",
+			args: []string{"WB-R-X",
+				"--move-part", "X#P1", "--before", "Y#P2",
+				"--add-part", "--part-type", "a", "--after", "Z#P3",
+				"--remove-part", "R#P4", "--restore-part", "S#P5"},
+			want: relicUpdateRequest{Relic: "WB-R-X",
+				PartRelics: []relicUpdatePartRelic{{"move-part", "X"}, {"before", "Y"}, {"after", "Z"}, {"remove-part", "R"}, {"restore-part", "S"}},
+				Edits: []core.RelicEdit{
+					{Kind: core.RelicEditMovePart, Part: "P1", Before: "P2"},
+					{Kind: core.RelicEditAddPart, PartType: "a", After: "P3"},
+					{Kind: core.RelicEditRemovePart, Part: "P4"},
+					{Kind: core.RelicEditRestorePart, Part: "P5"},
+				}},
 		},
 		{
 			name: "--json takes a truth value, and a bare -- ends the options",
@@ -319,6 +334,16 @@ func TestParseRelicUpdateArgsRefusals(t *testing.T) {
 			[]string{"--part", "<relic>#<part>"}},
 		{"a part address with two parts", []string{"WB-R-X", "--part", "WB-R-X#P#Q", "--field", "a=b"}, core.CategoryValidation,
 			[]string{"--part", "<relic>#<part>"}},
+		{"a --move-part address with no part", []string{"WB-R-X", "--move-part", "WB-R-X#", "--after", "Q"}, core.CategoryValidation,
+			[]string{"--move-part", "<relic>#<part>"}},
+		{"a --before address with no relic", []string{"WB-R-X", "--move-part", "P", "--before", "#Q"}, core.CategoryValidation,
+			[]string{"--before", "<relic>#<part>"}},
+		{"an --after address with two parts", []string{"WB-R-X", "--add-part", "--part-type", "a", "--after", "R#P#Q"}, core.CategoryValidation,
+			[]string{"--after", "<relic>#<part>"}},
+		{"a --remove-part address with no part", []string{"WB-R-X", "--remove-part", "R#"}, core.CategoryValidation,
+			[]string{"--remove-part", "<relic>#<part>"}},
+		{"a --restore-part address with no relic", []string{"WB-R-X", "--restore-part", "#P"}, core.CategoryValidation,
+			[]string{"--restore-part", "<relic>#<part>"}},
 		{"a new part's body file whose ending is no format label",
 			[]string{"WB-R-X", "--add-part", "--part-type", "a", "--body-file", "draft.my_notes"},
 			core.CategoryValidation, []string{"--body-format"}},
@@ -1024,6 +1049,53 @@ func TestRelicUpdatePartAddress(t *testing.T) {
 	message = relicErrorMessage(t, repository, 4, core.CategoryNotFound, "update", id, "--part", "WB-R-7ZZZ#"+part, "--field", "a=b")
 	if !strings.Contains(message, "no relic matches") {
 		t.Fatalf("--part of no relic message = %q, want no relic matches", message)
+	}
+	if after := relicHeadOf(t, repository, id); after != head {
+		t.Fatalf("a refused update moved the relic from %s to %s", head, after)
+	}
+}
+
+func TestRelicUpdateEveryPartOptionTakesAnAddress(t *testing.T) {
+	t.Parallel()
+	repository := initializedRepository(t)
+	id := mustCreateRelic(t, repository, "Archive plan", "--type", "paper").Relic.ID
+	other := mustCreateRelic(t, repository, "Another", "--type", "paper").Relic.ID
+	parts := addRelicParts(t, repository, id, "section", "section", "section")
+	a, b, c := parts[0], parts[1], parts[2]
+	address := func(part string) string { return strings.ToLower(id) + "#" + part }
+
+	mustUpdateRelic(t, repository, id, "--move-part", address(c), "--before", address(a))
+	if got := relicPartIDs(shownRelic(t, repository, id).Parts); !reflect.DeepEqual(got, []string{c, a, b}) {
+		t.Fatalf("parts after --move-part <relic>#C --before <relic>#A = %q, want %q", got, []string{c, a, b})
+	}
+	added := mustUpdateRelic(t, repository, id, "--add-part", "--part-type", "note", "--after", address(b)).Parts[0].ID
+	if got := relicPartIDs(shownRelic(t, repository, id).Parts); !reflect.DeepEqual(got, []string{c, a, b, added}) {
+		t.Fatalf("parts after --add-part --after <relic>#B = %q, want %q", got, []string{c, a, b, added})
+	}
+	mustUpdateRelic(t, repository, id, "--remove-part", address(added))
+	if got := relicPartIDs(shownRelic(t, repository, id).Parts); !reflect.DeepEqual(got, []string{c, a, b}) {
+		t.Fatalf("parts after --remove-part <relic>#<added> = %q, want %q", got, []string{c, a, b})
+	}
+	mustUpdateRelic(t, repository, id, "--restore-part", address(added))
+	if got := relicPartIDs(shownRelic(t, repository, id).Parts); !reflect.DeepEqual(got, []string{c, a, b, added}) {
+		t.Fatalf("parts after --restore-part <relic>#<added> = %q, want %q", got, []string{c, a, b, added})
+	}
+
+	head := relicHeadOf(t, repository, id)
+	for _, test := range []struct {
+		option string
+		args   []string
+	}{
+		{"--move-part", []string{"--move-part", other + "#" + a, "--after", b}},
+		{"--before", []string{"--move-part", a, "--before", other + "#" + b}},
+		{"--after", []string{"--add-part", "--part-type", "note", "--after", other + "#" + b}},
+		{"--remove-part", []string{"--remove-part", other + "#" + a}},
+		{"--restore-part", []string{"--restore-part", other + "#" + added}},
+	} {
+		message := relicErrorMessage(t, repository, 5, core.CategoryValidation, append([]string{"update", id}, test.args...)...)
+		if !strings.Contains(message, test.option+" names a part of relic "+other) || !strings.Contains(message, id) {
+			t.Fatalf("%s of another relic message = %q, want the option and both relics named", test.option, message)
+		}
 	}
 	if after := relicHeadOf(t, repository, id); after != head {
 		t.Fatalf("a refused update moved the relic from %s to %s", head, after)

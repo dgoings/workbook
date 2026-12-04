@@ -965,7 +965,7 @@ func TestRebuildWithRelicsCountsBothKinds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RebuildWithRelics() error = %v", err)
 	}
-	if counts != (RebuildCounts{Tasks: 2, Relics: 3}) {
+	if counts.Tasks != 2 || counts.Relics != 3 || len(counts.Unindexed) != 0 {
 		t.Fatalf("RebuildWithRelics() = %+v, want 2 tasks and 3 relics", counts)
 	}
 	incremental := openRelicStore(t, repositorySource{repository: repository}, config, filepath.Join(t.TempDir(), "cache.sqlite"))
@@ -1135,8 +1135,8 @@ func TestSchemaVersionNineCacheIsReplaced(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `SELECT value FROM projection_meta WHERE key = 'schema_version'`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != schemaVersion || schemaVersion != "15" {
-		t.Fatalf("schema version = %s (built %s), want 15", version, schemaVersion)
+	if version != schemaVersion || schemaVersion != "17" {
+		t.Fatalf("schema version = %s (built %s), want 17", version, schemaVersion)
 	}
 	countRows(t, store, `SELECT COUNT(link_count) FROM relics`)
 	for _, table := range []string{"relics", "relic_properties", "relic_parts", "relic_operations", "relic_links"} {
@@ -1562,8 +1562,8 @@ func TestSchemaVersionTwelveCacheIsReplaced(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `SELECT value FROM projection_meta WHERE key = 'schema_version'`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != schemaVersion || schemaVersion != "15" {
-		t.Fatalf("schema version = %s (built %s), want 15", version, schemaVersion)
+	if version != schemaVersion || schemaVersion != "17" {
+		t.Fatalf("schema version = %s (built %s), want 17", version, schemaVersion)
 	}
 	countRows(t, store, `SELECT COUNT(compacted_run) + COUNT(compacted_at) + COUNT(compacted_boundary) + COUNT(compacted_since) FROM relics`)
 	countRows(t, store, `SELECT COUNT(dropped_removed_at) + COUNT(dropped_at) FROM relic_parts`)

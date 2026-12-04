@@ -453,7 +453,7 @@ because no release that reads relics has shipped; releases from before relics
 never fetch relic refs. The cost falls on an unreleased build of this format from
 before relic links. It reads a relic holding a link to a relic, or any link with
 a pointer, as `corrupt-data`: `relic show` and `relic update` refuse that relic,
-`relic list` fails, and `workbook validate` reports it invalid. Its task
+`relic list` leaves it out with a warning, and `workbook validate` reports it invalid. Its task
 commands still run, and `workbook show` warns that it cannot read the relic.
 Nothing is lost or rewritten, and a current build reads the relic. A links
 document that holds only task links without pointers is byte for byte what such
@@ -545,12 +545,42 @@ checks one when a relic is read, so a relic over a total still reads. See
   case of rule 7 that needs no read, and check the limit on one field value for the
   parts whose fields they read.
 - **`relic list`** reads each relic's newest commit alone: rule 2, and that
-  the three documents are the bytes this build writes.
+  the three documents are the bytes this build writes. A relic that fails is
+  left out with a warning, and the others are listed.
 - **`workbook validate`** checks every commit of every relic, first to
   newest, by all seven rules and R-merges (a checkpoint by its own), and caches nothing. It
   also refuses a relic in which one operation ID is recorded by two commits of
   that relic's own history, or by a later commit and the checkpoint's list. It
   compares nothing across relics.
+
+  It walks every relic's history together. One `git rev-list --first-parent
+  --parents --stdin` lists them all, and the commits are then checked in
+  rounds of up to 128, taken from as many relics as it takes to fill one. A
+  round starts five Git processes, however many commits and relics it holds:
+  one `cat-file --batch` for the commits' documents, three for their parts
+  trees, subtrees and blob sizes, and one `cat-file --batch` for the blobs the
+  rules read (merge texts and the `fields.json` rule 7 compares), and two more
+  when a commit in it holds a merge. Each relic is still judged alone, first
+  commit to newest, and reports the same first failure it would alone: a
+  round first holds each commit to everything but the reads, and a refusal
+  from the reads names the earliest commit whose blobs broke a rule. The
+  size bounds are the ones each read always had, and the blobs the rules
+  read are held one at a time; a round holds the documents and part listings
+  of its commits, which is what bounds it to 128. A relic whose history the shared listing does not settle, because Git
+  refused it or a commit is missing, is listed by itself as before, so that
+  its failure names the commit Git could not reach.
+
+  Before this, each commit took its own five processes: 6 + 5 for each commit
+  more than one for a relic, 6 for each relic. The pinning test
+  (`TestValidatingRelicHistoriesUsesABoundedNumberOfGitProcesses`) counts 6
+  processes for a history of 3 commits and for one of 40, and 6 for 1 relic and
+  for 20; the old walk took 16, 201, 6 and 120. On a repository of 51 relics
+  without parts, one of 100 commits and 50 of one, `validate --full` started
+  204 Git processes for relics before (51 `rev-list`, 153 `cat-file`) and 6
+  after (1 `rev-list`, 5 `cat-file`), and took about 20 s before and 5 s after,
+  measured once each on a shared machine. On the full benchmark fixture,
+  `relic-validate-full` took 152.1 s and 10,949 Git processes before and
+  5.2 s and 101 after; see [Relic benchmarks](#relic-benchmarks).
 
 **Writes are compare-and-swap.** Nothing is visible until the ref moves, and
 the ref moves only if it still points at the commit the change started from.
@@ -589,6 +619,18 @@ clone's commits onto them. The one ref it may move other than forward is a
 [compacted relic's](#compacted-relics), under a lease. Relic refs move in their own transaction after the task
 refs, so a relic can never roll back a task; a sync stopped between the two
 leaves the relics one sync behind, which the next sync repairs.
+
+**Two fetches in one checkout take the same steps.** A board's background
+synchronization and a fetch command in the same folder read the same tracking
+refs and plan the same creates and fast-forwards, so the second to commit has
+its task or relic compare-and-swap refused. A refused transaction applies
+nothing, and the fetch sorts each planned move by where its ref now points:
+still at the tip it read, the move is tried again; already at the tip it was
+going to write, the other writer made the same move and nothing is left to do;
+anywhere else, something the fetch did not plan wrote the ref, and the fetch
+fails with `stale-write` as before. The transaction is tried at most three
+times. The fetches do not take turns, so a fetch never waits on a board or
+watcher, and one that is not running changes nothing.
 
 **A task command moves no relic ref.** The synchronization a task command
 such as `create`, `update` or `next` runs before and after its change fetches
@@ -688,22 +730,52 @@ bd840f6 Alice update relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
 5654d72 Bob update relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
 ```
 
+A fetch replays every diverged relic in one pass whose Git processes do not
+grow with the number of relics. Workbook hashes each replayed commit's blobs,
+trees and commit itself, in the repository's object format, as the bytes
+`git mktree` and `git commit-tree` would write, with the author and committer
+`git var` reports. It keeps them until every relic is replayed, then writes
+every blob with one `git hash-object`, every tree with a second and every
+commit with a third, and stops the pass if Git computes any object ID
+differently. The texts a merge needs are read through one `git cat-file`
+process for the pass, which takes an object the pass has not yet written
+from memory. Nothing names these objects until the one ref transaction that
+moves the relics, so an interrupted pass leaves only unreferenced objects. A
+repository whose commits Git writes with an encoding header, as
+`i18n.commitEncoding` asks, has each object written by a Git process of its
+own instead.
+
 The fold ignores a `part.body.set` whose `base` is not the part's current
 version, so replay decides before it writes. A body save over a version that
-is no longer current is [merged](#merged-bodies), and stops the replay when it
-cannot be; one that saved the same blob with the same label as the body that
-stands needs neither. The replay also stops at any change to a relic the
-fetched history has deleted, and any change but a removal that names a part the
-fetched history shows as a stub. Counts and totals never stop it: two changes that
+is no longer current is [merged](#merged-bodies); one that saved the same blob
+with the same label as the body that stands needs neither. A save that cannot
+be merged is a `body` conflict, and the replay goes on past it. The pack is
+written byte for byte all the same: the fold ignores the save, which history
+shows as not applied, and the rest of the pack applies, such as a `--title` or
+`--set` given with the `--body-file`. Every later local commit is replayed as
+well. A second replay of that pack before it is published, as after a refused
+push, sets nothing aside, so a pack that held nothing but the save is skipped
+then like any pack that changes nothing, and the published history does not
+record that save; the parked tip keeps its text. A later save of the same part started from a version the replay set
+aside, so the fold ignores it too; it is not merged and raises no second
+conflict, because the conflict's text is the body at the parked tip, which
+already holds it. Another part's save is merged or is a conflict of its own,
+so one relic can report a conflict on each of several parts. Any change but a
+removal that names a part the fetched history shows as a stub is a `dropped`
+conflict, set aside the same way: the fold ignores a change to a stub. Two
+changes still stop the replay, and nothing from them on is written: a change
+to a relic the fetched history has deleted, and a link added from a stub,
+which the fold would add. Counts and totals never stop it: two changes that
 each fit may pass one together, and the replay keeps both and warns. When a
-replay stops, the relic's ref moves to the fetched tip plus what replayed
-before the stop, and the old local tip is parked under
+replay meets a conflict, the relic's ref moves to the fetched tip plus every
+commit replayed, and the old local tip is parked under
 `refs/workbook/reconciled-relics/<relic-id>/<n>` in the same transaction. That
 namespace is outside `refs/workbook/relics/`, is never pushed, and is not a
 relic history `workbook validate` walks. Bob's saved body, parked when alice's
 reached the remote first:
 
 ```text
+* 4c1e2a8 Bob replay relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
 * 87d0bd9 Alice update relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
 | * 735d9a7 Bob update relic WB-R-01M87F0SQYHP3HCR4QEN3RTVEX
 |/  
@@ -713,8 +785,11 @@ reached the remote first:
 
 The two saves changed the same line, so they could not be
 [merged](#merged-bodies). The commit on the side line is bob's save, which only
-the parked ref reaches, and the relic's ref is alice's commit on top of the
-commit both share. See
+the parked ref reaches with its text. The relic's ref is bob's replayed commit on
+top of alice's: it records his save, not applied, so alice's text stands, and it
+holds no text of his. A sync after a refused push replays that commit again; the
+save is ignored on both sides then, so it raises no new conflict and parks
+nothing. See
 [Concurrency and synchronization](#concurrency-and-synchronization) for what
 each pair of concurrent changes gives, and
 [A relic conflict](reference.md#a-relic-conflict) for getting parked text back.
@@ -755,7 +830,9 @@ save's text is stored only when a [merge](#merged-bodies) took it in. Nothing
 derived is stored: no diff, no cached text, no index table. The two versions a diff compares are read from Git by commit, and
 only the part objects whose IDs differ between them are opened, so equal
 `fields.json` or `body` object IDs cost no read. A line diff is computed on each
-run and bounded; see [History and diffs](reference.md#history-and-diffs).
+run and bounded by changed lines and by the merge's step budget, a count that
+keeps a body of repeated short lines from taking seconds; see [History and
+diffs](reference.md#history-and-diffs).
 
 #### Merged bodies
 
@@ -824,18 +901,29 @@ local commit, and the current one is the body at the commit replayed onto. Any
 other shape, which only a writer that skipped the command's `--base` check can
 produce, is a `body` conflict with reason `unmergeable`. A save the local fold
 had already ignored, and the fetched side ignores too, changed nothing and is no
-conflict. The replayed commit records the local pack byte for byte except the
-logical clock, the merge operations appended (one for each merged part, in part ID
+conflict. A save whose base names the local commit's parent's body, where that
+body is the same blob under the same label as the one that stands under another
+version, started from the text that stands: its `base` is rewritten to the
+standing version and it replays as an ordinary save, with no merge. This is
+what follows a skipped save both sides made alike. The replayed commit records
+the local pack byte for byte except the logical clock, the bases so rebased, the
+merge operations appended (one for each merged part, in part ID
 order) and the minimum reader. The stale save and its merge are in one commit, so
 they apply together or not at all. A merged text equal to the one that stands
 records no merge.
 
-When any part of a pack cannot be merged, nothing of the pack is written, and the
-replay stops with a conflict for the first such part in part ID order. The checks
-run in this order. A local commit in another history generation than the commit
-replayed onto is `base-dropped`. Then each part's versions and format labels are
-checked, up to the first part they refuse. The texts of the parts before it are
-read in one `git cat-file --batch`, and those parts are merged.
+When a part of a pack cannot be merged, that part is a conflict, its stale saves
+are set aside, and the pack is written with the merges of the parts that could
+be. The conflicts are reported in part ID order. The checks run in this order. A local commit in another history generation than the commit
+replayed onto is `base-dropped`, unless it was made above this checkout's own
+unpublished checkpoint, which a fetch drops because the remote moved on past the
+tip it compacted. That checkpoint compacted a tip the remote holds, so the
+version a save above it started from is one both sides share, or a local one the
+replay carries, and its text is in the local commit's parent: the save merges as
+within one generation, and is `base-dropped` only where that parent holds no body
+for the part. Then each part's versions and format labels are
+checked. The texts of the parts they do not refuse are read in one
+`git cat-file --batch`, and those parts are merged.
 
 A merged commit that is still unpublished, because its push was refused, is
 replayed by the same rules. Its `part.body.set` was already ignored, and its
@@ -2082,23 +2170,25 @@ holds. What each pair of concurrent changes gives:
 | An edit to a part removed elsewhere | the part stays removed and holds the edit, `relic-edit-on-removed-part` warning | no |
 | A deletion that syncs second, over an edit | deleted, holding the edit, no report | no |
 | Two body saves over the same version, on different lines | both edits, as a recorded [merge](#merged-bodies), `relic-body-merged` warning | no |
-| Two body saves over the same version, on overlapping or adjacent lines, or that cannot be merged otherwise | the first syncer's body; the second's tip parked | yes, `body` with a `reason` |
-| An edit that syncs second, over a deletion | deleted; the edit's tip parked | yes, `tombstone` |
+| Two body saves over the same version, on overlapping or adjacent lines, or that cannot be merged otherwise | the first syncer's body; the second's save and its later saves of the part recorded and not applied, its other changes applied, its tip parked; a `body` conflict with a `reason` | no |
+| An edit that syncs second, over a deletion | deleted; the edit's tip parked; a `tombstone` conflict | yes |
 | A retirement and an edit, either order | both applied | no |
 | A retirement and an unretirement | the second syncer's mark | no |
-| A change to a part a compaction made a stub, other than removing it | the checkpoint; the change's tip parked | yes, `dropped` |
-| A body save made in a history a compaction replaced, from a version no longer current | the current body; the save's tip parked | yes, `body`, `base-dropped` |
+| A change to a part a compaction made a stub, other than removing it or linking from it | the checkpoint; the change recorded and not applied, the other changes applied, the tip parked; a `dropped` conflict | no |
+| A link from a part a compaction made a stub | the checkpoint; the link's tip parked; a `dropped` conflict | yes |
+| A body save made in a history a compaction replaced, from a version no longer current | the current body; the save recorded and not applied, the other changes applied, the tip parked; a `body` conflict, `base-dropped` | no |
 
 The replay decides before it writes: the fold ignores a `part.body.set` whose
 `base` is not the part's current version, so the replay checks every body save
 against the fetched state. One that would be dropped, and did not save the same
-blob with the same label, is [merged](#merged-bodies), or stops the replay when
-it cannot be. It never stops for a count or a
+blob with the same label, is [merged](#merged-bodies), or is a conflict when
+it cannot be, which the replay goes on past. It never stops for a count or a
 total, because refusing would lose one clone's work that was valid where it was
-made. A stopped replay moves the relic's ref to the fetched tip plus whatever
-replayed before the stop, parks the old local tip under
+made. A replay that meets a conflict moves the relic's ref to the fetched tip
+plus every commit replayed, or, when it stopped, whatever replayed before the
+stop, parks the old local tip under
 `refs/workbook/reconciled-relics/<relic-id>/<n>` in the same transaction, and
-reports a `relicConflict` entry; see
+reports a `relicConflict` entry for each conflict; see
 [A relic conflict](reference.md#a-relic-conflict).
 
 These are guarantees: every stored value is one side's whole value, the result
@@ -2183,6 +2273,29 @@ operation rows and reprojects the returned chain instead. Refresh and rebuild
 therefore scale with operation count rather than task count, as the
 projection-refresh benchmark family measures.
 
+To find those commits Git is asked for the parents of each changed task's new
+commits only: the listing names the new head and excludes, with `^`, the head
+the projection holds, so one new commit is one commit listed however long the
+history is. The walk then follows first parents from the new head. If it
+reaches a commit the listing left out before it reaches the projected head or
+a root, the new head does not descend from the projected one, as after a
+replay, and that task is listed and walked again over its whole history. A
+compacted task's checkpoint has no parent, so its bounded walk already reaches
+the root. Git refuses the bounded listing when the projected head is no longer
+in the repository, and the whole listing is made instead. A first index, which
+holds no head, lists the whole history, as before. `workbook validate` resumes
+from its last valid commit the same way. The relic pass below lists a changed
+relic's history the same way, ending at the commit its rows end at.
+
+```text
+indexed:  c1 <- c2 <- ... <- c1000            (rows end at c1000)
+advance:  ... <- c1000 <- c1001               rev-list c1001 ^c1000  -> c1001
+replay:   ... <- c999 <- c1000'               rev-list c1000' ^c1000 -> c1000'
+          (c999 is outside the listing: list c1000' whole and replace the rows)
+merge:    M(first parent c1000', second c1000) is walked along first parents,
+          so it is the replay case; M(first c1000, second x) stops at c1000.
+```
+
 Several readers refresh one cache at once: the requests a board is answering
 together, a command-line user beside it, a board in another worktree, and a
 background synchronization. A refresh reads the rows it holds, lists the task
@@ -2221,14 +2334,28 @@ reads are not serialized behind writes.
 The advice to run `workbook rebuild` is reserved for a cache SQLite cannot read
 or write.
 
+A checkout whose cache folder cannot be written, such as a read-only mount or
+a folder another user owns, still reads its tasks. `workbook list` and
+`workbook show` check that it can create a file in
+`<git-common-dir>/workbook/` before they open the cache. When they cannot, they
+build a cache of their own in a new temporary folder from the task refs,
+answer from it, and remove the folder as they exit, printing once on stderr
+that the cache is not in use. The answer is the one the shared cache gives,
+because it comes from the same refs through the same projection code; stdout,
+`--json` included, is unchanged. The cost is a full build on every such
+command. A command that writes, a mutation or `workbook rebuild`, opens the
+shared cache and fails before it changes anything, saying that the cache
+folder cannot be written instead of advising a rebuild. Relic reads already
+answer from Git when their pass cannot use the cache.
+
 **Relics.** The same cache holds relics, in five tables of their own:
 
 | Table | One row per | Holds |
 | --- | --- | --- |
-| `relics` | relic | the head commit it was read from, title, type, `schema` (the version ID, or `''`), `conformance` and `schema_problem`, author, times, retired, deleted, `compacted_run`, `compacted_at`, `compacted_boundary` and `compacted_since` (all `NULL` for a relic never compacted), and `part_count` and `link_count`, the number of part and link rows it must have |
+| `relics` | relic | the head commit it was read from, title, type, `schema` (the version ID, or `''`), `conformance` and `schema_problem`, author, times, retired, deleted, `compacted_run`, `compacted_at`, `compacted_boundary` and `compacted_since` (all `NULL` for a relic never compacted), `history_truncation` (`NULL` unless Git could not follow the relic's history: then the truncation, its commit, message and category, as JSON), and `part_count` and `link_count`, the number of part and link rows it must have |
 | `relic_properties` | property | the name and the stored JSON value |
 | `relic_parts` | part | order, type, position, removed, the `fields.json` object ID and bytes, the body's format, version, size and `body_object`, and `dropped_removed_at` and `dropped_at` (both `NULL` unless the part is a stub) |
-| `relic_operations` | recorded operation | commit, place in the chain, operation ID, actor, wall time, type, the part it names and its payload |
+| `relic_operations` | recorded operation | commit, place in the chain, operation ID, actor, wall time, type, the part it names, its payload and `pack_version`, the version its pack declares |
 | `relic_links` | live link | the link ID, the part it is from or `''`, the target as `to_kind` (`task` or `relic`), `to_id` (the task or relic) and `to_part` (the part, or `''`), `rel`, and `seen` and `pointer`, each `''` when the link has none (a pointer as its canonical text) |
 
 Body bytes are never copied into the cache. A part row holds the ID of the
@@ -2303,16 +2430,21 @@ WB-R-01M8FNC4Y9ZSCQ6E309E1H65GQ|01M8FNC6ZRCDBFDN2Y8MMKD43C|01M8FNC5BNK2SV4A47G38
 WB-R-01M8FNC4Y9ZSCQ6E309E1H65GQ|01M8FNC7256KH6HRKR57JKYA3D|01M8FNC5BNK2SV4A47G38AB5Y2|relic|WB-R-01M8FNC5V9NMQTZ105DPV173BC|01M8FNC69QHEMTG2FA0F80KBKR|modifies|01M8FNC69QHEMTG2FA0F80KBKR|
 ```
 
-The cache, with the relic tables and `relic_links`, is schema version 15; a
+The cache, with the relic tables and `relic_links`, is schema version 17; a
 cache of another version is replaced by the first command this build runs, and
-an older build replaces a version 15 cache the same way. Version 13 added the
+an older build replaces a version 17 cache the same way. Version 13 added the
 compaction and stub columns above. Version 14 changed no table: a stored judgment
 now covers a relic's links and the built-in schemas, so the cache of an earlier
 build, which could say `conforms` for a relic whose links do not fit, is
 replaced. Version 15 changed no table either: a stored task operation now keeps
 the `merge` member of a [description merge](#description-merges). An earlier
 build that indexed a merged task kept its operation without that member, which
-cannot be folded, so its cache is replaced.
+cannot be folded, so its cache is replaced. Version 16 added
+`history_truncation`: an earlier build dropped every operation row of a relic
+whose history Git could not follow and recorded nothing, so its cache could not
+tell a history cut short from one not yet indexed. Version 17 added
+`pack_version`, so a history rebuilt from the rows carries each pack's version
+as Git stored it rather than the one this build writes.
 A relic the index cannot hold is reported by a reverse lookup as unread, with
 a `relic-links-unread` warning, rather than read from Git, so the lookup stays
 one query and a damaged relic's links stay out of sight from the task until it
@@ -2321,15 +2453,21 @@ is repaired.
 Only relic reads, `workbook show <task>` and `workbook rebuild` read relic
 refs. `workbook show` is the one task command that does: it runs the relic
 pass to list the relics that link to the task, which costs every `show`, in
-every repository, a listing of the relic refs even when there are none, and
-a second task-ref listing; it never fails because of a relic. `list`, `next`,
+every repository, one listing of the relic refs, even when there are none:
+reading the refs is the only way to know a checkout holds no relic, since
+Workbook never reads refs as files. The show reads the task's history through
+the head it has just read instead of inspecting the task's ref again, so a
+warm `show` in a repository with no relics starts the same nine Git processes
+0.7.0, the last release before relics, started, a count a test pins. It never
+fails because of a relic. `list`, `next`,
 the board and the other task paths read none; the web API's
 `GET /api/tasks/<id>` does not list relic links. Neither does the automatic
 rebuild a missing or outdated cache triggers: after a cache loss the
 relic tables stay empty until the first relic read, which finds every relic
 changed and indexes them all. `workbook rebuild` indexes every relic into the
-new cache before installing it and reports the count as `relicCount`. On a
-fresh clone of 1,000 relics that first pass took 1,487 ms; see
+new cache before installing it and reports the count as `relicCount`, and the
+relics it could not index, with why, as `unindexedRelics`. On a
+fresh clone of 1,000 relics that first pass took 1,511 ms; see
 [Relic benchmarks](#relic-benchmarks).
 
 **Conformance.** A relic's row also stores how it stands against the
@@ -2353,7 +2491,12 @@ and refusing to read it would hide the work needed to repair it.
 history from `relic_operations` when its rows are complete for the head the
 command read: the relic row names that head, the chain places run from the first
 without a gap, and the last row's commit is the head, and from Git otherwise,
-including when there are no rows at all. So a missing, damaged or unusable index
+including when there are no rows at all. A relic whose history Git cut short,
+because a commit is missing or a pack cannot be read, keeps the rows below the
+cut, none when the head itself cannot be followed, and its row's
+`history_truncation` says where the history stops; such rows are complete for
+that head, and the history is answered from them with the same truncation a
+read from Git reports. So a missing, damaged or unusable index
 changes how long the command takes and not what it answers. Equal
 answers are guaranteed; the speed of the index path is best effort. The two
 versions a diff compares are always read from Git. No table is kept for this
@@ -2394,48 +2537,52 @@ design was set when relics were designed; one whose source is the benchmark
 is a figure chosen for it, at about three times a cold Workbook command.
 
 These are the medians of one full-scale run with `--samples 15`, at commit
-`5ce8bb32`, on an Apple M5 Pro with 18 cores and 64 GB of memory, macOS
-27.0.1, Git 2.54.0 (Apple Git-157) and Go 1.27.3. `sync-divergent-descriptions`
-and `sync-divergent-tips` are from a run of those two scenarios on the default
-fixture, at the same commit with the same samples. The machine was not idle:
-its load average was about 5 during the relic run, and fell from 9 to 5 during
-the task run.
+`bb362d24`, on an Apple M5 Pro with 18 cores and 64 GB of memory, macOS
+27.0.1, Git 2.54.0 (Apple Git-157) and Go 1.27.3. The run took 92 minutes.
+The machine was not idle: its one-minute load average was 4.5 at the start and
+5.0 at the end, between 2.1 and 8.7 when sampled every two minutes, and 3.3 at
+the median. `sync-divergent-descriptions` and `sync-divergent-tips` were not
+run again; their figures are from a run of those two scenarios on the default
+fixture, with the same samples, at commit `5ce8bb32`, during which the load
+average fell from 9 to 5. The column "At `5ce8bb32`" is the median of the
+previous full-scale run, at that commit, with the same samples, on the same
+machine at a load average of about 5.
 
-| What | Scenario | Median | Budget | Source |
-| --- | --- | ---: | --- | --- |
-| Fresh-clone index build | `relic-rebuild-fresh-clone` | 1,477 ms | under 5,000 ms | design |
-| | `relic-first-read-fresh-clone` | 1,487 ms | under 5,000 ms | design |
-| Reverse lookup | `relic-linked-to-hot` | 118 ms | 200 ms | design (no relic read from Git); time: benchmark |
-| | `relic-linked-to-typical` | 100 ms | 200 ms | as above |
-| | `task-show-linked-hot` | 136 ms | 200 ms | as above |
-| | `relic-linked-to-part-hot` | 101 ms | 200 ms | design (no linking relic read from Git); time: benchmark |
-| | `relic-show-linked-part-hot` | 119 ms | 200 ms | as above |
-| Cost follows the change | `relic-refresh-0` | 132 ms | within 20 ms of `relic-list` (124 ms) | benchmark |
-| | `relic-refresh-1` | 230 ms | at most 150 ms above `relic-refresh-0` | benchmark |
-| | `relic-refresh-100` | 467 ms, over | at most 30 % of `relic-first-read-fresh-clone`, 446 ms | benchmark |
-| Body read | `relic-show-part-2kib` | 94 ms | | |
-| | `relic-body-2kib` | 100 ms | at most 20 ms above `relic-show-part-2kib`, and one more Git process | benchmark |
-| | `relic-body-1mib` | 103 ms | at most 100 ms above `relic-show-part-2kib` | benchmark |
-| Large relic, 2,000 parts | `relic-create-large` | 1,062 ms | 2,000 ms | benchmark |
-| | `relic-edit-part-large` | 405 ms | 1,000 ms | benchmark |
-| | `relic-move-part-large` | 356 ms | 1,000 ms | benchmark |
-| | `relic-show-large` | 104 ms | 1,000 ms | benchmark |
-| Lists | `relic-list` | 124 ms | 500 ms | benchmark |
-| | `relic-list-type` | 130 ms | 500 ms | benchmark |
-| Fetch | `relic-clone-setup` | 2,646 ms | under 60 s | design ("never minutes") |
-| | `relic-fetch-100` | 867 ms | under 60 s | design |
-| Merge | `relic-sync-merge-100` | 14,313 ms and 849 Git processes, both over | under 3,000 ms; Git processes at most 1.5 × `relic-fetch-100`'s, plus 100, which is 136 | benchmark |
-| | `relic-merge-repetitive-1mib` | 1,188 ms, over | under 1,000 ms | benchmark |
-| | `sync-divergent-descriptions` | 971 ms and 48 Git processes; the count is over | at most 50 ms above `sync-divergent-tips` (961 ms), and the same Git process count (45) | benchmark |
-| Bodies at their limits | `relic-create-16mib` | 328 ms | | |
-| | `relic-show-16mib` | 90 ms | | |
-| | `relic-edit-part-16mib` | 326 ms | | |
-| | `relic-edit-body-1mib` | 346 ms | | |
-| Descriptive | `relic-push-100` | 1,724 ms | none | |
-| | `relic-validate-full` | 152.1 s, one sample | none | |
-| History and diffs | `relic-history-100` | 89 ms | 300 ms | benchmark |
-| | `relic-diff-latest-100kib` | 169 ms | 300 ms | benchmark |
-| | `relic-diff-first-last-100kib` | 179 ms | 500 ms | benchmark |
+| What | Scenario | Median | At `5ce8bb32` | Budget | Source |
+| --- | --- | ---: | ---: | --- | --- |
+| Fresh-clone index build | `relic-rebuild-fresh-clone` | 1,486 ms | 1,477 ms | under 5,000 ms | design |
+| | `relic-first-read-fresh-clone` | 1,511 ms | 1,487 ms | under 5,000 ms | design |
+| Reverse lookup | `relic-linked-to-hot` | 130 ms | 118 ms | 200 ms | design (no relic read from Git); time: benchmark |
+| | `relic-linked-to-typical` | 120 ms | 100 ms | 200 ms | as above |
+| | `task-show-linked-hot` | 138 ms | 136 ms | 200 ms | as above |
+| | `relic-linked-to-part-hot` | 109 ms | 101 ms | 200 ms | design (no linking relic read from Git); time: benchmark |
+| | `relic-show-linked-part-hot` | 125 ms | 119 ms | 200 ms | as above |
+| Cost follows the change | `relic-refresh-0` | 134 ms | 132 ms | within 20 ms of `relic-list` (140 ms) | benchmark |
+| | `relic-refresh-1` | 239 ms | 230 ms | at most 150 ms above `relic-refresh-0` | benchmark |
+| | `relic-refresh-100` | 306 ms | 467 ms, over | at most 30 % of `relic-first-read-fresh-clone`, 453 ms | benchmark |
+| Body read | `relic-show-part-2kib` | 94 ms | 94 ms | | |
+| | `relic-body-2kib` | 116 ms, over | 100 ms | at most 20 ms above `relic-show-part-2kib`, and one more Git process | benchmark |
+| | `relic-body-1mib` | 114 ms | 103 ms | at most 100 ms above `relic-show-part-2kib` | benchmark |
+| Large relic, 2,000 parts | `relic-create-large` | 1,105 ms | 1,062 ms | 2,000 ms | benchmark |
+| | `relic-edit-part-large` | 427 ms | 405 ms | 1,000 ms | benchmark |
+| | `relic-move-part-large` | 372 ms | 356 ms | 1,000 ms | benchmark |
+| | `relic-show-large` | 115 ms | 104 ms | 1,000 ms | benchmark |
+| Lists | `relic-list` | 140 ms | 124 ms | 500 ms | benchmark |
+| | `relic-list-type` | 138 ms | 130 ms | 500 ms | benchmark |
+| Fetch | `relic-clone-setup` | 2,746 ms | 2,646 ms | under 60 s | design ("never minutes") |
+| | `relic-fetch-100` | 764 ms | 867 ms | under 60 s | design |
+| Merge | `relic-sync-merge-100` | 3,282 ms, over, and 58 Git processes | 14,313 ms and 849 Git processes, both over | under 3,000 ms; Git processes at most 1.5 × `relic-fetch-100`'s, plus 100, which is 136 | benchmark |
+| | `relic-merge-repetitive-1mib` | 1,124 ms, over | 1,188 ms, over | under 1,000 ms | benchmark |
+| | `sync-divergent-descriptions` | not run | 971 ms and 48 Git processes; the count is over | at most 50 ms above `sync-divergent-tips` (961 ms), and the same Git process count (45) | benchmark |
+| Bodies at their limits | `relic-create-16mib` | 336 ms | 328 ms | | |
+| | `relic-show-16mib` | 92 ms | 90 ms | | |
+| | `relic-edit-part-16mib` | 374 ms | 326 ms | | |
+| | `relic-edit-body-1mib` | 380 ms | 346 ms | | |
+| Descriptive | `relic-push-100` | 1,417 ms | 1,724 ms | none | |
+| | `relic-validate-full` | 5.2 s, one sample | 152.1 s, one sample | none | |
+| History and diffs | `relic-history-100` | 100 ms | 89 ms | 300 ms | benchmark |
+| | `relic-diff-latest-100kib` | 170 ms | 169 ms | 300 ms | benchmark |
+| | `relic-diff-first-last-100kib` | 198 ms | 179 ms | 500 ms | benchmark |
 
 `sync-divergent-descriptions` is a task scenario of the default run, not a
 relic one: `sync-divergent-tips` with a description of 1,000 lines, about
@@ -2466,48 +2613,81 @@ relics were added to the fixture after the first full run, at commit
 `bbc88078`. A report made at or before that commit is not directly comparable
 with this one.
 
-Four budgets in the table were not met. No change is decided for any of them.
+At `5ce8bb32` four budgets in the table were not met: `relic-sync-merge-100`'s
+time and Git processes, `relic-merge-repetitive-1mib`, `relic-refresh-100` and
+`sync-divergent-descriptions`'s Git processes. At `bb362d24`
+`relic-refresh-100` and `relic-sync-merge-100`'s Git processes are met,
+`relic-sync-merge-100`'s time and `relic-merge-repetitive-1mib` are still
+missed, `relic-body-2kib` newly misses, and `sync-divergent-descriptions` was
+not run again. No change is decided for the budgets still missed.
 
-- `relic-sync-merge-100` took 14,313 ms against 3,000 ms, and its P95 was 849
-  Git processes against 136. For its 100 merged relics the Git command table
-  shows 100 `hash-object`, 400 `mktree`, 100 `commit-tree` and 216 `cat-file`
-  processes: each replayed relic's commit is written by processes of its own,
-  about 8 of them and 143 ms for each relic. The budget allowed one process
-  for each.
-  The synchronization stays inside the design's "never minutes".
-- `relic-merge-repetitive-1mib` took 1,188 ms against 1,000 ms, with 52 Git
-  processes, for one relic. A report does not say whether a sample merged or
-  was refused.
-- `relic-refresh-100` took 467 ms against 446 ms. It was 285 ms at
-  `bbc88078`, before the fixture grew. Its Git process count is unchanged at
-  13, so the added time is spent in Workbook and not in Git. It has not been
-  investigated.
-- `sync-divergent-descriptions` was 10 ms above `sync-divergent-tips`, inside
-  its time budget, and started 48 Git processes against 45, three more than
-  the same count its budget asked for.
+- `relic-sync-merge-100` took 3,282 ms against 3,000 ms, with a P95 of
+  3,357 ms, and its P95 was 58 Git processes against 136. At `5ce8bb32` it
+  took 14,313 ms and 849 Git processes: the Git command table showed 100
+  `hash-object`, 400 `mktree`, 100 `commit-tree` and 216 `cat-file`
+  processes, each replayed relic's commit written by processes of its own,
+  about 8 of them and 143 ms for each relic. The replay pass now writes every
+  replayed relic's objects together (see [Relic refs](#relic-refs)), and the
+  table shows 3 `hash-object` and 18 `cat-file` processes and no `mktree` or
+  `commit-tree`. The budget stays at 3,000 ms. The synchronization stays
+  inside the design's "never minutes".
+- `relic-merge-repetitive-1mib` took 1,124 ms against 1,000 ms, with 53 Git
+  processes, for one relic; it took 1,188 ms and 52 at `5ce8bb32`. Nothing was
+  changed for it. A report does not say whether a sample merged or was
+  refused.
+- `relic-refresh-100` took 306 ms against 453 ms, 30 % of this run's
+  `relic-first-read-fresh-clone`. At `5ce8bb32` it took 467 ms against 446 ms;
+  it was 285 ms at `bbc88078`, before the fixture grew. Its Git process count
+  is unchanged at 13. A profile found no link work for relics that did not
+  change. The pass reads every relic row's head and counts its part and link
+  rows, about 4.5 ms in all and the same in `relic-refresh-0`. It writes no
+  row of an unchanged relic and reads nothing about one from Git. For each of
+  the 100 changed relics it replaces one relic row, 20 part rows and 15 link
+  rows, and appends one operation row. The test
+  `TestChangedRelicPassWritesOnlyItsOwnRows` pins this: one changed relic
+  writes as many rows beside five linked relics as beside one. Run alone on
+  the full fixture, with the run's own steps and on a shared machine whose
+  load average was about 3, the scenario took about 314 ms (294 to 338 ms over
+  45 samples), with the binaries built at `5ce8bb32`, at the parent of
+  `08af4d12` and at `08af4d12`. Of the 100-relic index pass, about 215 ms in a
+  profiling build, roughly 120 ms is the Git read and verification of the
+  changed tips, 34 ms their operations, and 33 ms the SQLite writes and
+  commit. No code change was made for it, and the 467 ms was not reproduced,
+  alone or in this full run.
+- `relic-body-2kib` took 116 ms, 22 ms above `relic-show-part-2kib`'s 94 ms,
+  against 20 ms; it was 6 ms above at `5ce8bb32`. It still starts one more Git
+  process, 7 against 6. Their fastest samples were 98 ms and 87 ms, 11 ms
+  apart, and `relic-body-1mib`, which reads a body 512 times larger by the
+  same path, took 114 ms. Nothing in the body read changed between the two
+  runs.
+- `sync-divergent-descriptions` was not run at `bb362d24`. At `5ce8bb32` it
+  was 10 ms above `sync-divergent-tips`, inside its time budget, and started
+  48 Git processes against 45, three more than the same count its budget
+  asked for.
 
 What the table does not show:
 
-- `relic-create-large` has a P95 of 2,516 ms, over its median budget; the
+- `relic-create-large` has a P95 of 2,423 ms, over its median budget; the
   budget is on the median.
 - The Git command table shows no `rev-list` and no `ls-tree` for the reverse
   lookups, and one `cat-file` process, as many as the no-change refresh
   `relic-refresh-0` starts.
-- `relic-refresh-1`, 98 ms above `relic-refresh-0`, starts seven more Git
+- `relic-refresh-1`, 105 ms above `relic-refresh-0`, starts seven more Git
   processes, 13 against 6.
 - `relic-body-2kib` and `relic-body-1mib` start 7 Git processes, one more than
   `relic-show-part-2kib`'s 6.
-- `relic-validate-full` started 10,949 Git processes. Relic validation is not
-  cached, so `workbook validate --full` checks every relic on every run.
+- `relic-validate-full` started 101 Git processes, against 10,949 at
+  `5ce8bb32`, since `workbook validate` reads relic histories in rounds of
+  128 commits. Relic validation is not cached, so `workbook validate --full` checks every relic on every run.
 - Ordering: after 10,000 moves of 2,000 parts, the longest position was 12
   bytes with random moves and 7 bytes with the last part moved to the front
   every time. The adversarial pattern, three parts moved in turn, each into the
   gap between the two placed last, reached the 256-byte position limit: 9,393
   of its 10,000 moves were refused, the first at move 608, since it tries a
   refused move again.
-- Storage: the main repository's object directory, packed, was 23,121,856
-  bytes after the relics were created and 26,662,144 bytes after their links
-  and moves. The disposable cache was 46,469,120 bytes: 42,094,592 of
+- Storage: the main repository's object directory, packed, was 23,121,875
+  bytes after the relics were created and 26,662,355 bytes after their links
+  and moves. The disposable cache was 46,514,176 bytes: 42,139,648 of
   projection and 4,374,528 of validation.
 
 **Task commands beside relics.** Every `cli-*` scenario runs twice, without
@@ -2517,36 +2697,90 @@ and nothing else. The task the `cli-*` scenarios show and edit has a typical
 number of relic links, about 19; `task-show-linked-hot` shows the task all
 1,000 relics link to. The budget is equal P95 Git processes and a median
 within 10 % or 5 ms, whichever is larger, read from the design's "not
-measurably slower". Every row had equal P95 Git processes. Every median but
-one was within 10 %: `cli-burst-independent-10` was +10.6 %, 33 ms, with 160
-Git processes on both sides. The next largest differences were `cli-show`
-+6.4 %, `cli-update` +4.3 % and `cli-create` +3.8 %. The two scenarios that
-synchronize run against an origin with its refs loose, as a push leaves a bare
-repository, and against one with them packed: `cli-update-autosync` was +6.0 %
-loose and +4.8 % packed, and `cli-next` +0.9 % and +0.4 %. Their time budget is judged against
-the packed origin. A self-hosted origin with loose refs costs every
+measurably slower". Every row had equal P95 Git processes, and every median
+was within 10 %. The largest differences were `cli-move` +5.3 %, 13 ms,
+`cli-show` +5.1 % and `cli-update` +3.9 %; `cli-burst-independent-10`, +10.6 %
+at `5ce8bb32`, was +0.9 %, with 160 Git processes on both sides. The two
+scenarios that synchronize run against an origin with its refs loose, as a
+push leaves a bare repository, and against one with them packed:
+`cli-update-autosync` was +4.0 % loose and +4.5 % packed, and `cli-next`
++0.6 % and +0.8 %. Their time budget is judged against the packed origin. A self-hosted origin with loose refs costs every
 synchronizing command more than a packed one, with or without relics; see
 [A self-hosted origin keeps its refs loose](hosting.md#a-self-hosted-origin-keeps-its-refs-loose).
 
-**A known cost outside the benchmark: loose objects in the checkout.** Git
-reads every ref a checkout holds, and the commit at its tip, when it fetches
-and when it pushes, and a loose commit costs more to read than a packed one.
-This holds for task refs as much as for relic refs. Workbook packs its relic
-refs but not objects, and its fetches pass `--no-auto-maintenance`, so
-Workbook alone never starts Git's automatic packing; a checkout's objects are
-packed when another Git command's automatic maintenance runs, or a `git gc`.
-Measured by hand, not by the harness, in a scratch project on the machine
-above, with a build of commit `6f67ae11`, 15 runs each, `workbook update` with
-automatic synchronization took 559 ms with no relics, 714 ms with 1,000 relics
-whose objects were loose files, and 553 ms after one `git repack -a -d` of
-that checkout. `git gc` in the checkout removes the cost. Nothing in Workbook
-changes this today, and no change is decided.
+**Loose objects in the checkout.** Git reads every ref a checkout holds, and
+the commit at its tip, when it fetches and when it pushes, and a loose commit
+costs more to read than a packed one. This holds for task refs as much as for
+relic refs, and a Workbook change writes about four loose objects. Workbook
+packs its relic refs but not objects, and its fetches used to pass
+`--no-auto-maintenance`, so Workbook alone never started Git's automatic
+packing. Measured by hand in a scratch project with a build of commit
+`6f67ae11`, `workbook update` with automatic synchronization took 559 ms with
+no relics, 714 ms with 1,000 relics whose objects were loose files, and 553 ms
+after one `git repack -a -d` of that checkout.
+
+The choice made: the main fetch of a synchronization lets Git run its
+automatic maintenance, with Git's own defaults, and a task command's fetch
+hides the relic refs from Git's connectivity check with `fetch.hideRefs`. No
+pack of Workbook's own and no threshold of its own were added. The other
+fetches keep `--no-auto-maintenance`, so Git checks once a synchronization: the
+check costs a forked process on every fetch with Git 2.54, measured at about
+15 ms a fetch at a load average of 20 and 2 ms at 3, and `setup` would
+otherwise check twice. What maintenance does is Git's choice. Git 2.54 uses the
+geometric strategy by default and repacks, in a detached process, once it
+estimates 100 loose objects or more; a Git before 2.54 runs `git gc --auto`,
+which waits for about 6,700. So with an older Git the story's 1,000 relics,
+about 4,000 loose objects, are not packed by Workbook's synchronization, and
+the cost above remains until something else packs the checkout. Maintenance
+keeps every object a ref reaches and every unreachable one younger than two
+weeks, so it cannot remove an object a running command has just written; see
+[Git's automatic maintenance](reference.md#gits-automatic-maintenance). The
+tradeoff is a process that outlives the command: a script that deletes a
+checkout right after a command can meet it still writing there, which the
+benchmark harness now waits out and the test suites turn off.
+`fetch.hideRefs` helps only a fetch that receives something, which is when Git
+runs the connectivity check, and the push still reads every ref.
+
+`workbook-bench --relics --relic-loose-checkout` measures this alone, and a
+full relic run ends with it. Both sides are copies of the 500-task fixture
+after `git pack-refs --all` and `git gc`; one is then given 1,000 relics written
+as `workbook relic create` writes them, about 4,000 loose objects, and origin's
+refs are packed on both. Each sample is a fresh copy, so it times the first
+synchronization after the writes, the one whose fetch starts the maintenance;
+the second row times the same command after `git maintenance run --auto` was
+run on both copies, as every later synchronization finds them. Medians of 15
+samples of `cli-update-autosync`, Git 2.54.0 (Apple Git-157), on the machine
+above at a one-minute load average between 3.5 and 6.0, while other agents ran
+tests on it, so the figures are indicative:
+
+| Build | Checkout | Without relics (ms) | With 1,000 relics (ms) | With / without | P95 Git processes without / with |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `437e16a2`, before | written since the pack | 911 | 1,099 | +20.6 % | 46 / 46 |
+| `437e16a2`, before | after `git maintenance run --auto` | 873 | 882 | +1.1 % | 46 / 46 |
+| `e9545f7c`, this change | written since the pack | 1,018 | 1,185 | +16.5 % | 48 / 51 |
+| `e9545f7c`, this change | after `git maintenance run --auto` | 1,018 | 1,020 | +0.2 % | 48 / 48 |
+
+The build before this change never runs maintenance, so its second row is
+reached only when something else packs the checkout; every synchronization of
+a checkout only it writes to pays the first row. With this change, the first
+synchronization after the writes is +16.5 % and every later one is within
+0.2 %, inside the story's 10 %. The two builds ran one after the other, and
+their absolute figures differ by the machine's load between the runs: run
+alternately, 25 times each, on one small project, they took 572.5 ms and
+574.7 ms. The measured command starts one Git process more, the maintenance
+check; the counts above also include the processes of a repack that started
+before the command returned, which run beside it and are not waited for.
+`fetch.hideRefs` changes nothing in these rows, since the measured fetch
+receives nothing; how the remaining first-synchronization gap divides between
+the fetch and the push was not measured.
 
 **Decisions made on these measurements.**
 
 1. **Bodies are not cached.** A body is read from Git by its object ID, which
    adds one Git process: 6 ms for a 2 KiB body and 9 ms for a 1 MiB one over
-   `relic-show-part-2kib`, inside budgets of 20 ms and 100 ms.
+   `relic-show-part-2kib` at `5ce8bb32`, inside budgets of 20 ms and 100 ms.
+   At `bb362d24` they were 22 ms and 21 ms; the 2 KiB figure is 2 ms over its
+   budget, as the list above describes.
 2. **Part positions are not renumbered.** Random and front-insert ordering
    reached 12 and 7 bytes after 10,000 moves, far below the 256-byte limit.
    Only the adversarial pattern reaches the limit, and Workbook then
@@ -2557,6 +2791,47 @@ changes this today, and no change is decided.
    a released Workbook wrote. Every row that measures a limit met its budget, the 1 MiB
    body and 2,000-part relic among them, and the 16 MiB live-body limit was
    written, read and edited with medians under 400 ms.
+
+### Long histories
+
+Two scenarios of the default run measure one change to a record whose
+history is long, and report what Git was asked to list for it. They share one
+repository: a task of 1,000 commits, written by the fixture's fast import, and
+a relic of 1,000 commits, created and then retitled 999 times through the
+relic service, both indexed once before the first sample.
+
+- `task-change-long-history` appends one operation to the task outside the
+  timing and times the `workbook list --json` that indexes it.
+- `relic-change-long-history` retitles the relic outside the timing and times
+  the `workbook relic list --json` that indexes it.
+
+```sh
+scripts/benchmark.sh --scenario task-change-long-history --scenario relic-change-long-history
+```
+
+After the timed samples each scenario makes one more change and indexes it
+with `git` on `PATH` replaced by a wrapper that records, for every `rev-list`
+the command starts, the tips and the `^` exclusions it was given and the
+commits it printed. The report's "Long histories" table totals them. The
+record has more than 1,000 commits by then, one for each sample.
+
+The index ends its listing at the last indexed commit. The "before" figures
+were taken at the commit that measured that change, with `--samples 5` on a
+shared machine whose load average was about 20. The "after" figures are from
+one run with `--samples 15` at commit `bb362d24`, on the machine of the
+[relic benchmarks](#relic-benchmarks), right after its full-scale relic run;
+the one-minute load average rose from 5.8 to 9.9 during the run.
+
+| Scenario | Commits listed, before | after | Median, before | after | P95 Git processes, after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `relic-change-long-history` | 1,006 | 1 | 206 ms | 203 ms | 13 |
+| `task-change-long-history` | 1,007 | 2 | 153 ms | 170 ms | 11 |
+
+The task's second listing is a check that the new head descends from the
+projected one, which was already bounded. The medians are within the noise of
+those machines: listing 1,000 commits costs Git a few milliseconds, and what
+the change removes is the growth with the history, not time a run of this
+size can see.
 
 ## Bootstrap and portability
 

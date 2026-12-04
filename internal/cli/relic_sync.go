@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -72,13 +73,13 @@ func (session *taskSession) mutateRelic(
 	}
 	service := newRelicService(session.repository, session.config, session.service.Keys, session.schemas,
 		session.service.Actor)
-	conflict, err := session.relicConflictFor(ctx, service, target)
+	conflicts, err := session.relicConflictsFor(ctx, service, target)
 	if err != nil {
 		return core.RelicMutationResult{}, err
 	}
-	if conflict != nil {
-		session.acknowledgeRelic(*conflict)
-		return core.RelicMutationResult{}, core.RelicConflictError([]core.RelicConflict{*conflict})
+	if len(conflicts) > 0 {
+		session.acknowledgeRelic(conflicts[0])
+		return core.RelicMutationResult{}, core.RelicConflictError(conflicts)
 	}
 	result, err := apply(ctx, service)
 	if err != nil {
@@ -94,11 +95,11 @@ func (session *taskSession) mutateRelic(
 	return result, nil
 }
 
-// relicConflictFor reports whether the relic a command names is one the fetch
-// could not finish replaying. A target that does not resolve is left for the
+// relicConflictsFor returns the conflicts the fetch met on the relic a command
+// names, one per part, or none. A target that does not resolve is left for the
 // command itself to report; a lookup that fails is returned, since the command
 // cannot tell whether its relic is one of them.
-func (session *taskSession) relicConflictFor(ctx context.Context, service core.RelicService, target string) (*core.RelicConflict, error) {
+func (session *taskSession) relicConflictsFor(ctx context.Context, service core.RelicService, target string) ([]core.RelicConflict, error) {
 	if len(session.relicConflicts) == 0 || target == "" {
 		return nil, nil
 	}
@@ -110,12 +111,20 @@ func (session *taskSession) relicConflictFor(ctx context.Context, service core.R
 	if err != nil {
 		return nil, nil
 	}
-	for index := range session.relicConflicts {
-		if session.relicConflicts[index].RelicID == named.RelicID {
-			return &session.relicConflicts[index], nil
+	if !slices.ContainsFunc(session.relicConflicts, func(conflict core.RelicConflict) bool {
+		return conflict.RelicID == named.RelicID
+	}) {
+		return nil, nil
+	}
+	// The change stops on these conflicts, which carry their bodies.
+	session.readRelicBodies()
+	var conflicts []core.RelicConflict
+	for _, conflict := range session.relicConflicts {
+		if conflict.RelicID == named.RelicID {
+			conflicts = append(conflicts, conflict)
 		}
 	}
-	return nil, nil
+	return conflicts, nil
 }
 
 // publishRelic sends exactly the relic ref the command changed, as publish
@@ -262,6 +271,9 @@ func writeRelicMutationOutcome(
 	err error,
 	jsonMode bool,
 ) error {
+	if jsonMode {
+		session.readRelicBodies()
+	}
 	if err != nil {
 		if core.CategoryOf(err) != core.CategoryConflict {
 			return err

@@ -1297,6 +1297,9 @@ var commandOrder = []string{
 type commandFlagSet struct {
 	*flag.FlagSet
 	schema commandMetadata
+	// command is the command as typed, with its subcommand, as "relic list",
+	// for the errors about its arguments.
+	command string
 }
 
 func (value *stringListValue) String() string {
@@ -1319,7 +1322,7 @@ func newFlagSet(target ...string) *commandFlagSet {
 	}
 	flagSet := flag.NewFlagSet(target[0], flag.ContinueOnError)
 	flagSet.SetOutput(io.Discard)
-	return &commandFlagSet{FlagSet: flagSet, schema: schema}
+	return &commandFlagSet{FlagSet: flagSet, schema: schema, command: strings.Join(target, " ")}
 }
 
 func (flags *commandFlagSet) String(name, value, usage string) *string {
@@ -1346,12 +1349,64 @@ func (flags *commandFlagSet) requireKind(name string, wanted flagKind) {
 func parseFlags(flags *commandFlagSet, args []string) error {
 	flags.validateSchema()
 	if err := flags.Parse(args); err != nil {
-		return core.Wrap(core.CategoryInvocation, "invalid "+flags.Name()+" arguments", err)
+		if refusal := optionError(flags.command, flags.FlagSet, args); refusal != nil {
+			return refusal
+		}
+		return core.Wrap(core.CategoryInvocation, "invalid "+flags.command+" arguments", err)
 	}
 	if flags.NArg() != 0 {
-		return core.Errorf(core.CategoryInvocation, "%s accepts no additional positional arguments", flags.Name())
+		return core.Errorf(core.CategoryInvocation, "%s accepts no additional positional arguments", flags.command)
 	}
 	return nil
+}
+
+// optionError finds the option args a flag set refused and says what is wrong
+// with it in a sentence that names it, reading args as the flag package does:
+// up to the first argument that is not an option, or a bare --. It returns nil
+// when it finds nothing wrong, as for a value the option itself refused.
+func optionError(command string, flags *flag.FlagSet, args []string) error {
+	for index := 0; index < len(args); index++ {
+		argument := args[index]
+		if argument == "--" || !strings.HasPrefix(argument, "-") || argument == "-" {
+			return nil
+		}
+		name, value, hasValue, isFlag := splitFlag(argument)
+		if !isFlag {
+			return unknownOptionError(command, argument)
+		}
+		defined := flags.Lookup(name)
+		if defined == nil {
+			return unknownOptionError(command, "--"+name)
+		}
+		if boolean, ok := defined.Value.(interface{ IsBoolFlag() bool }); ok && boolean.IsBoolFlag() {
+			if _, err := strconv.ParseBool(value); hasValue && err != nil {
+				return boolValueError(command, name)
+			}
+			continue
+		}
+		if !hasValue {
+			if index+1 >= len(args) {
+				return missingValueError(command, name)
+			}
+			index++
+		}
+	}
+	return nil
+}
+
+// unknownOptionError, missingValueError and boolValueError are the refusals
+// of an option every command gives in the same words: the flag parser's, and
+// relic update's own.
+func unknownOptionError(command, typed string) error {
+	return core.Errorf(core.CategoryInvocation, "%s has no option %s", command, relicUpdateTyped(typed))
+}
+
+func missingValueError(command, name string) error {
+	return core.Errorf(core.CategoryInvocation, "%s --%s requires a value", command, name)
+}
+
+func boolValueError(command, name string) error {
+	return core.Errorf(core.CategoryInvocation, "%s --%s=<value> takes true or false", command, name)
 }
 
 func (flags *commandFlagSet) validateSchema() {

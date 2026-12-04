@@ -405,17 +405,18 @@ func (l *loop) expireConflicts(ctx context.Context) {
 	if len(recorded) == 0 {
 		return
 	}
-	moved := make([]string, 0, len(recorded))
-	for taskID, head := range recorded {
+	heads := make(map[string]string, len(recorded))
+	for taskID := range recorded {
 		current, found, err := l.options.Repository.InspectTaskHead(ctx, l.options.Config, taskID)
 		if err != nil {
 			continue
 		}
-		if !found || current.ObjectID != head {
-			moved = append(moved, taskID)
+		heads[taskID] = ""
+		if found {
+			heads[taskID] = current.ObjectID
 		}
 	}
-	l.conflicts.expire(moved)
+	l.conflicts.expire(heads)
 }
 
 // expireRelicConflicts is expireConflicts for relics.
@@ -424,17 +425,18 @@ func (l *loop) expireRelicConflicts(ctx context.Context) {
 	if len(recorded) == 0 {
 		return
 	}
-	moved := make([]string, 0, len(recorded))
-	for relicID, head := range recorded {
+	heads := make(map[string]string, len(recorded))
+	for relicID := range recorded {
 		current, found, err := l.options.Repository.InspectRelicHead(ctx, l.options.Config, relicID)
 		if err != nil {
 			continue
 		}
-		if !found || current.ObjectID != head {
-			moved = append(moved, relicID)
+		heads[relicID] = ""
+		if found {
+			heads[relicID] = current.ObjectID
 		}
 	}
-	l.relicConflicts.expire(moved)
+	l.relicConflicts.expire(heads)
 }
 
 func (l *loop) publish(ok bool, message string, ignored []gitstore.IgnoredRef) {

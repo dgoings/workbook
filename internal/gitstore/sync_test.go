@@ -1122,7 +1122,7 @@ func TestSyncReusesFetchedTipsWithoutRepeatedInspection(t *testing.T) {
 			// One fetch carries all four namespaces. Both singleton refs and
 			// the relics ride the refspec list rather than adding a round trip
 			// of their own.
-			if got := countCommand(commands, "fetch", "--no-tags", "--prune", "--no-auto-maintenance", "origin",
+			if got := countCommand(commands, "fetch", "--no-tags", "--prune", "origin",
 				"+"+taskRefPrefix+"*:"+remoteTaskRefPrefix+"*", identityFetchRefspec, configFetchRefspec,
 				relicFetchRefspecFor("origin")); got != 1 {
 				t.Fatalf("fetch commands = %d, want 1; commands = %v", got, commands)

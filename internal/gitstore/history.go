@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/dgoings/workbook/internal/core"
 )
@@ -254,18 +255,59 @@ func (r *Repository) ReadTaskHistoriesStream(
 // shared parent graph is the largest structure a read builds, and each chain
 // copies the parents it keeps, so the graph is scoped to this call and released
 // before the streamed object read begins.
+//
+// When any request names a StopAt, Git first lists only the commits above
+// those boundaries, so one new commit costs the same however long the history
+// is. A chain that leaves that listing before reaching its StopAt or its root
+// does not descend from the StopAt, as after a replay; it is walked again,
+// with the requests whose bounded listing could not be made, over the whole
+// history. A compacted task's checkpoint has no parent, so its bounded walk
+// reaches the root and is already whole.
 func (r *Repository) walkRequestedChains(
 	ctx context.Context,
 	requests []TaskHistoryRequest,
 	graphIndexes []int,
 ) ([][]historyCandidate, []bool, error) {
-	graph, err := r.parentGraphFor(ctx, requests, graphIndexes)
+	chains := make([][]historyCandidate, len(requests))
+	boundaries := make([]bool, len(requests))
+	whole := graphIndexes
+	bounded := slices.ContainsFunc(graphIndexes, func(index int) bool { return requests[index].StopAt != "" })
+	if bounded {
+		graph, err := r.parentGraphFor(ctx, requests, graphIndexes, true)
+		switch {
+		case err == nil:
+			whole = nil
+			for _, index := range graphIndexes {
+				if requests[index].Head.ObjectID == requests[index].StopAt {
+					// Nothing is new, and the listing names nothing.
+					boundaries[index] = true
+					continue
+				}
+				candidates, boundaryReached, err := walkCommitChain(graph, requests[index], index)
+				if err != nil {
+					// The chain left the bounded listing.
+					whole = append(whole, index)
+					continue
+				}
+				boundaries[index] = boundaryReached
+				chains[index] = candidates
+			}
+		case !gitExitedWithFailure(ctx, err):
+			return nil, nil, err
+		}
+		// Git refused the bounded listing, as it does when a StopAt is no
+		// longer in the repository; the whole walk below needs none.
+	}
+	// Without a bounded listing the whole one runs even for no request, so a
+	// read keeps one fixed transport shape.
+	if bounded && len(whole) == 0 {
+		return chains, boundaries, nil
+	}
+	graph, err := r.parentGraphFor(ctx, requests, whole, false)
 	if err != nil {
 		return nil, nil, err
 	}
-	chains := make([][]historyCandidate, len(requests))
-	boundaries := make([]bool, len(requests))
-	for _, index := range graphIndexes {
+	for _, index := range whole {
 		candidates, boundaryReached, err := walkCommitChain(graph, requests[index], index)
 		if err != nil {
 			return nil, nil, err

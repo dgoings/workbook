@@ -237,7 +237,7 @@ func (r *Repository) ReadRelicOperations(
 		return nil, err
 	}
 	seen := make(map[string]struct{}, len(requests))
-	var input bytes.Buffer
+	bounded := false
 	for index, request := range requests {
 		relicID := request.Head.RelicID
 		if err := core.ValidateRelicIDShape(relicID); err != nil {
@@ -254,76 +254,103 @@ func (r *Repository) ReadRelicOperations(
 			if err := r.validateFullObjectID(request.StopAt); err != nil {
 				return nil, namedRelicError(relicID, core.Wrap(core.CategoryCorruptData, "relic history boundary is invalid", err))
 			}
+			bounded = true
 		}
 		results[index] = RelicOperationsResult{RelicID: relicID, Head: request.Head.ObjectID}
-		fmt.Fprintln(&input, request.Head.ObjectID)
-	}
-
-	graph, err := r.relicParentGraph(ctx, input.Bytes())
-	if err != nil && gitExitedWithFailure(ctx, err) {
-		// Git could not walk some history: a commit is missing from the object
-		// store. Each head is walked alone to find which, so that one relic's
-		// gap truncates only that relic's chain. This costs a process per head,
-		// and only a repository with a gap pays it.
-		graph, err = map[string][]string{}, nil
-		for index, request := range requests {
-			own, walkErr := r.relicParentGraph(ctx, []byte(request.Head.ObjectID+"\n"))
-			if walkErr != nil {
-				if !gitExitedWithFailure(ctx, walkErr) {
-					return nil, walkErr
-				}
-				results[index].Truncated = &HistoryFailure{
-					TaskID: request.Head.RelicID, Commit: request.Head.ObjectID,
-					Err: corruptRelic(request.Head.RelicID, "its history cannot be followed from commit %s: a commit is missing from Git", request.Head.ObjectID),
-				}
-				continue
-			}
-			maps.Copy(graph, own)
-		}
-	}
-	if err != nil {
-		return nil, err
 	}
 
 	// chains holds each request's commits oldest first, with their first
 	// parents.
-	type link struct{ objectID, parent string }
-	chains := make([][]link, len(requests))
+	chains := make([][]relicLink, len(requests))
+	whole := make([]int, len(requests))
+	for index := range requests {
+		whole[index] = index
+	}
+	if bounded {
+		// Git first lists only the commits above each StopAt, so one new
+		// commit costs the same however long the history is. A chain that
+		// leaves that listing before its StopAt or its root does not descend
+		// from the StopAt, as after a replay or a merge whose first parent
+		// leads elsewhere, and is walked again over the whole history below,
+		// as every chain is when Git refuses the bounded listing, which it
+		// does when a StopAt is no longer in the repository. A compacted
+		// relic's checkpoint has no parent, so its bounded walk is whole.
+		var input bytes.Buffer
+		for _, request := range requests {
+			fmt.Fprintln(&input, request.Head.ObjectID)
+			if request.StopAt != "" {
+				fmt.Fprintln(&input, "^"+request.StopAt)
+			}
+		}
+		graph, err := r.relicParentGraph(ctx, input.Bytes(), false)
+		switch {
+		case err == nil:
+			whole = whole[:0]
+			for index, request := range requests {
+				chain, boundaryReached, inside, err := walkRelicChain(graph, request)
+				if err != nil {
+					return nil, err
+				}
+				if !inside {
+					whole = append(whole, index)
+					continue
+				}
+				chains[index], results[index].BoundaryReached = chain, boundaryReached
+			}
+		case !gitExitedWithFailure(ctx, err):
+			return nil, err
+		}
+	}
+
+	if len(whole) > 0 {
+		var input bytes.Buffer
+		for _, index := range whole {
+			fmt.Fprintln(&input, requests[index].Head.ObjectID)
+		}
+		graph, err := r.relicParentGraph(ctx, input.Bytes(), true)
+		if err != nil && gitExitedWithFailure(ctx, err) {
+			// Git could not walk some history: a commit is missing from the
+			// object store. Each head is walked alone to find which, so that
+			// one relic's gap truncates only that relic's chain. This costs a
+			// process per head, and only a repository with a gap pays it.
+			graph, err = map[string][]string{}, nil
+			for _, index := range whole {
+				request := requests[index]
+				own, walkErr := r.relicParentGraph(ctx, []byte(request.Head.ObjectID+"\n"), true)
+				if walkErr != nil {
+					if !gitExitedWithFailure(ctx, walkErr) {
+						return nil, walkErr
+					}
+					results[index].Truncated = &HistoryFailure{
+						TaskID: request.Head.RelicID, Commit: request.Head.ObjectID,
+						Err: corruptRelic(request.Head.RelicID, "its history cannot be followed from commit %s: a commit is missing from Git", request.Head.ObjectID),
+					}
+					continue
+				}
+				maps.Copy(graph, own)
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, index := range whole {
+			request := requests[index]
+			if results[index].Truncated != nil {
+				continue
+			}
+			chain, boundaryReached, inside, err := walkRelicChain(graph, request)
+			if err != nil {
+				return nil, err
+			}
+			if !inside {
+				return nil, corruptRelic(request.Head.RelicID, "Git's history graph omits commit %s", chain[0].objectID)
+			}
+			chains[index], results[index].BoundaryReached = chain, boundaryReached
+		}
+	}
+
 	var packs bytes.Buffer
-	for index, request := range requests {
-		if results[index].Truncated != nil {
-			continue
-		}
-		var newestFirst []link
-		walked := map[string]struct{}{}
-		for current := request.Head.ObjectID; ; {
-			if current == request.StopAt {
-				results[index].BoundaryReached = true
-				break
-			}
-			parents, found := graph[current]
-			if !found {
-				return nil, corruptRelic(request.Head.RelicID, "Git's history graph omits commit %s", current)
-			}
-			if _, again := walked[current]; again {
-				return nil, corruptRelic(request.Head.RelicID, "its history returns to commit %s", current)
-			}
-			walked[current] = struct{}{}
-			parent := ""
-			if len(parents) > 0 {
-				parent = parents[0]
-			}
-			newestFirst = append(newestFirst, link{objectID: current, parent: parent})
-			if parent == "" {
-				break
-			}
-			current = parent
-		}
-		chain := make([]link, len(newestFirst))
-		for offset, commit := range newestFirst {
-			chain[len(newestFirst)-1-offset] = commit
-		}
-		chains[index] = chain
+	for _, chain := range chains {
 		for _, commit := range chain {
 			fmt.Fprintf(&packs, "%s:%s\n", commit.objectID, relicOperationPath)
 		}
@@ -369,10 +396,11 @@ func (r *Repository) ReadRelicOperations(
 	return results, nil
 }
 
-// relicParentGraph walks the histories of the heads in input, one to a line,
-// and checks the graph Git returns is whole. A walk Git refuses comes back
-// wrapping Git's own error.
-func (r *Repository) relicParentGraph(ctx context.Context, input []byte) (map[string][]string, error) {
+// relicParentGraph walks the histories of the revisions in input, one to a
+// line, and, when whole is set, checks the graph Git returns is whole. A
+// listing that excludes commits with ^ is not, and is not checked. A walk Git
+// refuses comes back wrapping Git's own error.
+func (r *Repository) relicParentGraph(ctx context.Context, input []byte, whole bool) (map[string][]string, error) {
 	output, err := r.Git(ctx, input, "rev-list", "--parents", "--stdin")
 	if err != nil {
 		return nil, core.Wrap(core.CategoryCorruptData, "cannot read relic history parent graph", err)
@@ -388,10 +416,53 @@ func (r *Repository) relicParentGraph(ctx context.Context, input []byte) (map[st
 			}
 		}
 	}
+	if !whole {
+		return graph, nil
+	}
 	if err := validateCompleteParentGraph(graph); err != nil {
 		return nil, err
 	}
 	return graph, nil
+}
+
+// relicLink is one commit of a relic's first-parent chain.
+type relicLink struct{ objectID, parent string }
+
+// walkRelicChain follows request's first parents from its head to its StopAt
+// or its root, and returns the chain oldest first. inside is false when the
+// walk reaches a commit graph does not hold; the chain then holds only that
+// commit.
+func walkRelicChain(graph map[string][]string, request RelicHistoryRequest) (chain []relicLink, boundaryReached, inside bool, err error) {
+	var newestFirst []relicLink
+	walked := map[string]struct{}{}
+	for current := request.Head.ObjectID; ; {
+		if current == request.StopAt {
+			boundaryReached = true
+			break
+		}
+		parents, found := graph[current]
+		if !found {
+			return []relicLink{{objectID: current}}, false, false, nil
+		}
+		if _, again := walked[current]; again {
+			return nil, false, false, corruptRelic(request.Head.RelicID, "its history returns to commit %s", current)
+		}
+		walked[current] = struct{}{}
+		parent := ""
+		if len(parents) > 0 {
+			parent = parents[0]
+		}
+		newestFirst = append(newestFirst, relicLink{objectID: current, parent: parent})
+		if parent == "" {
+			break
+		}
+		current = parent
+	}
+	chain = make([]relicLink, len(newestFirst))
+	for offset, commit := range newestFirst {
+		chain[len(newestFirst)-1-offset] = commit
+	}
+	return chain, boundaryReached, true, nil
 }
 
 // relicOperationPackOf decodes one operation.json read from a batch.

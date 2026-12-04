@@ -188,7 +188,7 @@ func TestReplayKeepsConcurrentLinkAddsAndRemoves(t *testing.T) {
 
 		outcome := replayDivergedSnapshots(t, repo, config, local, remote)
 		requireReplayed(t, outcome)
-		if outcome.Conflict != nil || outcome.Replayed != 1 || len(outcome.Warnings) != 0 {
+		if outcome.firstConflict() != nil || outcome.Replayed != 1 || len(outcome.Warnings) != 0 {
 			t.Fatalf("outcome = %+v, want one pack replayed with no conflict or warning", outcome)
 		}
 		if got, want := relicLinkIDsAt(t, repo, outcome.Next), []string{relicTestID(13), relicTestID(14)}; !reflect.DeepEqual(got, want) {

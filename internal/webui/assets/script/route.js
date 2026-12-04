@@ -141,6 +141,8 @@
           return;
         }
         if (!tasksLoaded) {
+          // No task's page is drawn while the tasks are being read.
+          leaveTaskRelics();
           if (taskLoadFailed) {
             document.title = "Unable to load task" + boardTitleSuffix;
             main.replaceChildren(routeMessage("Unable to load task", "Task data could not be loaded. Retry now or return to the board.", true));
@@ -176,6 +178,10 @@
         // openable again.
         const task = projectTasks(latestTasks).find((candidate) => candidate.id === current.id && !candidate.deleted);
         if (!task) {
+          // This page shows no task, so the warnings of the task whose page
+          // was open before it come down, and a relic read still on its way
+          // for that task draws nothing here.
+          leaveTaskRelics();
           document.title = "Task not found" + boardTitleSuffix;
           main.replaceChildren(routeMessage("Task not found", "No task has the full ID " + current.id + "."));
           return;

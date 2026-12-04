@@ -474,3 +474,95 @@ func TestRelicShowTextListsRelicLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestRelicUpdateReportsTheLinksItAdds(t *testing.T) {
+	t.Parallel()
+	repository, task, relicID, partID := linkedRelicRepository(t)
+	other := cliCreateTask(t, repository, "Write the docs")
+	updated := mustUpdateRelic(t, repository, relicID,
+		"--link", task.ID, "--from", partID, "--rel", "implemented-by",
+		"--link", other.ID, "--rel", "relates-to", "--pointer", `{"at":"1"}`)
+	shown := shownRelic(t, repository, relicID)
+	if len(updated.Links) != 2 || len(shown.Links) != 2 {
+		t.Fatalf("relic update --link links = %+v, want the two links relic show lists %+v", updated.Links, shown.Links)
+	}
+	byTask := map[string]string{}
+	for _, link := range shown.Links {
+		byTask[link.To.Task] = link.ID
+	}
+	first, second := updated.Links[0], updated.Links[1]
+	if first.ID != byTask[task.ID] || first.From != partID || first.To.Task != task.ID || first.Rel != "implemented-by" {
+		t.Fatalf("first link reported = %+v, want %s from %s to %s", first, byTask[task.ID], partID, task.ID)
+	}
+	if second.ID != byTask[other.ID] || second.From != "" || second.To.Task != other.ID || second.Rel != "relates-to" ||
+		string(second.Pointer) != `{"at":"1"}` {
+		t.Fatalf("second link reported = %+v, want %s to %s with its pointer", second, byTask[other.ID], other.ID)
+	}
+
+	// A link already there is not added, so it is not reported.
+	again := mustUpdateRelic(t, repository, relicID, "--link", task.ID, "--from", partID, "--rel", "implemented-by", "--title", "Renamed")
+	if !again.Changed || len(again.Links) != 0 {
+		t.Fatalf("relic update that adds no link = %+v, want no links", again)
+	}
+	code, stdout, stderr := run(t, repository, "relic", "update", relicID, "--title", "Renamed again", "--json")
+	if code != 0 || stderr != "" || strings.Contains(stdout, `"links"`) {
+		t.Fatalf("relic update --json with no link = (%d, %q, %q), want no links member", code, stdout, stderr)
+	}
+
+	third := cliCreateTask(t, repository, "Review the docs")
+	code, stdout, stderr = run(t, repository, "relic", "update", relicID, "--link", third.ID, "--from", partID, "--rel", "relates-to")
+	if code != 0 || stderr != "" {
+		t.Fatalf("relic update --link = (%d, %q, %q)", code, stdout, stderr)
+	}
+	var added string
+	for _, link := range shownRelic(t, repository, relicID).Links {
+		if link.To.Task == third.ID {
+			added = link.ID
+		}
+	}
+	if want := "link\t" + added + "\t" + partID + "\trelates-to\t" + third.ID + "\n"; added == "" || !strings.Contains(stdout, want) {
+		t.Fatalf("relic update --link text = %q, want the line %q", stdout, want)
+	}
+}
+
+// A damaged task stops relic list --linked-to <task> and relic update --link
+// <task>, as it stops a task command, with the same exit code. The message
+// names the damaged task and says to run workbook validate.
+func TestRelicLinkCommandsNameADamagedTask(t *testing.T) {
+	t.Parallel()
+	repository, task, relicID, partID := linkedRelicRepository(t)
+	mustUpdateRelic(t, repository, relicID, "--link", task.ID, "--from", partID, "--rel", "implemented-by")
+	damaged := cliCreateTask(t, repository, "Damaged task")
+	var damagedRef string
+	for _, ref := range strings.Fields(gitOutput(t, repository, "for-each-ref", "--format=%(refname)", "refs/workbook/tasks/")) {
+		if strings.HasSuffix(ref, damaged.ID) {
+			damagedRef = ref
+		}
+	}
+	blob := cliGitOutputInput(t, repository, "not a commit\n", "hash-object", "-w", "--stdin")
+	cliGit(t, repository, "update-ref", damagedRef, blob)
+	if err := os.Remove(relicCachePath(t, repository)); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	taskCode, _, _ := run(t, repository, "list", "--json")
+	if taskCode == 0 {
+		t.Fatal("list succeeded with a damaged task tip")
+	}
+
+	for _, command := range [][]string{
+		{"relic", "list", "--linked-to", task.ID},
+		{"relic", "update", relicID, "--link", task.ID, "--rel", "relates-to"},
+	} {
+		head := relicHeadOf(t, repository, relicID)
+		code, _, stderr := run(t, repository, command...)
+		if code != taskCode {
+			t.Fatalf("%s exit = %d, want %d as a task command", strings.Join(command, " "), code, taskCode)
+		}
+		if !strings.Contains(stderr, damaged.ID) || !strings.Contains(stderr, "workbook validate") {
+			t.Fatalf("%s stderr = %q, want the damaged task %s and workbook validate named", strings.Join(command, " "), stderr, damaged.ID)
+		}
+		if after := relicHeadOf(t, repository, relicID); after != head {
+			t.Fatalf("%s moved the relic from %s to %s", strings.Join(command, " "), head, after)
+		}
+	}
+}

@@ -44,6 +44,9 @@ var scenarioRegistry = []string{
 	"validate-cached-unchanged",
 	"validate-five-changed",
 	"watch-steady-state",
+	// The long-history family; see long_history_scenarios.go.
+	LongHistoryRelicScenario,
+	LongHistoryTaskScenario,
 }
 
 // ScenarioNames returns the complete ordered benchmark scenario registry.

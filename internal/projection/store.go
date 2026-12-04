@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math"
 	"net/url"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/dgoings/workbook/internal/core"
@@ -106,6 +108,10 @@ type Store struct {
 	// relicSchemas holds the schema versions relic passes compiled, by blob
 	// ID, so each is read from Git once per Store. See relicconformance.go.
 	relicSchemas relicSchemaCache
+	// temporaryFolder is the folder a store opened by OpenForReading built its
+	// cache in, because the shared cache folder could not be written, and
+	// empty otherwise. Close removes it.
+	temporaryFolder string
 }
 
 var _ core.TaskReader = (*Store)(nil)
@@ -118,7 +124,75 @@ func Open(ctx context.Context, repository *gitstore.Repository, config core.Proj
 	if repository == nil {
 		return nil, core.Errorf(core.CategoryOperational, "projection repository is required")
 	}
-	return openStore(ctx, repositorySource{repository: repository}, config, filepath.Join(repository.CommonGitDir, "workbook", cacheFilename))
+	return openStore(ctx, repositorySource{repository: repository}, config, sharedCachePath(repository))
+}
+
+// OpenForReading is Open for a command that only reads. When the shared cache
+// folder cannot be written, as on a read-only mount or in a folder another
+// user owns, it opens a cache in a new temporary folder instead, which the
+// store builds from the task refs on its first read and Close removes, and it
+// returns the shared folder it could not write as unwritable, which is empty
+// when the store uses the shared cache. The answers are the ones the shared cache
+// gives, because they come from the same refs through the same code; only the
+// work of building the cache is repeated on every command.
+func OpenForReading(ctx context.Context, repository *gitstore.Repository, config core.ProjectConfig) (store *Store, unwritable string, err error) {
+	if repository == nil {
+		return nil, "", core.Errorf(core.CategoryOperational, "projection repository is required")
+	}
+	cachePath := sharedCachePath(repository)
+	shared := filepath.Dir(cachePath)
+	writable, err := cacheFolderWritable(shared)
+	if err != nil {
+		return nil, "", err
+	}
+	if writable {
+		store, err := openStore(ctx, repositorySource{repository: repository}, config, cachePath)
+		return store, "", err
+	}
+	folder, err := os.MkdirTemp("", "workbook-cache-*")
+	if err != nil {
+		return nil, "", cacheError("create a temporary projection cache folder", err)
+	}
+	store, err = openStore(ctx, repositorySource{repository: repository}, config, filepath.Join(folder, cacheFilename))
+	if err != nil {
+		_ = os.RemoveAll(folder)
+		return nil, "", err
+	}
+	store.temporaryFolder = folder
+	return store, shared, nil
+}
+
+func sharedCachePath(repository *gitstore.Repository) string {
+	return filepath.Join(repository.CommonGitDir, "workbook", cacheFilename)
+}
+
+// cacheFolderWritable reports whether a file can be created in folder,
+// creating the folder first when it is missing, by creating one and removing
+// it again. A refusal for want of permission, or from a read-only file
+// system, is a false answer; any other failure is an error.
+func cacheFolderWritable(folder string) (bool, error) {
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		if cacheNotWritable(err) {
+			return false, nil
+		}
+		return false, cacheError("create projection cache directory", err)
+	}
+	probe, err := os.CreateTemp(folder, "."+cacheFilename+"-probe-*")
+	if err != nil {
+		if cacheNotWritable(err) {
+			return false, nil
+		}
+		return false, cacheError("check the projection cache folder", err)
+	}
+	_ = probe.Close()
+	_ = os.Remove(probe.Name())
+	return true, nil
+}
+
+// cacheNotWritable reports a failure to write the cache for want of
+// permission or because its file system is mounted read-only.
+func cacheNotWritable(err error) bool {
+	return errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS)
 }
 
 func openStore(ctx context.Context, source taskHeadSource, config core.ProjectConfig, cachePath string) (*Store, error) {
@@ -164,13 +238,20 @@ func (s *Store) Close() error {
 	db := s.db
 	s.db = nil
 	s.dbInfo = nil
-	if db == nil {
-		return nil
+	folder := s.temporaryFolder
+	s.temporaryFolder = ""
+	var closeErr error
+	if db != nil {
+		if err := db.Close(); err != nil {
+			closeErr = s.databaseError("close projection cache", err)
+		}
 	}
-	if err := db.Close(); err != nil {
-		return s.databaseError("close projection cache", err)
+	if folder != "" {
+		if err := os.RemoveAll(folder); err != nil && closeErr == nil {
+			closeErr = cacheError("remove the temporary projection cache folder", err)
+		}
 	}
-	return nil
+	return closeErr
 }
 
 // Refresh validates task-ref tips, applying only changed tip checkpoints to
@@ -396,6 +477,36 @@ func (s *Store) TaskHistory(ctx context.Context, config core.ProjectConfig, task
 		}
 		if !found {
 			projected, err = s.gitHistory(ctx, taskID, snapshot.Head)
+			if err != nil {
+				return err
+			}
+		}
+		history = projected
+		return nil
+	})
+	return history, err
+}
+
+// TaskHistoryAt returns one task's recorded operation packs through head, a
+// head this store has just answered for the task, without inspecting the
+// task's ref again: a caller that read the task a moment ago, as workbook show
+// does, wants the history of the task it holds, which ends at that head even
+// when another writer has moved the ref since.
+func (s *Store) TaskHistoryAt(ctx context.Context, config core.ProjectConfig, taskID, head string) (core.TaskHistory, error) {
+	if err := s.validateConfig(config); err != nil {
+		return core.TaskHistory{}, err
+	}
+	if err := core.ValidateTaskIDShape(taskID); err != nil {
+		return core.TaskHistory{}, core.Wrap(core.CategoryValidation, "task ID is invalid", err)
+	}
+	var history core.TaskHistory
+	err := s.withActiveDatabase(ctx, func(ctx context.Context) error {
+		projected, found, err := s.readProjectedHistory(ctx, taskID, head)
+		if err != nil {
+			return err
+		}
+		if !found {
+			projected, err = s.gitHistory(ctx, taskID, head)
 			if err != nil {
 				return err
 			}
@@ -1872,6 +1983,15 @@ func cacheError(action string, err error) error {
 	if databaseBusy(err) {
 		return core.Wrap(core.CategoryStaleWrite,
 			fmt.Sprintf("cannot %s: the projection cache stayed locked by another request or process; nothing was changed, try again", action), err)
+	}
+	if cacheNotWritable(err) {
+		folder := "the projection cache folder"
+		var pathError *fs.PathError
+		if errors.As(err, &pathError) {
+			folder = fmt.Sprintf("the projection cache folder %s", filepath.Dir(pathError.Path))
+		}
+		return core.Wrap(core.CategoryOperational,
+			fmt.Sprintf("cannot %s: %s cannot be written; make it writable for this user and run the command again; `list`, `show` and the relic reads answer from Git without it", action, folder), err)
 	}
 	return core.Wrap(core.CategoryOperational, fmt.Sprintf("cannot %s; %s", action, cacheRecoveryHint), err)
 }

@@ -124,9 +124,12 @@ func (handler *handler) relicSchemasReadable() bool {
 	return handler.relicsReadable() && handler.ListRelicSchemas != nil && handler.ShowRelicSchema != nil
 }
 
-// relicSchemasWritable is whether this board can save a schema as well.
+// relicSchemasWritable is whether this board can save a schema as well. It
+// is the same rule that offers the settings page's Relics sub-page, so a board
+// that has no sub-page neither says it can save a schema nor saves one, even
+// when it was given the saver.
 func (handler *handler) relicSchemasWritable() bool {
-	return handler.relicSchemasReadable() && handler.SaveRelicSchema != nil
+	return handler.relicSchemasAdministrable() && handler.SaveRelicSchema != nil
 }
 
 // relicSchemasAdministrable is whether the settings page has its Relics
@@ -187,7 +190,7 @@ func (handler *handler) saveRelicSchema(writer http.ResponseWriter, request *htt
 		http.NotFound(writer, request)
 		return
 	}
-	if handler.SaveRelicSchema == nil {
+	if !handler.relicSchemasWritable() {
 		handler.writeError(writer, core.Errorf(core.CategoryOperational, "saving relic schemas is not configured"))
 		return
 	}

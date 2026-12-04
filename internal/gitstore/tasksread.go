@@ -57,7 +57,7 @@ func (r *Repository) fetchTracking(ctx context.Context, config core.ProjectConfi
 	remote := r.remote()
 	result := SyncResult{Remote: remote, Tasks: []SyncTaskResult{}}
 	prefix := r.remoteTaskRefPrefix()
-	if _, err := r.Git(ctx, nil, "fetch", "--no-tags", "--prune", "--no-auto-maintenance", remote,
+	if _, err := r.Git(ctx, nil, "fetch", "--no-tags", "--prune", remote,
 		"+"+taskRefPrefix+"*:"+prefix+"*",
 		r.identityFetchRefspec(),
 		r.configFetchRefspec(),

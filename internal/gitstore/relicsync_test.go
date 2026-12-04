@@ -536,7 +536,7 @@ func TestARelicRefThatMovedDuringTheSyncSaysToRunTheCommandAgain(t *testing.T) {
 	first, second, config := syncRepositories(t)
 	a := sharedRelic(t, first, second, config, 1)
 	b := sharedRelic(t, first, second, config, 2)
-	editedA := writeRelicChild(t, first, config, a, nil, relicTitleSet(700001, "A changed"))
+	writeRelicChild(t, first, config, a, nil, relicTitleSet(700001, "A changed"))
 	editedB := writeRelicChild(t, first, config, b, nil, relicTitleSet(700002, "B changed"))
 	task := createSyncTask(t, first, config, "Task beside moving relics")
 	publishRelicRefs(t, first)
@@ -548,8 +548,10 @@ func TestARelicRefThatMovedDuringTheSyncSaysToRunTheCommandAgain(t *testing.T) {
 			return
 		}
 		moved = true
-		// Somebody else moves relic A just before the transaction runs.
-		syncGit(t, second.Root, "update-ref", relicRef(a.Operation.RelicID), editedA.Head)
+		// A local edit moves relic A just before the transaction runs. A move
+		// to origin's tip, the one this fetch planned, would be another fetch
+		// in the folder, which the fetch accepts (fetchrace_test.go).
+		writeRelicChild(t, second, config, a, nil, relicTitleSet(700003, "A changed here"))
 	}
 	result, err := second.Fetch(context.Background(), config)
 	second.commandObserver = nil
@@ -721,7 +723,11 @@ func TestFetchReplaysADivergedRelic(t *testing.T) {
 	})
 }
 
-func TestFetchParksTheLocalTipWhenReplayStops(t *testing.T) {
+// TestFetchParksTheLocalTipOnAConflict meets a body conflict twice. Each
+// time the local tip is parked under the next number, and the relic ref moves
+// to the fetched tip plus the local save, written and not applied, so the
+// text that stands is the fetched one.
+func TestFetchParksTheLocalTipOnAConflict(t *testing.T) {
 	t.Parallel()
 	first, second, config := syncRepositories(t)
 	p := relicTestPartNumbered(1).withBody("md", []byte("shared text\n"))
@@ -753,8 +759,13 @@ func TestFetchParksTheLocalTipWhenReplayStops(t *testing.T) {
 		if got := refValue(t, second, parked); got != ours.Head {
 			t.Fatalf("round %d: %s = %s, want the old local tip %s", round+1, parked, got, ours.Head)
 		}
-		if got := relicRefHead(t, second, relicID); got != theirs.Head {
-			t.Fatalf("round %d: relic ref = %s, want the fetched tip %s", round+1, got, theirs.Head)
+		head := relicRefHead(t, second, relicID)
+		if parents := relicParents(t, second, head); len(parents) != 1 || parents[0] != theirs.Head {
+			t.Fatalf("round %d: relic ref %s has parents %v, want the fetched tip %s", round+1, head, parents, theirs.Head)
+		}
+		part, _ := readRelicTip(t, second, config, relicID).Record.State.Relic.Part(p.id)
+		if part.Body == nil || part.Body.Version != relicTestID(numbers[0]) {
+			t.Fatalf("round %d: body = %+v, want the fetched version %s", round+1, part.Body, relicTestID(numbers[0]))
 		}
 	}
 }
@@ -1834,6 +1845,10 @@ func TestStaleCloneReplaysLocalEditOntoCheckpoint(t *testing.T) {
 	})
 }
 
+// TestStaleCloneEditOfDroppedPartIsParked has a stale clone set a field on a
+// part the remote's checkpoint dropped. The change is written onto the
+// checkpoint and not applied, the clone's tip is parked, and the conflict is
+// dropped.
 func TestStaleCloneEditOfDroppedPartIsParked(t *testing.T) {
 	t.Parallel()
 	forBothSyncFormats(t, func(t *testing.T, first, second *Repository, config core.ProjectConfig) {
@@ -1869,10 +1884,17 @@ func TestStaleCloneEditOfDroppedPartIsParked(t *testing.T) {
 		if !strings.HasPrefix(conflict.ParkedRef, relicParkedRefPrefix) {
 			t.Fatalf("parked ref %s is not under %s", conflict.ParkedRef, relicParkedRefPrefix)
 		}
-		if got := relicRefHead(t, second, relicID); got != checkpoint.Head {
-			t.Fatalf("second's relic ref = %s, want the checkpoint %s", got, checkpoint.Head)
+		// The change is written onto the checkpoint and not applied: the
+		// stub is still a stub.
+		head := relicRefHead(t, second, relicID)
+		requireWrittenOnto(t, second, head, checkpoint.Head)
+		if part, _ := readRelicTip(t, second, config, relicID).Record.State.Relic.Part(stub); part.Dropped == nil {
+			t.Fatalf("part %s = %+v, want it still a stub", stub, part)
 		}
-		assertKeepsEveryOperationOnce(t, second, want, checkpoint.Head, edited.Head)
+		if conflict.Unreplayed != 0 || !strings.Contains(core.RelicConflictDetail(conflict), "other local changes to the relic were applied") {
+			t.Fatalf("conflict = %+v, want one the replay went on past", conflict)
+		}
+		assertKeepsEveryOperationOnce(t, second, want, head, edited.Head)
 
 		// The parked tip is never pushed.
 		commands := observeCommands(second)
@@ -1923,10 +1945,12 @@ func TestStaleCloneBodySaveFromDroppedVersionIsParked(t *testing.T) {
 		if got := refValue(t, second, conflict.ParkedRef); got != edited.Head {
 			t.Fatalf("parked ref %s = %s, want second's commit %s", conflict.ParkedRef, got, edited.Head)
 		}
-		if got := relicRefHead(t, second, relicID); got != checkpoint.Head {
-			t.Fatalf("second's relic ref = %s, want the checkpoint %s", got, checkpoint.Head)
+		head := relicRefHead(t, second, relicID)
+		requireWrittenOnto(t, second, head, checkpoint.Head)
+		if got := bodyBaseOf(readRelicTip(t, second, config, relicID), part.id); got != bodyBaseOf(checkpoint, part.id) {
+			t.Fatalf("body version = %s, want the checkpoint's %s", got, bodyBaseOf(checkpoint, part.id))
 		}
-		assertKeepsEveryOperationOnce(t, second, want, checkpoint.Head, edited.Head)
+		assertKeepsEveryOperationOnce(t, second, want, head, edited.Head)
 	})
 }
 
@@ -2084,6 +2108,60 @@ func TestUnpublishedRelicCheckpointDroppedWhenOriginMovedOn(t *testing.T) {
 		if got := relicRefHead(t, second, relicID); got != head {
 			t.Fatalf("second's relic = %s, want %s", got, head)
 		}
+	})
+}
+
+// TestASaveAboveADroppedCheckpointMerges has this clone compact a relic and,
+// before the checkpoint is published, save a part's body from the version the
+// checkpoint kept, while origin saves another line of it. The checkpoint gives
+// way to origin's history, and the save, whose base text the checkpoint still
+// holds, is merged onto origin's.
+func TestASaveAboveADroppedCheckpointMerges(t *testing.T) {
+	t.Parallel()
+	forBothSyncFormats(t, func(t *testing.T, first, second *Repository, config core.ProjectConfig) {
+		ctx := context.Background()
+		p := relicTestID(1)
+		six := []byte(mergeText())
+		tip := relicToCompact(t, first, config, 1, false)
+		tip = writeRelicChild(t, first, config, tip, map[string]core.RelicPartContent{p: {Body: six, HasBody: true}},
+			relicBodySet(720001, p, bodyBaseOf(tip, p), six))
+		relicID := tip.Record.State.RelicID
+		publishRelicRefs(t, first)
+		assertRelicSyncOutcome(t, fetchRelics(t, second, config), relicID, SyncCreated)
+		fetchRelics(t, first, config)
+
+		checkpoint := writeRelicCheckpoint(t, first, config, tip, core.RelicBoundaryRetired)
+		if bodyBaseOf(checkpoint, p) != bodyBaseOf(tip, p) {
+			t.Fatalf("the checkpoint holds body version %s, want %s kept", bodyBaseOf(checkpoint, p), bodyBaseOf(tip, p))
+		}
+		theirs := []byte(mergeText(2))
+		writeRelicChild(t, second, config, tip, map[string]core.RelicPartContent{p: {Body: theirs, HasBody: true}},
+			relicBodySet(720101, p, bodyBaseOf(tip, p), theirs))
+		if result, err := second.Push(ctx, config); err != nil {
+			t.Fatalf("second Push() error = %v; result = %+v", err, result)
+		}
+		if _, err := first.Push(ctx, config); core.CategoryOf(err) != core.CategoryOperational {
+			t.Fatalf("first Push() error = %v, want the lease refused", err)
+		}
+		ours := []byte(mergeText(5))
+		writeRelicChild(t, first, config, checkpoint, map[string]core.RelicPartContent{p: {Body: ours, HasBody: true}},
+			relicBodySet(720002, p, bodyBaseOf(checkpoint, p), ours))
+
+		synced := syncClean(t, first, config)
+		assertRelicSyncOutcome(t, synced.Fetch, relicID, SyncReconciled)
+		assertRelicSyncOutcome(t, synced.Push, relicID, SyncPublished)
+		var codes []string
+		for _, warning := range synced.Fetch.RelicWarnings {
+			codes = append(codes, warning.Code)
+		}
+		if strings.Join(codes, ",") != core.WarningRelicCompactionDropped+","+core.WarningRelicBodyMerged {
+			t.Fatalf("warnings = %+v, want the compaction dropped and the body merged", synced.Fetch.RelicWarnings)
+		}
+		head := relicRefHead(t, first, relicID)
+		if got := string(relicBlob(t, first, head+":parts/"+p+"/body")); got != mergeText(2, 5) {
+			t.Fatalf("body = %q, want both lines changed", got)
+		}
+		assertRelicHistoryValid(t, first, config, relicID, head, len(strings.Fields(gitOutput(t, first, "rev-list", "--first-parent", head))))
 	})
 }
 
@@ -2761,8 +2839,11 @@ func TestMergedBodyOverTheLimitIsTooLarge(t *testing.T) {
 		result, err, remote := lowLevelBodyConflict(t, first, second, config, 64, part,
 			"md", []byte(big+"\nb\nc\nd\n"), "md", []byte("a\nb\nc\n"+big+"\n"))
 		requireBodyConflictReason(t, result, err, core.RelicMergeTooLarge)
-		if got := relicRefHead(t, second, remote.Record.State.RelicID); got != remote.Head {
-			t.Fatalf("second's ref = %s, want origin's %s", got, remote.Head)
+		// The save is written onto origin's tip and not applied.
+		relicID := remote.Record.State.RelicID
+		requireWrittenOnto(t, second, relicRefHead(t, second, relicID), remote.Head)
+		if got, want := bodyBaseOf(readRelicTip(t, second, config, relicID), part.id), bodyBaseOf(remote, part.id); got != want {
+			t.Fatalf("body version = %s, want origin's %s", got, want)
 		}
 	})
 }

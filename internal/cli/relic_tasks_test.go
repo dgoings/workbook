@@ -120,7 +120,7 @@ func TestTaskCommandsNeverReturnRelics(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantRebuild.RelicCount = 3
-	if gotRebuild != wantRebuild {
+	if !reflect.DeepEqual(gotRebuild, wantRebuild) {
 		t.Errorf("rebuild --json with relics = %+v, want %+v", gotRebuild, wantRebuild)
 	}
 

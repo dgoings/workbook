@@ -177,7 +177,9 @@ versions below.
   change is refused only when it leaves a total over its limit and larger than
   it was, and a total is never checked when a relic is read. Text that is not
   valid UTF-8 and an object that names a member twice are refused, never
-  repaired, and `relic create --from-file` reads at most 64 MiB.
+  repaired, and `relic create --from-file` reads at most 64 MiB counted
+  without the white space between values, so the indented export of a relic
+  it accepted imports again, and at most 2 GiB with that white space.
 - **Relics are shared with the tasks.** `workbook fetch`, `push`, `sync`,
   `setup`, `move-tasks` and `sync --watch` carry relic refs to and from the
   tasks remote, through tracking refs under
@@ -188,12 +190,17 @@ versions below.
   carries no relic ref, so its cost does not grow with the number of relics.
 - **A relic changed in two clones is combined** by replaying one clone's
   commits onto the other's, operation by operation. Two saves over the same
-  body version that cannot be merged, and an edit to a relic the remote has
-  deleted, stop the replay:
-  the remote's version stands, the local tip is parked under
-  `refs/workbook/reconciled-relics/`, and the command reports a relic conflict,
-  exit 8, in text and in a new `relicConflict` envelope member that carries all
-  three bodies. A deletion that synchronizes second applies with no report. Two
+  body version that cannot be merged are a body conflict that the replay goes
+  on past: the local save is recorded and not applied, the remote's text
+  stands, and every other local change to the relic applies, the rest of that
+  command included. A later local save of the same part is set aside with it,
+  and a change to a part a compaction dropped is set aside the same way. An
+  edit to a relic the remote has deleted stops the replay. Either way the local
+  tip is parked under
+  `refs/workbook/reconciled-relics/`, and the command reports a relic conflict
+  for each part, exit 8, in text and in a new `relicConflict` envelope member
+  that carries all three bodies; `unapplied` lists the local changes that were
+  not applied. A deletion that synchronizes second applies with no report. Two
   changes that each fit a total but pass it together are both kept, with a
   `relic-over-limit` warning, and an edit to a part removed elsewhere gives
   `relic-edit-on-removed-part`. `workbook sync --status` lists the relic
@@ -275,12 +282,13 @@ versions below.
   benchmark family on 1,000 relics of 20 parts, a 2,000-part relic and bodies
   at the 1 MiB and 16 MiB limits, and compares every task command without and
   with that set; `--relic-scale smoke` runs a small set. On the measured run
-  the first relic read on a fresh clone took 1,487 ms, a reverse lookup from a
-  task 118 ms, and every task command kept its P95 count of Git processes, with
-  a median within 10 % of its time without relics in every scenario but one, a
-  burst of ten commands at +10.6 %. Four budgets were not met, three of them
-  for a synchronization that merges; [Relic
-  benchmarks](docs/architecture.md#relic-benchmarks) lists them. Three
+  the first relic read on a fresh clone took 1,511 ms, a reverse lookup from a
+  task 130 ms, and every task command kept its P95 count of Git processes, with
+  a median within 10 % of its time without relics in every scenario. Three
+  budgets were not met: a synchronization that merges 100 relics took 3,282 ms
+  against 3,000 ms, a merge of a very repetitive 1 MiB body 1,124 ms against
+  1,000 ms, and a 2 KiB body read was 22 ms above a part read against 20 ms;
+  [Relic benchmarks](docs/architecture.md#relic-benchmarks) lists them. Three
   outcomes follow. The relic limits are confirmed as starting limits: a later
   release may raise one and will lower none. Bodies are not cached; a body read
   is one more Git process. Part positions are not renumbered; a placement that
@@ -290,6 +298,18 @@ versions below.
   another Git command's automatic maintenance packs them, makes a synchronizing
   command slower, with tasks or relics; `git gc` removes the cost. See [Relic
   benchmarks](docs/architecture.md#relic-benchmarks).
+- **`relic update` reports the links it adds**, as a `link` line in text and a
+  `links` member in JSON, so the link's ID no longer has to be read from `relic
+  show`. `--move-part`, `--remove-part`, `--restore-part`, `--before` and
+  `--after` accept a full `<relic>#<part>` address as `--part` does, and refuse
+  one that names another relic, exit 5.
+- **Task reads answer when the cache folder cannot be written.** `workbook
+  list` and `workbook show <task>` build a private cache from the task refs in
+  a temporary folder, say once on stderr that the shared cache is not in use,
+  and answer as a writable checkout does. A command that must write still
+  fails, and now names the folder.
+- **`workbook rebuild` names the relics it could not index**, with the reason
+  for each, and its JSON gains `unindexedRelics`. They are still read from Git.
 
 ### Changed
 - **Two description edits in a row no longer conflict** when the other clone
@@ -318,9 +338,10 @@ versions below.
   parts: each link's relationship, then its pointer, including links from removed
   parts. A relic under a schema that holds another relationship name reads
   `not-conforming`.
-- **The cache moves to schema version 15**, which is rebuilt once, because stored
-  judgments now cover links and built-ins, and a stored task operation now keeps
-  a description merge.
+- **The cache moves to schema version 17**, which is rebuilt once, because stored
+  judgments now cover links and built-ins, a stored task operation now keeps
+  a description merge, a relic's row records a history cut short, and a stored
+  relic operation keeps its pack version.
 - **A move concerns this project's refs only.** A task or relic ref at the old
   place whose name is not one of this project's task or relic IDs, under any
   key it has had, is another project's or no project's, and `workbook
@@ -344,6 +365,64 @@ versions below.
 - **A compacted relic's history and diffs start at its checkpoint.** `relic show
   --history` and `relic diff` say so, with a `compacted` member in JSON, and
   refuse a version the compaction dropped as `not-found`.
+- **`relic list` lists the relics it can read** when one cannot be read, names
+  the others in a `relic-unread` warning (the first three and a count), and
+  exits 0, where it failed with exit 7. `workbook validate` stays the command
+  that fails on damage. The board's relic list still fails as a whole.
+- **Argument errors name the option.** Every command says which option it does
+  not have or which value is missing, where most printed a generic line, and
+  prints its own usage after it. Exit codes and the JSON `error.category` are
+  unchanged. In `relic update`, a value-taking option followed by another of
+  its options is now a missing value, exit 2: `--title --json` no longer sets
+  the title to `--json`.
+- **A relic schema that contradicts itself is refused when saved**, exit 5,
+  naming the two words: a part with `body` `none` and `bodyFormats`, `minimum`
+  above `maximum`, `minLength` above `maxLength`, or `minItems` above
+  `maxItems`. A version already stored still reads. The generated guidelines
+  now say for each relic type whether other part types and properties are
+  allowed; run `workbook docs update` to refresh them.
+- **A fetch beside a running board no longer exits 6.** When another fetch in
+  the same folder, such as the board's or a watcher's, moves the same refs
+  first, the fetch reads the refs again and carries on, up to three attempts.
+  A ref that moved anywhere else still fails the fetch as before.
+- **More stale body saves replay without a stop.** A save made on top of a save
+  whose text origin already holds now replays as an ordinary save, with no
+  `part.body.merge` and no warning; the replayed save names origin's version as
+  its base. A stale save made after this clone's own unpublished compaction
+  merges line by line when the text it started from can still be read, where
+  it stopped as `base-dropped`.
+- **A relic history cut short by a missing commit says so.** `relic show
+  --history` and the board print `History is incomplete` where they showed an
+  empty list, and the cache records it.
+- **Relic link commands name the damaged task that stops them**, and say to run
+  `workbook validate`. A `move-tasks` set-aside refusal names the relic
+  conflicts found at the source.
+- **The board shows a task's relic read warnings in its notices bar** while
+  that task's page is open, where they were hidden with the Relics section
+  when no relic could be read. In the schema editor, a late answer to **Open**
+  no longer replaces what was typed since, and a save that finishes after
+  leaving and returning to the sub-page reports its outcome. `POST
+  /api/schemas/<type>` and the `writable` flag follow the rule that offers the
+  Relics sub-page.
+- **Relic work costs fewer Git processes.** `workbook validate` checks relic
+  histories in rounds of up to 128 commits, a synchronization that replays
+  many relics writes their objects together, indexing a changed task or relic
+  lists only the commits above the last one indexed, `relic update --link`
+  reads each linked task once, and `workbook show <task>` costs what it did
+  before relics in a checkout that holds none. A `relic diff` of very
+  repetitive text now gives its approximate answer once a fixed amount of work
+  is spent. See [Relic benchmarks](docs/architecture.md#relic-benchmarks).
+- **A synchronization lets Git maintain the checkout.** The `git fetch` a
+  synchronizing command runs no longer passes `--no-auto-maintenance`, so Git
+  runs its automatic maintenance at the end of it, in a process that carries
+  on after the command returns. With Git 2.54 that repacks a checkout once it
+  holds about 100 loose objects, so a checkout written to only by Workbook no
+  longer slows every synchronization as it gathers loose commits; an older Git
+  packs at about 6,700. The other fetches Workbook runs keep the flag, so Git
+  checks once a synchronization. A task command's fetch also hides the relic
+  refs from the connectivity check Git runs on what it received
+  (`fetch.hideRefs`, Git 2.41 or later, given only to that Git process). See
+  [Git's automatic maintenance](docs/reference.md#gits-automatic-maintenance).
 
 ### Compatibility across versions
 - **A task with a merged description needs a build with this change to be
