@@ -1407,35 +1407,42 @@ func (r *Repository) rejectedByRemote(rejected []SyncTaskResult) error {
 
 // Automatic maintenance on Workbook's fetches.
 //
-// A `git fetch` ends by running `git maintenance run --auto`, which packs the
-// checkout's loose objects once there are more than gc.auto of them (about
-// 6,700 by default) or more than gc.autoPackLimit packs. Git reads every ref a
-// checkout holds, and the commit at its tip, when it fetches and pushes, and a
-// loose commit costs more to read than a packed one, so a checkout that only
-// Workbook writes to would otherwise never be packed until another Git command
-// or a `git gc` ran there.
+// A `git fetch` ends by running `git maintenance run --auto`. What that does
+// is Git's choice and depends on its version. From Git 2.54 its default
+// strategy is "geometric": a detached process repacks the checkout once Git
+// estimates it holds 100 loose objects or more (maintenance.geometric-repack.
+// auto, estimated from one of the 256 object folders), or when its packs have
+// drifted out of a geometric progression. Before 2.54 it runs `git gc --auto`,
+// which packs once there are about 6,700 loose objects (gc.auto) or 50 packs.
+// Git reads every ref a checkout holds, and the commit at its tip, when it
+// fetches and pushes, and a loose commit costs more to read than a packed
+// one, so a checkout that only Workbook writes to would otherwise never be
+// packed until another Git command or a `git gc` ran there. A Workbook change
+// writes about four loose objects.
 //
 // The check is not free: Git 2.54 forks a detached process for it on every
-// fetch, even when nothing needs doing, which measured about 15 ms a fetch.
-// So the main fetch of a synchronization, the one fetch every synchronizing
-// command runs (fetch, below, and fetchTracking for a remote that is only
-// read), lets Git check, and every other fetch passes --no-auto-maintenance:
-// the identity fetches of setup and of a first publication, the fetches of
-// move-tasks, reset and the tasks-remote checks. Those run beside a main fetch
-// in the same command, or in a command run by hand, and a second check in one
-// command finds what the first one found.
+// fetch, even when nothing needs doing, which measured from 2 ms to 15 ms a
+// fetch depending on the machine's load. The command never waits for that
+// process, which carries on after the command has returned. So the main fetch
+// of a synchronization, the one fetch every synchronizing command runs (fetch,
+// below, and fetchTracking for a remote that is only read), lets Git check,
+// and every other fetch passes --no-auto-maintenance: the identity fetches of
+// setup and of a first publication, the fetches of move-tasks, reset and the
+// tasks-remote checks. Those run beside a main fetch in the same command, or
+// in a command run by hand, and a second check in one command finds what the
+// first one found.
 //
-// Maintenance never loses an object a running Workbook command wrote. It
-// detaches, and its gc keeps everything any ref under refs/ reaches, the
-// parked tips under refs/workbook/reconciled/, refs/workbook/reconciled-relics/
-// and refs/workbook/parked/ included, and every unreachable object younger
-// than gc.pruneExpire (two weeks by default) with everything reachable from
-// it. A command writes its objects with hash-object, mktree and commit-tree
-// before it moves a ref, and Git refreshes the time of an object such a
-// command writes again, so an object a command is about to point a ref at is
-// never two weeks old. The commits a compaction or a reset leaves unreachable
-// are written to a bundle first, unless the person opted out, so pruning them
-// two weeks later loses nothing Workbook needs; a parked tip that
+// Maintenance never loses an object a running Workbook command wrote. Its
+// repack keeps everything any ref under refs/ reaches, the parked tips under
+// refs/workbook/reconciled/, refs/workbook/reconciled-relics/ and
+// refs/workbook/parked/ included, and every unreachable object younger than
+// two weeks (gc.pruneExpire, the cruft packs' expiration) with everything
+// reachable from it. A command writes its objects with hash-object, mktree and
+// commit-tree before it moves a ref, and Git refreshes the time of an object
+// such a command writes again, so an object a command is about to point a ref
+// at is never two weeks old. The commits a compaction or a reset leaves
+// unreachable are written to a bundle first, unless the person opted out, so
+// pruning them two weeks later loses nothing Workbook needs; a parked tip that
 // reconciliation retires is meant to become collectable, and the projection
 // walks a history whole when the commit it stopped at last is gone.
 
