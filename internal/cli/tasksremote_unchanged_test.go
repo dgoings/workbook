@@ -60,9 +60,14 @@ var (
 	// The fetch of a command that carries relics (relicCommands) also
 	// carries origin's relic refs, with a fourth refspec, and lists both relic
 	// namespaces once afterwards to find the relics that changed. A task
-	// command's fetch is the one the release before ran.
+	// command's fetch carries the refspecs the release before named.
 	relicCommands = map[string]bool{"setup --json": true, "fetch --json": true, "sync --json": true}
 	fetchBefore   = "git fetch --no-tags --prune --no-auto-maintenance origin "
+	// That fetch no longer passes --no-auto-maintenance, so Git checks for
+	// automatic maintenance once a synchronization, and a task command's
+	// fetch hides the relic namespaces from Git's connectivity check.
+	fetchNow      = "git fetch --no-tags --prune origin "
+	taskFetchNow  = "git -c fetch.hideRefs=refs/workbook/relics -c fetch.hideRefs=refs/workbook/reconciled-relics -c fetch.hideRefs=refs/workbook/remotes/origin/relics fetch --no-tags --prune origin "
 	relicRefspec  = " +refs/workbook/relics/*:refs/workbook/remotes/origin/relics/*"
 	relicsListing = "git for-each-ref --format=%(refname)%00%(objectname)%00%(symref) refs/workbook/relics/ refs/workbook/remotes/origin/relics/"
 	// Every push also asks origin for its relic refs in its one listing, and
@@ -314,8 +319,12 @@ func withThisBranchsChecks(t *testing.T, report string) string {
 			continue
 		}
 		if sorting {
-			if strings.HasPrefix(line, fetchBefore) && relicCommands[command] {
-				section = append(section, line+relicRefspec, relicsListing)
+			if refspecs, found := strings.CutPrefix(line, fetchBefore); found {
+				if relicCommands[command] {
+					section = append(section, fetchNow+refspecs+relicRefspec, relicsListing)
+				} else {
+					section = append(section, taskFetchNow+refspecs)
+				}
 				continue
 			}
 			if line == pushListingBefore {

@@ -734,13 +734,20 @@ func (r *Repository) fetch(
 	// fetch when an explicitly named source ref is missing and most origins
 	// have neither ref yet. --prune applies only to the refspecs named, so a
 	// fetch without the relic refspec leaves the relic tracking refs alone.
-	fetchArgs := []string{"fetch", "--no-tags", "--prune", "--no-auto-maintenance", r.remote(),
+	//
+	// This is the one fetch of a synchronization that lets Git check for
+	// automatic maintenance, so a checkout only Workbook writes to is still
+	// packed once it holds enough loose objects: see "Automatic maintenance
+	// on Workbook's fetches" at the end of this file.
+	fetchArgs := []string{"fetch", "--no-tags", "--prune", r.remote(),
 		"+" + taskRefPrefix + "*:" + r.remoteTaskRefPrefix() + "*",
 		r.identityFetchRefspec(),
 		r.configFetchRefspec(),
 	}
 	if relics {
 		fetchArgs = append(fetchArgs, relicFetchRefspecFor(r.remote()))
+	} else {
+		fetchArgs = append(relicHidingFetchConfig(r.remote()), fetchArgs...)
 	}
 	if _, err := r.Git(ctx, nil, fetchArgs...); err != nil {
 		result, err = failedSyncPhase(result, "fetch failed before completion", err)
@@ -1396,4 +1403,57 @@ func (r *Repository) rejectedByRemote(rejected []SyncTaskResult) error {
 		message += fmt.Sprintf("; and %d more", more)
 	}
 	return core.Errorf(core.CategoryOperational, "%s", message)
+}
+
+// Automatic maintenance on Workbook's fetches.
+//
+// A `git fetch` ends by running `git maintenance run --auto`, which packs the
+// checkout's loose objects once there are more than gc.auto of them (about
+// 6,700 by default) or more than gc.autoPackLimit packs. Git reads every ref a
+// checkout holds, and the commit at its tip, when it fetches and pushes, and a
+// loose commit costs more to read than a packed one, so a checkout that only
+// Workbook writes to would otherwise never be packed until another Git command
+// or a `git gc` ran there.
+//
+// The check is not free: Git 2.54 forks a detached process for it on every
+// fetch, even when nothing needs doing, which measured about 15 ms a fetch.
+// So the main fetch of a synchronization, the one fetch every synchronizing
+// command runs (fetch, below, and fetchTracking for a remote that is only
+// read), lets Git check, and every other fetch passes --no-auto-maintenance:
+// the identity fetches of setup and of a first publication, the fetches of
+// move-tasks, reset and the tasks-remote checks. Those run beside a main fetch
+// in the same command, or in a command run by hand, and a second check in one
+// command finds what the first one found.
+//
+// Maintenance never loses an object a running Workbook command wrote. It
+// detaches, and its gc keeps everything any ref under refs/ reaches, the
+// parked tips under refs/workbook/reconciled/, refs/workbook/reconciled-relics/
+// and refs/workbook/parked/ included, and every unreachable object younger
+// than gc.pruneExpire (two weeks by default) with everything reachable from
+// it. A command writes its objects with hash-object, mktree and commit-tree
+// before it moves a ref, and Git refreshes the time of an object such a
+// command writes again, so an object a command is about to point a ref at is
+// never two weeks old. The commits a compaction or a reset leaves unreachable
+// are written to a bundle first, unless the person opted out, so pruning them
+// two weeks later loses nothing Workbook needs; a parked tip that
+// reconciliation retires is meant to become collectable, and the projection
+// walks a history whole when the commit it stopped at last is gone.
+
+// relicHidingFetchConfig is the configuration a fetch that carries no relics
+// runs with: fetch.hideRefs for the relic namespaces, so Git leaves relic refs
+// out of the connectivity check it runs on what the fetch received. That check
+// lists every ref the checkout holds and reads the commit at each tip to stop
+// its walk there; no task commit is reached from a relic, so the relic tips
+// only cost it time. The setting is given to this one Git process with -c and
+// never written to the person's configuration. It arrived in Git 2.41; an
+// older Git ignores it as a setting it does not know and checks as it did
+// before. A fetch that carries relics must not hide them, so it is not used
+// there. Only the connectivity check reads the setting: Git still reads every
+// ref to tell origin what it has, and a push still reads every ref.
+func relicHidingFetchConfig(remote string) []string {
+	var args []string
+	for _, prefix := range []string{relicRefPrefix, relicParkedRefPrefix, relicTrackingRefPrefixFor(remote)} {
+		args = append(args, "-c", "fetch.hideRefs="+strings.TrimSuffix(prefix, "/"))
+	}
+	return args
 }
