@@ -753,7 +753,10 @@ be merged is a `body` conflict, and the replay goes on past it. The pack is
 written byte for byte all the same: the fold ignores the save, which history
 shows as not applied, and the rest of the pack applies, such as a `--title` or
 `--set` given with the `--body-file`. Every later local commit is replayed as
-well. A later save of the same part started from a version the replay set
+well. A second replay of that pack before it is published, as after a refused
+push, sets nothing aside, so a pack that held nothing but the save is skipped
+then like any pack that changes nothing, and the published history does not
+record that save; the parked tip keeps its text. A later save of the same part started from a version the replay set
 aside, so the fold ignores it too; it is not merged and raises no second
 conflict, because the conflict's text is the body at the parked tip, which
 already holds it. Another part's save is merged or is a conflict of its own,

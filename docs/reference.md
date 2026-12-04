@@ -3545,7 +3545,11 @@ A `body` or `dropped` conflict does not stop the replay of that relic. The
 change that could not apply is written all the same, as a change history shows
 as not applied, and every other change this checkout made to the relic
 applies: the rest of that command, such as a `--title` or `--set` given with the
-`--body-file`, and every later command. A `tombstone` conflict, and a link
+`--body-file`, and every later command. If this checkout's changes are
+replayed again before they are published, as after a refused push, a command
+that changed nothing but that body is left out of the history, like any
+replayed change that changes nothing; the parked tip still holds its text. A
+`tombstone` conflict, and a link
 added from a part a compaction dropped, stop the replay there. Either way the
 relic's ref moves to the remote's tip plus this checkout's changes that
 replayed, and the old local tip is kept at

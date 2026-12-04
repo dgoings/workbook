@@ -459,7 +459,9 @@ func (r *Repository) replayRelic(
 
 		// A pack holding a change the conflict set aside is written even when
 		// nothing else in it changes the relic, so the history records the
-		// change as not applied.
+		// change as not applied. A later replay of that pack, before it is
+		// published, sets nothing aside and skips it like any other pack that
+		// changes nothing; the parked tip still holds what it saved.
 		written, warnings, err := r.writeReplayedRelic(ctx, objects, parent, source, sourceParent, replay, record,
 			merged.texts, merged.inputs, len(aside) > 0)
 		if err != nil {
