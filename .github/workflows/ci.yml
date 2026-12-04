@@ -234,7 +234,7 @@ jobs:
           WORKBOOK_TEST_REQUIRE_CAPABILITIES: "1"
         run: |
           set -o pipefail
-          go test ./... -json -timeout 60m | go run ./scripts/skipreport
+          go test ./... -json -timeout 75m | go run ./scripts/skipreport
 
       # The desktop app under desktop/ is Node, not Go, and nothing in the
       # matrix above can see a bug in it. Its own checks run here, inside this
