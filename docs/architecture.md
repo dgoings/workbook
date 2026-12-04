@@ -578,8 +578,9 @@ checks one when a relic is read, so a relic over a total still reads. See
   without parts, one of 100 commits and 50 of one, `validate --full` started
   204 Git processes for relics before (51 `rev-list`, 153 `cat-file`) and 6
   after (1 `rev-list`, 5 `cat-file`), and took about 20 s before and 5 s after,
-  measured once each on a shared machine; the quiet benchmark run's
-  `relic-validate-full` is the figure to compare.
+  measured once each on a shared machine. On the full benchmark fixture,
+  `relic-validate-full` took 152.1 s and 10,949 Git processes before and
+  5.2 s and 101 after; see [Relic benchmarks](#relic-benchmarks).
 
 **Writes are compare-and-swap.** Nothing is visible until the ref moves, and
 the ref moves only if it still points at the commit the change started from.
@@ -2446,7 +2447,7 @@ relic tables stay empty until the first relic read, which finds every relic
 changed and indexes them all. `workbook rebuild` indexes every relic into the
 new cache before installing it and reports the count as `relicCount`, and the
 relics it could not index, with why, as `unindexedRelics`. On a
-fresh clone of 1,000 relics that first pass took 1,487 ms; see
+fresh clone of 1,000 relics that first pass took 1,511 ms; see
 [Relic benchmarks](#relic-benchmarks).
 
 **Conformance.** A relic's row also stores how it stands against the
@@ -2516,48 +2517,52 @@ design was set when relics were designed; one whose source is the benchmark
 is a figure chosen for it, at about three times a cold Workbook command.
 
 These are the medians of one full-scale run with `--samples 15`, at commit
-`5ce8bb32`, on an Apple M5 Pro with 18 cores and 64 GB of memory, macOS
-27.0.1, Git 2.54.0 (Apple Git-157) and Go 1.27.3. `sync-divergent-descriptions`
-and `sync-divergent-tips` are from a run of those two scenarios on the default
-fixture, at the same commit with the same samples. The machine was not idle:
-its load average was about 5 during the relic run, and fell from 9 to 5 during
-the task run.
+`bb362d24`, on an Apple M5 Pro with 18 cores and 64 GB of memory, macOS
+27.0.1, Git 2.54.0 (Apple Git-157) and Go 1.27.3. The run took 92 minutes.
+The machine was not idle: its one-minute load average was 4.5 at the start and
+5.0 at the end, between 2.1 and 8.7 when sampled every two minutes, and 3.3 at
+the median. `sync-divergent-descriptions` and `sync-divergent-tips` were not
+run again; their figures are from a run of those two scenarios on the default
+fixture, with the same samples, at commit `5ce8bb32`, during which the load
+average fell from 9 to 5. The column "At `5ce8bb32`" is the median of the
+previous full-scale run, at that commit, with the same samples, on the same
+machine at a load average of about 5.
 
-| What | Scenario | Median | Budget | Source |
-| --- | --- | ---: | --- | --- |
-| Fresh-clone index build | `relic-rebuild-fresh-clone` | 1,477 ms | under 5,000 ms | design |
-| | `relic-first-read-fresh-clone` | 1,487 ms | under 5,000 ms | design |
-| Reverse lookup | `relic-linked-to-hot` | 118 ms | 200 ms | design (no relic read from Git); time: benchmark |
-| | `relic-linked-to-typical` | 100 ms | 200 ms | as above |
-| | `task-show-linked-hot` | 136 ms | 200 ms | as above |
-| | `relic-linked-to-part-hot` | 101 ms | 200 ms | design (no linking relic read from Git); time: benchmark |
-| | `relic-show-linked-part-hot` | 119 ms | 200 ms | as above |
-| Cost follows the change | `relic-refresh-0` | 132 ms | within 20 ms of `relic-list` (124 ms) | benchmark |
-| | `relic-refresh-1` | 230 ms | at most 150 ms above `relic-refresh-0` | benchmark |
-| | `relic-refresh-100` | 467 ms, over | at most 30 % of `relic-first-read-fresh-clone`, 446 ms | benchmark |
-| Body read | `relic-show-part-2kib` | 94 ms | | |
-| | `relic-body-2kib` | 100 ms | at most 20 ms above `relic-show-part-2kib`, and one more Git process | benchmark |
-| | `relic-body-1mib` | 103 ms | at most 100 ms above `relic-show-part-2kib` | benchmark |
-| Large relic, 2,000 parts | `relic-create-large` | 1,062 ms | 2,000 ms | benchmark |
-| | `relic-edit-part-large` | 405 ms | 1,000 ms | benchmark |
-| | `relic-move-part-large` | 356 ms | 1,000 ms | benchmark |
-| | `relic-show-large` | 104 ms | 1,000 ms | benchmark |
-| Lists | `relic-list` | 124 ms | 500 ms | benchmark |
-| | `relic-list-type` | 130 ms | 500 ms | benchmark |
-| Fetch | `relic-clone-setup` | 2,646 ms | under 60 s | design ("never minutes") |
-| | `relic-fetch-100` | 867 ms | under 60 s | design |
-| Merge | `relic-sync-merge-100` | 14,313 ms and 849 Git processes, both over | under 3,000 ms; Git processes at most 1.5 × `relic-fetch-100`'s, plus 100, which is 136 | benchmark |
-| | `relic-merge-repetitive-1mib` | 1,188 ms, over | under 1,000 ms | benchmark |
-| | `sync-divergent-descriptions` | 971 ms and 48 Git processes; the count is over | at most 50 ms above `sync-divergent-tips` (961 ms), and the same Git process count (45) | benchmark |
-| Bodies at their limits | `relic-create-16mib` | 328 ms | | |
-| | `relic-show-16mib` | 90 ms | | |
-| | `relic-edit-part-16mib` | 326 ms | | |
-| | `relic-edit-body-1mib` | 346 ms | | |
-| Descriptive | `relic-push-100` | 1,724 ms | none | |
-| | `relic-validate-full` | 152.1 s, one sample | none | |
-| History and diffs | `relic-history-100` | 89 ms | 300 ms | benchmark |
-| | `relic-diff-latest-100kib` | 169 ms | 300 ms | benchmark |
-| | `relic-diff-first-last-100kib` | 179 ms | 500 ms | benchmark |
+| What | Scenario | Median | At `5ce8bb32` | Budget | Source |
+| --- | --- | ---: | ---: | --- | --- |
+| Fresh-clone index build | `relic-rebuild-fresh-clone` | 1,486 ms | 1,477 ms | under 5,000 ms | design |
+| | `relic-first-read-fresh-clone` | 1,511 ms | 1,487 ms | under 5,000 ms | design |
+| Reverse lookup | `relic-linked-to-hot` | 130 ms | 118 ms | 200 ms | design (no relic read from Git); time: benchmark |
+| | `relic-linked-to-typical` | 120 ms | 100 ms | 200 ms | as above |
+| | `task-show-linked-hot` | 138 ms | 136 ms | 200 ms | as above |
+| | `relic-linked-to-part-hot` | 109 ms | 101 ms | 200 ms | design (no linking relic read from Git); time: benchmark |
+| | `relic-show-linked-part-hot` | 125 ms | 119 ms | 200 ms | as above |
+| Cost follows the change | `relic-refresh-0` | 134 ms | 132 ms | within 20 ms of `relic-list` (140 ms) | benchmark |
+| | `relic-refresh-1` | 239 ms | 230 ms | at most 150 ms above `relic-refresh-0` | benchmark |
+| | `relic-refresh-100` | 306 ms | 467 ms, over | at most 30 % of `relic-first-read-fresh-clone`, 453 ms | benchmark |
+| Body read | `relic-show-part-2kib` | 94 ms | 94 ms | | |
+| | `relic-body-2kib` | 116 ms, over | 100 ms | at most 20 ms above `relic-show-part-2kib`, and one more Git process | benchmark |
+| | `relic-body-1mib` | 114 ms | 103 ms | at most 100 ms above `relic-show-part-2kib` | benchmark |
+| Large relic, 2,000 parts | `relic-create-large` | 1,105 ms | 1,062 ms | 2,000 ms | benchmark |
+| | `relic-edit-part-large` | 427 ms | 405 ms | 1,000 ms | benchmark |
+| | `relic-move-part-large` | 372 ms | 356 ms | 1,000 ms | benchmark |
+| | `relic-show-large` | 115 ms | 104 ms | 1,000 ms | benchmark |
+| Lists | `relic-list` | 140 ms | 124 ms | 500 ms | benchmark |
+| | `relic-list-type` | 138 ms | 130 ms | 500 ms | benchmark |
+| Fetch | `relic-clone-setup` | 2,746 ms | 2,646 ms | under 60 s | design ("never minutes") |
+| | `relic-fetch-100` | 764 ms | 867 ms | under 60 s | design |
+| Merge | `relic-sync-merge-100` | 3,282 ms, over, and 58 Git processes | 14,313 ms and 849 Git processes, both over | under 3,000 ms; Git processes at most 1.5 × `relic-fetch-100`'s, plus 100, which is 136 | benchmark |
+| | `relic-merge-repetitive-1mib` | 1,124 ms, over | 1,188 ms, over | under 1,000 ms | benchmark |
+| | `sync-divergent-descriptions` | not run | 971 ms and 48 Git processes; the count is over | at most 50 ms above `sync-divergent-tips` (961 ms), and the same Git process count (45) | benchmark |
+| Bodies at their limits | `relic-create-16mib` | 336 ms | 328 ms | | |
+| | `relic-show-16mib` | 92 ms | 90 ms | | |
+| | `relic-edit-part-16mib` | 374 ms | 326 ms | | |
+| | `relic-edit-body-1mib` | 380 ms | 346 ms | | |
+| Descriptive | `relic-push-100` | 1,417 ms | 1,724 ms | none | |
+| | `relic-validate-full` | 5.2 s, one sample | 152.1 s, one sample | none | |
+| History and diffs | `relic-history-100` | 100 ms | 89 ms | 300 ms | benchmark |
+| | `relic-diff-latest-100kib` | 170 ms | 169 ms | 300 ms | benchmark |
+| | `relic-diff-first-last-100kib` | 198 ms | 179 ms | 500 ms | benchmark |
 
 `sync-divergent-descriptions` is a task scenario of the default run, not a
 relic one: `sync-divergent-tips` with a description of 1,000 lines, about
@@ -2588,63 +2593,81 @@ relics were added to the fixture after the first full run, at commit
 `bbc88078`. A report made at or before that commit is not directly comparable
 with this one.
 
-Four budgets in the table were not met. No change is decided for any of them.
+At `5ce8bb32` four budgets in the table were not met: `relic-sync-merge-100`'s
+time and Git processes, `relic-merge-repetitive-1mib`, `relic-refresh-100` and
+`sync-divergent-descriptions`'s Git processes. At `bb362d24`
+`relic-refresh-100` and `relic-sync-merge-100`'s Git processes are met,
+`relic-sync-merge-100`'s time and `relic-merge-repetitive-1mib` are still
+missed, `relic-body-2kib` newly misses, and `sync-divergent-descriptions` was
+not run again. No change is decided for the budgets still missed.
 
-- `relic-sync-merge-100` took 14,313 ms against 3,000 ms, and its P95 was 849
-  Git processes against 136. For its 100 merged relics the Git command table
-  shows 100 `hash-object`, 400 `mktree`, 100 `commit-tree` and 216 `cat-file`
-  processes: each replayed relic's commit is written by processes of its own,
-  about 8 of them and 143 ms for each relic. The budget allowed one process
-  for each.
-  The synchronization stays inside the design's "never minutes".
-- `relic-merge-repetitive-1mib` took 1,188 ms against 1,000 ms, with 52 Git
-  processes, for one relic. A report does not say whether a sample merged or
-  was refused.
-- `relic-refresh-100` took 467 ms against 446 ms. It was 285 ms at
-  `bbc88078`, before the fixture grew. Its Git process count is unchanged at
-  13, so the added time is spent in Workbook and not in Git. A profile found
-  no link work for relics that did not change. The pass reads every relic
-  row's head and counts its part and link rows, about 4.5 ms in all and the
-  same in `relic-refresh-0`. It writes no row of an unchanged relic and reads
-  nothing about one from Git. For each of the 100 changed relics it replaces
-  one relic row, 20 part rows and 15 link rows, and appends one operation row.
-  The test `TestChangedRelicPassWritesOnlyItsOwnRows` pins this: one changed
-  relic writes as many rows beside five linked relics as beside one. Run alone
-  on the full fixture, with the run's own steps and on a shared machine whose
+- `relic-sync-merge-100` took 3,282 ms against 3,000 ms, with a P95 of
+  3,357 ms, and its P95 was 58 Git processes against 136. At `5ce8bb32` it
+  took 14,313 ms and 849 Git processes: the Git command table showed 100
+  `hash-object`, 400 `mktree`, 100 `commit-tree` and 216 `cat-file`
+  processes, each replayed relic's commit written by processes of its own,
+  about 8 of them and 143 ms for each relic. The replay pass now writes every
+  replayed relic's objects together (see [Relic refs](#relic-refs)), and the
+  table shows 3 `hash-object` and 18 `cat-file` processes and no `mktree` or
+  `commit-tree`. The budget stays at 3,000 ms. The synchronization stays
+  inside the design's "never minutes".
+- `relic-merge-repetitive-1mib` took 1,124 ms against 1,000 ms, with 53 Git
+  processes, for one relic; it took 1,188 ms and 52 at `5ce8bb32`. Nothing was
+  changed for it. A report does not say whether a sample merged or was
+  refused.
+- `relic-refresh-100` took 306 ms against 453 ms, 30 % of this run's
+  `relic-first-read-fresh-clone`. At `5ce8bb32` it took 467 ms against 446 ms;
+  it was 285 ms at `bbc88078`, before the fixture grew. Its Git process count
+  is unchanged at 13. A profile found no link work for relics that did not
+  change. The pass reads every relic row's head and counts its part and link
+  rows, about 4.5 ms in all and the same in `relic-refresh-0`. It writes no
+  row of an unchanged relic and reads nothing about one from Git. For each of
+  the 100 changed relics it replaces one relic row, 20 part rows and 15 link
+  rows, and appends one operation row. The test
+  `TestChangedRelicPassWritesOnlyItsOwnRows` pins this: one changed relic
+  writes as many rows beside five linked relics as beside one. Run alone on
+  the full fixture, with the run's own steps and on a shared machine whose
   load average was about 3, the scenario took about 314 ms (294 to 338 ms over
-  45 samples). That held with the binaries built at `5ce8bb32`, at the parent
-  of `08af4d12` and at `08af4d12`. In the same runs `relic-push-100`,
-  `relic-fetch-100`, `relic-refresh-0` and `relic-refresh-1` matched this
-  table. Of the 100-relic index pass, about 215 ms in a profiling build,
-  roughly 120 ms is the Git read and verification of the changed tips, 34 ms
-  their operations, and 33 ms the SQLite writes and commit. The 467 ms was not
-  reproduced outside the full run, and no code change was made for it.
-- `sync-divergent-descriptions` was 10 ms above `sync-divergent-tips`, inside
-  its time budget, and started 48 Git processes against 45, three more than
-  the same count its budget asked for.
+  45 samples), with the binaries built at `5ce8bb32`, at the parent of
+  `08af4d12` and at `08af4d12`. Of the 100-relic index pass, about 215 ms in a
+  profiling build, roughly 120 ms is the Git read and verification of the
+  changed tips, 34 ms their operations, and 33 ms the SQLite writes and
+  commit. No code change was made for it, and the 467 ms was not reproduced,
+  alone or in this full run.
+- `relic-body-2kib` took 116 ms, 22 ms above `relic-show-part-2kib`'s 94 ms,
+  against 20 ms; it was 6 ms above at `5ce8bb32`. It still starts one more Git
+  process, 7 against 6. Their fastest samples were 98 ms and 87 ms, 11 ms
+  apart, and `relic-body-1mib`, which reads a body 512 times larger by the
+  same path, took 114 ms. Nothing in the body read changed between the two
+  runs.
+- `sync-divergent-descriptions` was not run at `bb362d24`. At `5ce8bb32` it
+  was 10 ms above `sync-divergent-tips`, inside its time budget, and started
+  48 Git processes against 45, three more than the same count its budget
+  asked for.
 
 What the table does not show:
 
-- `relic-create-large` has a P95 of 2,516 ms, over its median budget; the
+- `relic-create-large` has a P95 of 2,423 ms, over its median budget; the
   budget is on the median.
 - The Git command table shows no `rev-list` and no `ls-tree` for the reverse
   lookups, and one `cat-file` process, as many as the no-change refresh
   `relic-refresh-0` starts.
-- `relic-refresh-1`, 98 ms above `relic-refresh-0`, starts seven more Git
+- `relic-refresh-1`, 105 ms above `relic-refresh-0`, starts seven more Git
   processes, 13 against 6.
 - `relic-body-2kib` and `relic-body-1mib` start 7 Git processes, one more than
   `relic-show-part-2kib`'s 6.
-- `relic-validate-full` started 10,949 Git processes. Relic validation is not
-  cached, so `workbook validate --full` checks every relic on every run.
+- `relic-validate-full` started 101 Git processes, against 10,949 at
+  `5ce8bb32`, since `workbook validate` reads relic histories in rounds of
+  128 commits. Relic validation is not cached, so `workbook validate --full` checks every relic on every run.
 - Ordering: after 10,000 moves of 2,000 parts, the longest position was 12
   bytes with random moves and 7 bytes with the last part moved to the front
   every time. The adversarial pattern, three parts moved in turn, each into the
   gap between the two placed last, reached the 256-byte position limit: 9,393
   of its 10,000 moves were refused, the first at move 608, since it tries a
   refused move again.
-- Storage: the main repository's object directory, packed, was 23,121,856
-  bytes after the relics were created and 26,662,144 bytes after their links
-  and moves. The disposable cache was 46,469,120 bytes: 42,094,592 of
+- Storage: the main repository's object directory, packed, was 23,121,875
+  bytes after the relics were created and 26,662,355 bytes after their links
+  and moves. The disposable cache was 46,514,176 bytes: 42,139,648 of
   projection and 4,374,528 of validation.
 
 **Task commands beside relics.** Every `cli-*` scenario runs twice, without
@@ -2654,14 +2677,14 @@ and nothing else. The task the `cli-*` scenarios show and edit has a typical
 number of relic links, about 19; `task-show-linked-hot` shows the task all
 1,000 relics link to. The budget is equal P95 Git processes and a median
 within 10 % or 5 ms, whichever is larger, read from the design's "not
-measurably slower". Every row had equal P95 Git processes. Every median but
-one was within 10 %: `cli-burst-independent-10` was +10.6 %, 33 ms, with 160
-Git processes on both sides. The next largest differences were `cli-show`
-+6.4 %, `cli-update` +4.3 % and `cli-create` +3.8 %. The two scenarios that
-synchronize run against an origin with its refs loose, as a push leaves a bare
-repository, and against one with them packed: `cli-update-autosync` was +6.0 %
-loose and +4.8 % packed, and `cli-next` +0.9 % and +0.4 %. Their time budget is judged against
-the packed origin. A self-hosted origin with loose refs costs every
+measurably slower". Every row had equal P95 Git processes, and every median
+was within 10 %. The largest differences were `cli-move` +5.3 %, 13 ms,
+`cli-show` +5.1 % and `cli-update` +3.9 %; `cli-burst-independent-10`, +10.6 %
+at `5ce8bb32`, was +0.9 %, with 160 Git processes on both sides. The two
+scenarios that synchronize run against an origin with its refs loose, as a
+push leaves a bare repository, and against one with them packed:
+`cli-update-autosync` was +4.0 % loose and +4.5 % packed, and `cli-next`
++0.6 % and +0.8 %. Their time budget is judged against the packed origin. A self-hosted origin with loose refs costs every
 synchronizing command more than a packed one, with or without relics; see
 [A self-hosted origin keeps its refs loose](hosting.md#a-self-hosted-origin-keeps-its-refs-loose).
 
@@ -2683,7 +2706,9 @@ changes this today, and no change is decided.
 
 1. **Bodies are not cached.** A body is read from Git by its object ID, which
    adds one Git process: 6 ms for a 2 KiB body and 9 ms for a 1 MiB one over
-   `relic-show-part-2kib`, inside budgets of 20 ms and 100 ms.
+   `relic-show-part-2kib` at `5ce8bb32`, inside budgets of 20 ms and 100 ms.
+   At `bb362d24` they were 22 ms and 21 ms; the 2 KiB figure is 2 ms over its
+   budget, as the list above describes.
 2. **Part positions are not renumbered.** Random and front-insert ordering
    reached 12 and 7 bytes after 10,000 moves, far below the 256-byte limit.
    Only the adversarial pattern reaches the limit, and Workbook then
@@ -2718,21 +2743,23 @@ the command starts, the tips and the `^` exclusions it was given and the
 commits it printed. The report's "Long histories" table totals them. The
 record has more than 1,000 commits by then, one for each sample.
 
-Before and after the index ended its listing at the last indexed commit, with
-`--samples 5` on a shared machine whose load average was about 20 during the
-first run and 3 to 12 during the second, at the commits that measured and made
-the change:
+The index ends its listing at the last indexed commit. The "before" figures
+were taken at the commit that measured that change, with `--samples 5` on a
+shared machine whose load average was about 20. The "after" figures are from
+one run with `--samples 15` at commit `bb362d24`, on the machine of the
+[relic benchmarks](#relic-benchmarks), right after its full-scale relic run;
+the one-minute load average rose from 5.8 to 9.9 during the run.
 
-| Scenario | Commits listed, before | after | Median, before | after |
-| --- | ---: | ---: | ---: | ---: |
-| `relic-change-long-history` | 1,006 | 1 | 206 ms | 188 ms |
-| `task-change-long-history` | 1,007 | 2 | 153 ms | 175 ms |
+| Scenario | Commits listed, before | after | Median, before | after | P95 Git processes, after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `relic-change-long-history` | 1,006 | 1 | 206 ms | 203 ms | 13 |
+| `task-change-long-history` | 1,007 | 2 | 153 ms | 170 ms | 11 |
 
 The task's second listing is a check that the new head descends from the
 projected one, which was already bounded. The medians are within the noise of
-that machine: listing 1,000 commits costs Git a few milliseconds, and what the
-change removes is the growth with the history, not time a run of this size can
-see. A quiet run replaces these figures.
+those machines: listing 1,000 commits costs Git a few milliseconds, and what
+the change removes is the growth with the history, not time a run of this
+size can see.
 
 ## Bootstrap and portability
 
