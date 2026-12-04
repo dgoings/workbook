@@ -209,6 +209,41 @@ func TestBrowserTaskPageShowsRelicWarningsWithItsNotices(t *testing.T) {
 	}
 }
 
+// The warnings belong to the task whose page is open. A route that finds no
+// task draws no task's page, so it must not keep the last task's warnings.
+func TestBrowserTaskNotFoundPageDropsRelicWarnings(t *testing.T) {
+	t.Parallel()
+	options, _ := taskRelicsFake(t, nil,
+		[]core.Warning{{Code: "relic-links-unread", Message: "One relic's links could not be read"}})
+	var result struct {
+		Before   []string
+		NotFound bool
+		After    []string
+	}
+	missing := phoneTaskID[:len(phoneTaskID)-2] + "ZZ"
+	openInBrowser(t, NewHandler(options), browserPage{Width: 1440, Height: 900, Path: "/tasks/" + phoneTaskID, Script: taskRelicHelpers + `
+(async () => {
+  await waitForTaskRelics();
+  const result = { before: taskRelicWarnings() };
+  // The way Back and Forward arrive at a task that is no longer there.
+  history.pushState({}, "", "/tasks/` + missing + `");
+  window.dispatchEvent(new PopStateEvent("popstate"));
+  await waitFor(() => document.title.startsWith("Task not found"), "the page that finds no task");
+  result.notFound = document.querySelector("main").textContent.includes("` + missing + `");
+  result.after = taskRelicWarnings();
+  return result;
+})()`}, &result)
+	if len(result.Before) != 1 {
+		t.Fatalf("the task's page showed the warnings %q, want one", result.Before)
+	}
+	if !result.NotFound {
+		t.Fatalf("the page that finds no task was not drawn")
+	}
+	if len(result.After) != 0 {
+		t.Errorf("the page that finds no task still shows %q", result.After)
+	}
+}
+
 func TestBrowserTaskPageReadsRelicsOnce(t *testing.T) {
 	t.Parallel()
 	options, reads := taskRelicsFake(t, taskRelicLinks(), nil)
