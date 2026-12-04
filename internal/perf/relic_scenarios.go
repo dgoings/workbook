@@ -109,6 +109,12 @@ type RelicBenchmarkReport struct {
 	// that git pack-refs --all and git gc were run on last.
 	TaskScenarios             []RelicTaskComparison `json:"taskScenarios"`
 	PackedOriginTaskScenarios []RelicTaskComparison `json:"packedOriginTaskScenarios"`
+	// LooseCheckout is the synchronizing task command in a checkout written
+	// to since its last pack, without and with relics: see
+	// RelicLooseCheckout. LooseCheckoutOnly marks a run that measured it and
+	// nothing else.
+	LooseCheckout     *RelicLooseCheckout `json:"looseCheckout,omitempty"`
+	LooseCheckoutOnly bool                `json:"looseCheckoutOnly,omitempty"`
 }
 
 // relicSyncingTaskScenarios are the cli-* scenarios that synchronize with an
@@ -644,38 +650,11 @@ func RunRelicBenchmark(ctx context.Context, spec RelicRunSpec, root string) ([]S
 }
 
 func runRelicBenchmark(ctx context.Context, spec RelicRunSpec, root string, dependencies relicDependencies) ([]ScenarioResult, *RelicBenchmarkReport, error) {
-	if spec.Samples < 1 {
-		return nil, nil, fmt.Errorf("samples must be positive")
-	}
-	if spec.CommandTimeout <= 0 {
-		return nil, nil, fmt.Errorf("command timeout must be positive")
-	}
-	if err := requireFixtureTimeout(&spec.RunSpec); err != nil {
+	bench, err := newRelicBench(ctx, spec, root, dependencies)
+	if err != nil {
 		return nil, nil, err
 	}
-	if root == "" {
-		return nil, nil, fmt.Errorf("relic benchmark root is required")
-	}
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return nil, nil, fmt.Errorf("resolve relic benchmark root: %w", err)
-	}
-	if err := os.MkdirAll(absRoot, 0o755); err != nil {
-		return nil, nil, fmt.Errorf("create relic benchmark root: %w", err)
-	}
-	run := &relicRun{
-		ctx:          ctx,
-		spec:         spec,
-		dependencies: dependencies,
-		environment:  []string{"XDG_CONFIG_HOME=" + filepath.Join(absRoot, "config")},
-		results:      map[string]*ScenarioResult{},
-		gitCommands:  map[string]map[string]int{},
-	}
-	bench := &relicBench{run: run, root: absRoot, report: &RelicBenchmarkReport{
-		Fixture:             spec.Relics,
-		FixtureMilliseconds: map[string]float64{},
-		GitCommands:         run.gitCommands,
-	}}
+	run := bench.run
 	for _, step := range []func() error{
 		bench.buildFixture,
 		bench.publishAndClone,
@@ -687,6 +666,7 @@ func runRelicBenchmark(ctx context.Context, spec RelicRunSpec, root string, depe
 		bench.measureValidation,
 		bench.accountStorage,
 		bench.compareTaskScenarios,
+		bench.measureLooseCheckout,
 	} {
 		if err := step(); err != nil {
 			return nil, nil, err
@@ -702,6 +682,42 @@ func runRelicBenchmark(ctx context.Context, spec RelicRunSpec, root string, depe
 		results = append(results, *result)
 	}
 	return results, bench.report, nil
+}
+
+// newRelicBench checks spec and makes root, for a relic run.
+func newRelicBench(ctx context.Context, spec RelicRunSpec, root string, dependencies relicDependencies) (*relicBench, error) {
+	if spec.Samples < 1 {
+		return nil, fmt.Errorf("samples must be positive")
+	}
+	if spec.CommandTimeout <= 0 {
+		return nil, fmt.Errorf("command timeout must be positive")
+	}
+	if err := requireFixtureTimeout(&spec.RunSpec); err != nil {
+		return nil, err
+	}
+	if root == "" {
+		return nil, fmt.Errorf("relic benchmark root is required")
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, fmt.Errorf("resolve relic benchmark root: %w", err)
+	}
+	if err := os.MkdirAll(absRoot, 0o755); err != nil {
+		return nil, fmt.Errorf("create relic benchmark root: %w", err)
+	}
+	run := &relicRun{
+		ctx:          ctx,
+		spec:         spec,
+		dependencies: dependencies,
+		environment:  []string{"XDG_CONFIG_HOME=" + filepath.Join(absRoot, "config")},
+		results:      map[string]*ScenarioResult{},
+		gitCommands:  map[string]map[string]int{},
+	}
+	return &relicBench{run: run, root: absRoot, report: &RelicBenchmarkReport{
+		Fixture:             spec.Relics,
+		FixtureMilliseconds: map[string]float64{},
+		GitCommands:         run.gitCommands,
+	}}, nil
 }
 
 // relicBench holds what the stages of one relic run share.
@@ -1419,13 +1435,7 @@ func (b *relicBench) compareTaskScenarios() error {
 	// difference between them. Both sides are therefore copies of a template
 	// that the same two commands were run on last.
 	spec := b.run.spec
-	b.plainTemplate = filepath.Join(b.root, "task-template-without")
-	if err := b.stage("task-template-without", func(ctx context.Context) (err error) {
-		if b.plainFixture, err = BuildFixture(ctx, b.plainTemplate, spec.Fixture); err != nil {
-			return err
-		}
-		return prepareStorageRepository(ctx, spec.FixtureTimeout, b.plainTemplate)
-	}); err != nil {
+	if err := b.buildPlainTemplate(); err != nil {
 		return err
 	}
 	b.taskTemplate = filepath.Join(b.root, "task-template-with")
@@ -1437,18 +1447,36 @@ func (b *relicBench) compareTaskScenarios() error {
 	}); err != nil {
 		return err
 	}
-	comparisons, err := b.compareTaskScenariosOnce("task-scenarios", names, false)
+	comparisons, err := b.compareTaskScenariosOnce("task-scenarios", names, false, b.taskTemplate, b.fixture.Fixture)
 	if err != nil {
 		return err
 	}
 	b.report.TaskScenarios = comparisons
-	b.report.PackedOriginTaskScenarios, err = b.compareTaskScenariosOnce("task-scenarios-packed-origin", relicSyncingTaskScenarios, true)
+	b.report.PackedOriginTaskScenarios, err = b.compareTaskScenariosOnce("task-scenarios-packed-origin", relicSyncingTaskScenarios, true,
+		b.taskTemplate, b.fixture.Fixture)
 	return err
 }
 
-// compareTaskScenariosOnce runs names without and with relics, recording the
-// two fixture stages under stage plus -without and -with.
-func (b *relicBench) compareTaskScenariosOnce(stage string, names []string, packOrigin bool) ([]RelicTaskComparison, error) {
+// buildPlainTemplate builds the task fixture alone and packs it with git
+// pack-refs --all and git gc, as the without side of every comparison.
+func (b *relicBench) buildPlainTemplate() error {
+	spec := b.run.spec
+	b.plainTemplate = filepath.Join(b.root, "task-template-without")
+	return b.stage("task-template-without", func(ctx context.Context) (err error) {
+		if b.plainFixture, err = BuildFixture(ctx, b.plainTemplate, spec.Fixture); err != nil {
+			return err
+		}
+		return prepareStorageRepository(ctx, spec.FixtureTimeout, b.plainTemplate)
+	})
+}
+
+// compareTaskScenariosOnce runs names without relics, on copies of the plain
+// template, and with them, on copies of withTemplate, which withFixture
+// describes, recording the two fixture stages under stage plus -without and
+// -with.
+func (b *relicBench) compareTaskScenariosOnce(
+	stage string, names []string, packOrigin bool, withTemplate string, withFixture Fixture,
+) ([]RelicTaskComparison, error) {
 	base := scenarioDependencies{
 		buildFixture:      copiedFixture(b.plainTemplate, b.plainFixture),
 		prepareProjection: prepareProjection,
@@ -1464,7 +1492,7 @@ func (b *relicBench) compareTaskScenariosOnce(stage string, names []string, pack
 		return nil, err
 	}
 	withRelics := base
-	withRelics.buildFixture = copiedFixture(b.taskTemplate, b.fixture.Fixture)
+	withRelics.buildFixture = copiedFixture(withTemplate, withFixture)
 	if err := b.stage(stage+"-with", func(ctx context.Context) (err error) {
 		with, err = runColdCLI(b.run.ctx, b.run.spec.RunSpec, filepath.Join(b.root, stage+"-with"), names, withRelics)
 		return err
@@ -1517,6 +1545,12 @@ func writeRelicMarkdown(w io.Writer, report *RelicBenchmarkReport) error {
 	fixture := report.Fixture
 	first, second := mergeEditLines(fixture.MergeBodyLines)
 	fmt.Fprintln(&out, "\n## Relics")
+	if report.LooseCheckoutOnly {
+		fmt.Fprintln(&out, "\nOnly the loose-checkout comparison was run.")
+		writeRelicLooseCheckoutMarkdown(&out, report.LooseCheckout)
+		_, err := io.WriteString(w, out.String())
+		return err
+	}
 	fmt.Fprintf(&out, "\nFixture: %d relics × %d parts of %d bytes, %d links to tasks and %d to parts of other relics each; a large relic of %d parts × %d bytes; body parts of %d and %d bytes; %d moves in updates of %d; %d changed relics per sync; seed %d.\n",
 		fixture.Relics, fixture.PartsPerRelic, fixture.BodyBytes, fixture.LinksPerRelic, fixture.RelicLinksPerRelic,
 		fixture.LargeParts, fixture.LargePartBodyBytes, fixture.LargeBodyBytes, fixture.SmallBodyBytes,
@@ -1595,6 +1629,7 @@ func writeRelicMarkdown(w io.Writer, report *RelicBenchmarkReport) error {
 		return name
 	})
 	writeComparisons(report.PackedOriginTaskScenarios, func(name string) string { return name + ", origin refs packed" })
+	writeRelicLooseCheckoutMarkdown(&out, report.LooseCheckout)
 	_, err := io.WriteString(w, out.String())
 	return err
 }

@@ -55,8 +55,9 @@ type options struct {
 	storageOperations string
 	storageDepths     []int
 
-	relics     bool
-	relicScale string
+	relics             bool
+	relicScale         string
+	relicLooseCheckout bool
 }
 
 type stringListFlag []string
@@ -167,6 +168,7 @@ func newFlagSet(stderr io.Writer) (*flag.FlagSet, *options) {
 	flags.StringVar(&options.storageOperations, "storage-operations", "20,100", "comma-separated operations-per-task depths for --storage-resources")
 	flags.BoolVar(&options.relics, "relics", false, "build the relic benchmark set and measure the relic scenarios instead")
 	flags.StringVar(&options.relicScale, "relic-scale", relicScaleFull, "relic benchmark scale for --relics: full or smoke")
+	flags.BoolVar(&options.relicLooseCheckout, "relic-loose-checkout", false, "with --relics, measure only the loose-checkout comparison")
 	return flags, options
 }
 
