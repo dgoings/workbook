@@ -339,3 +339,71 @@ func TestIndexedRelicLinksAreNotIndexedAgain(t *testing.T) {
 		}
 	}
 }
+
+// A pass that indexes one changed relic writes that relic's rows and no
+// other, however many other relics and links the project holds: retitling the
+// same relic writes as many rows with five linked relics beside it as with
+// one, and the rows of the relics it did not change keep their row IDs.
+func TestChangedRelicPassWritesOnlyItsOwnRows(t *testing.T) {
+	t.Parallel()
+	repository, config := initializeWorkbook(t)
+	service := relicServiceForIndex(repository, config, 3000)
+	task := linkIndexTask(t, repository, config, 4)
+	changed := createIndexRelic(t, service, "Changed", 2)
+	linkRelic(t, service, changed, core.RelicEdit{Kind: core.RelicEditAddLink, Target: task, Rel: "relates-to"})
+	var others []string
+	addLinked := func(count int) {
+		for range count {
+			other := createIndexRelic(t, service, fmt.Sprintf("Other %d", len(others)), 3)
+			linkRelic(t, service, other,
+				core.RelicEdit{Kind: core.RelicEditAddLink, Target: task, Rel: "relates-to"},
+				core.RelicEdit{Kind: core.RelicEditAddLink, Target: changed + "#" + relicPartIDOf(t, repository, config, changed, 0),
+					From: relicPartIDOf(t, repository, config, other, 1), Rel: "modifies"})
+			others = append(others, other)
+		}
+	}
+	store := openRelicStore(t, newCountingRelicSource(repository), config, filepath.Join(t.TempDir(), "cache.sqlite"))
+	runRelicPass(t, store)
+	writes := relicWriteCounter(t, store)
+	unchangedRows := func() string {
+		t.Helper()
+		var rows strings.Builder
+		for _, table := range []string{"relics", "relic_parts", "relic_links", "relic_properties", "relic_operations"} {
+			result, err := store.db.Query(`SELECT relic_id, rowid FROM `+table+` WHERE relic_id <> ? ORDER BY relic_id, rowid`, changed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for result.Next() {
+				var relicID string
+				var rowID int64
+				if err := result.Scan(&relicID, &rowID); err != nil {
+					t.Fatal(err)
+				}
+				fmt.Fprintf(&rows, "%s %s %d\n", table, relicID, rowID)
+			}
+			if err := result.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return rows.String()
+	}
+	retitle := func(title string) int {
+		t.Helper()
+		runRelicPass(t, store)
+		before, kept := writes(), unchangedRows()
+		updateIndexRelicTitle(t, service, changed, title)
+		runRelicPass(t, store)
+		if got := unchangedRows(); got != kept {
+			t.Fatalf("a pass for one changed relic rewrote rows of relics it did not change:\nbefore:\n%s\nafter:\n%s", kept, got)
+		}
+		return writes() - before
+	}
+
+	addLinked(1)
+	few := retitle("Changed once")
+	addLinked(4)
+	many := retitle("Changed twice")
+	if few == 0 || many != few {
+		t.Fatalf("retitling one relic wrote %d rows beside 1 linked relic and %d beside 5, want the same nonzero count", few, many)
+	}
+}

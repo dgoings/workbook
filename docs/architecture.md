@@ -2602,8 +2602,23 @@ Four budgets in the table were not met. No change is decided for any of them.
   was refused.
 - `relic-refresh-100` took 467 ms against 446 ms. It was 285 ms at
   `bbc88078`, before the fixture grew. Its Git process count is unchanged at
-  13, so the added time is spent in Workbook and not in Git. It has not been
-  investigated.
+  13, so the added time is spent in Workbook and not in Git. A profile found
+  no link work for relics that did not change. The pass reads every relic
+  row's head and counts its part and link rows, about 4.5 ms in all and the
+  same in `relic-refresh-0`. It writes no row of an unchanged relic and reads
+  nothing about one from Git. For each of the 100 changed relics it replaces
+  one relic row, 20 part rows and 15 link rows, and appends one operation row.
+  The test `TestChangedRelicPassWritesOnlyItsOwnRows` pins this: one changed
+  relic writes as many rows beside five linked relics as beside one. Run alone
+  on the full fixture, with the run's own steps and on a shared machine whose
+  load average was about 3, the scenario took about 314 ms (294 to 338 ms over
+  45 samples). That held with the binaries built at `5ce8bb32`, at the parent
+  of `08af4d12` and at `08af4d12`. In the same runs `relic-push-100`,
+  `relic-fetch-100`, `relic-refresh-0` and `relic-refresh-1` matched this
+  table. Of the 100-relic index pass, about 215 ms in a profiling build,
+  roughly 120 ms is the Git read and verification of the changed tips, 34 ms
+  their operations, and 33 ms the SQLite writes and commit. The 467 ms was not
+  reproduced outside the full run, and no code change was made for it.
 - `sync-divergent-descriptions` was 10 ms above `sync-divergent-tips`, inside
   its time budget, and started 48 Git processes against 45, three more than
   the same count its budget asked for.
