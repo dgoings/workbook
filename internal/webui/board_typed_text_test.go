@@ -3,6 +3,7 @@ package webui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"mime"
 	"net/http"
 	"os/exec"
@@ -489,7 +490,10 @@ setTimeout(() => {
 // U+3164 always, U+115F when no vowel follows to make it part of a syllable \u2014
 // and every control character but a tab, a line feed and a carriage return
 // become spaces. A raw ESC in a description would otherwise reach the page.
-var drawnTextCases = []struct{ value, want string }{
+var drawnTextCases = []struct {
+	Value string `json:"value"`
+	Want  string `json:"want"`
+}{
 	{"Pay\u3164\u3164\u3164the invoice", "Pay   the invoice"},
 	{"\u3164\u115f", "  "},
 	{"x\u115fy", "x y"},
@@ -505,8 +509,8 @@ var drawnTextCases = []struct{ value, want string }{
 func TestDrawnTextBlanksFillersAndControlCharacters(t *testing.T) {
 	t.Parallel()
 	for _, test := range drawnTextCases {
-		if got := drawnText(test.value); got != test.want {
-			t.Errorf("drawnText(%q) = %q, want %q", test.value, got, test.want)
+		if got := drawnText(test.Value); got != test.Want {
+			t.Errorf("drawnText(%q) = %q, want %q", test.Value, got, test.Want)
 		}
 	}
 
@@ -562,5 +566,82 @@ setTimeout(() => {
 	program = strings.Replace(program, "function attachmentShownName(", "globalThis.attachmentShownName = attachmentShownName; function attachmentShownName(", 1)
 	if output, err := nodeCommand(node, program).CombinedOutput(); err != nil {
 		t.Fatalf("execute the client's drawn text: %v\n%s", err, output)
+	}
+}
+
+// drawnTextProbe is a page script that waits until the page draws every text
+// in want, then answers which of them it found and every filler or control
+// character other than a tab or a line break the page drew: in a text node
+// outside a script or style, in an accessible name, tooltip, placeholder or
+// alternative text, or in a one-line text field. An editor that opens on its
+// own, such as the description's, shows the stored text exactly, and a
+// checkbox's value is not drawn, so neither is read.
+const drawnTextProbe = `(async () => {
+  const want = %s;
+  const unwanted = /[\u3164\u115f\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
+  const drawn = () => {
+    const parts = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.parentElement && node.parentElement.closest("script, style, template")) continue;
+      parts.push(node.nodeValue);
+    }
+    for (const element of document.querySelectorAll("*")) {
+      for (const name of ["aria-label", "title", "placeholder", "alt"]) {
+        if (element.hasAttribute(name)) parts.push(element.getAttribute(name));
+      }
+      if (element.tagName === "INPUT" && (element.type === "text" || element.type === "search")) parts.push(element.value);
+    }
+    parts.push(document.title);
+    return parts.join("\n");
+  };
+  for (let turn = 0; turn < 100 && !want.every((text) => drawn().includes(text)); turn++) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  const text = drawn();
+  return {
+    found: want.filter((wanted) => text.includes(wanted)),
+    unwanted: (text.match(unwanted) || []).map((character) => "U+" + character.codePointAt(0).toString(16).toUpperCase().padStart(4, "0"))
+  };
+})()`
+
+// In a real browser, neither the board nor a task page draws the blank Hangul
+// fillers U+3164 and U+115F or a raw ESC from a title, a label, a link's label,
+// a description or a comment — not in the page's text, not in a one-line
+// field, and not in what it names an element by.
+func TestBrowserDrawsNoFillersOrRawEscapes(t *testing.T) {
+	t.Parallel()
+	task := threadPageTask()
+	task.Title = "Pay\u3164\u3164the\u115f invoice"
+	task.Labels = []string{"urgent\u3164\u001bnow"}
+	task.Description = "Line\u001b[2J one\u3164and\u115f two"
+	task.Comments[0].Body = "Remark\u001b[31m in red\u3164here"
+	task.Attachments[1].Label = "Design\u3164\u115f doc\u001b"
+	handler := listHandler(t, func(context.Context) ([]core.Task, error) { return []core.Task{task}, nil })
+	for _, page := range []struct {
+		path string
+		want []string
+	}{
+		{"/", []string{"Pay  the  invoice", "urgent  now"}},
+		{"/tasks/" + task.ID, []string{"Pay  the  invoice", "urgent  now", "one and  two", "in red here", "Design doc"}},
+	} {
+		t.Run(page.path, func(t *testing.T) {
+			t.Parallel()
+			want, err := json.Marshal(page.want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result struct {
+				Found    []string `json:"found"`
+				Unwanted []string `json:"unwanted"`
+			}
+			openInBrowser(t, handler, browserPage{Width: 1280, Height: 900, Path: page.path, Script: fmt.Sprintf(drawnTextProbe, want)}, &result)
+			if len(result.Found) != len(page.want) {
+				t.Errorf("the page draws %q of %q", result.Found, page.want)
+			}
+			if len(result.Unwanted) > 0 {
+				t.Errorf("the page draws %v", result.Unwanted)
+			}
+		})
 	}
 }
