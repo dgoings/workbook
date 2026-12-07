@@ -202,14 +202,17 @@ func goEnv(t *testing.T, root string, name string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// stageForAnotherArchitecture runs the stage script for the host's OS on the
+// architecture it is not, and checks what it staged and said, returning the
+// staged binary's path.
+//
 // The workflow stages one CLI per target on one runner. A cross-compiled
 // binary cannot run on the host, so the banner that prints its version has
 // to be skipped rather than crash the stage.
-func TestDesktopStageCrossCompilesAndSkipsTheBanner(t *testing.T) {
-	t.Parallel()
+func stageForAnotherArchitecture(t *testing.T, hostOS string, hostArch string, environment []string) string {
+	t.Helper()
 	root, script := desktopStagePaths(t)
 	output := t.TempDir()
-	hostArch := goEnv(t, root, "GOHOSTARCH")
 	otherArch := "arm64"
 	if hostArch == "arm64" {
 		otherArch = "amd64"
@@ -217,22 +220,46 @@ func TestDesktopStageCrossCompilesAndSkipsTheBanner(t *testing.T) {
 
 	command := exec.Command(script, output)
 	command.Dir = root
-	command.Env = append(os.Environ(), "WORKBOOK_REPO=", "WORKBOOK_REF=", "GOARCH="+otherArch)
+	command.Env = environmentWithValues(environment, "WORKBOOK_REPO=", "WORKBOOK_REF=", "GOOS=", "GOARCH="+otherArch)
 	combined, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("stage: %v\n%s", err, combined)
 	}
-	if _, err := os.Stat(filepath.Join(output, "workbook")); err != nil {
+	binary := filepath.Join(output, "workbook")
+	if _, err := os.Stat(binary); err != nil {
 		t.Fatalf("stat staged binary: %v", err)
 	}
 	// Naming the target is the only evidence that the cross-compile branch ran.
 	// A banner that ran the binary says "staged" too: the version it failed to
 	// read is a command substitution inside echo's arguments, so the failure
 	// prints to stderr, leaves the line empty, and does not even end the script.
-	banner := "build-workbook: staged workbook for " + goEnv(t, root, "GOHOSTOS") + "/" + otherArch
+	banner := "build-workbook: staged workbook for " + hostOS + "/" + otherArch
 	if !strings.Contains(string(combined), banner) {
 		t.Fatalf("stage output = %q, want %q", combined, banner)
 	}
+	return binary
+}
+
+func TestDesktopStageSkipsTheBannerForAnotherArchitecture(t *testing.T) {
+	t.Parallel()
+	// The host here is the one fakeGoForStage reports.
+	binary := stageForAnotherArchitecture(t, "linux", "amd64", environmentWithFakeCLI(fakeGoForStage(t)))
+	staged, err := os.ReadFile(binary)
+	if err != nil {
+		t.Fatalf("read staged binary: %v", err)
+	}
+	if got := string(staged); got != "/arm64" {
+		t.Fatalf("staged workbook = %.40q, want the fake build's /arm64", got)
+	}
+}
+
+func TestDesktopStageCrossCompilesAndSkipsTheBanner(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("cross-compiles the CLI for another architecture; skipped in -short mode")
+	}
+	root, _ := desktopStagePaths(t)
+	stageForAnotherArchitecture(t, goEnv(t, root, "GOHOSTOS"), goEnv(t, root, "GOHOSTARCH"), os.Environ())
 }
 
 // fakeGoForStage stands in for the toolchain, so the stage script and the
