@@ -786,20 +786,26 @@ func runStorageGit(ctx context.Context, timeout time.Duration, root string, inpu
 		return err
 	}
 	command.WaitDelay = commandWaitDelay
-	var stdout, stderr bytes.Buffer
-	command.Stdout = &stdout
-	command.Stderr = &stderr
-	err := command.Run()
+	capture, err := captureOutput(command, false)
+	if err != nil {
+		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+	}
+	defer capture.close()
+	err = command.Run()
 	// This helper reports no duration, so the reap has no stamp to follow and
 	// runs as soon as the command is waited on.
 	ReapProcessGroup(command.Process)
+	stdout, stderr, readErr := capture.read()
+	if err == nil {
+		err = readErr
+	}
 	if commandContext.Err() == context.DeadlineExceeded {
 		return nil, fmt.Errorf("git %s timed out after %s", strings.Join(args, " "), timeout)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(stderr)))
 	}
-	return stdout.Bytes(), nil
+	return stdout, nil
 }
 
 // writeStorageResourceMarkdown appends the descriptive storage and resource

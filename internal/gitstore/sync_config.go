@@ -493,6 +493,13 @@ func (r *Repository) publishConfigLedger(ctx context.Context) (*SyncConfigResult
 // project's would put it in a history it does not belong to. A refusal by
 // origin is reported through the result rather than raised, which is the
 // carve-out publishConfigLedger documents.
+//
+// It takes the synchronization lock, as PushTask does. A board publishes a
+// status change inline while its own watcher may be synchronizing the same
+// clone, and both push refs/workbook/config: without taking turns the slower
+// push finds origin already moved to the very head it was sending and is
+// refused ("cannot lock ref ...: is at X but expected Y"), which the board
+// reported as a failed publication of a change origin already held.
 func (r *Repository) PushConfig(ctx context.Context, config core.ProjectConfig) (*SyncConfigResult, error) {
 	return r.pushConfig(ctx, config, false)
 }
@@ -504,6 +511,11 @@ func (r *Repository) PushConfigAfterFetch(ctx context.Context, config core.Proje
 }
 
 func (r *Repository) pushConfig(ctx context.Context, config core.ProjectConfig, afterFetch bool) (*SyncConfigResult, error) {
+	ctx, unlock, err := r.acquireSyncLock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	if err := r.verifyIdentity(ctx); err != nil {
 		return nil, err
 	}

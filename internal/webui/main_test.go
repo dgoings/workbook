@@ -1,9 +1,15 @@
 package webui
 
-// Tests that stay serial, and why. Unlike internal/gitstore, nothing here
-// calls t.Setenv, os.Setenv, t.Chdir or runs git, and no test needs its own
-// process-global environment — there is no TestMain in this file for that
-// reason.
+// Tests that stay serial, and why. Unlike internal/gitstore, only one test
+// here calls t.Setenv, none calls os.Setenv or t.Chdir or runs git, and no
+// test needs its own process-global environment for the whole run — there is
+// no TestMain in this file for that reason.
+//
+//	TestNodeTestsIgnoreTheMachinesProxyAndNodeSettings — node_environment_test.go
+//
+// It sets proxy variables, NODE_USE_ENV_PROXY and NODE_OPTIONS on the test
+// process with t.Setenv, to show the node and Chrome the tests start never
+// see them, and t.Setenv cannot be used in a parallel test.
 //
 //	TestServeStopsCleanlyWhenContextIsCancelled — server_test.go
 //	TestServeLetsAnInFlightRequestFinish — shutdown_test.go
@@ -17,7 +23,7 @@ package webui
 // no longer exists. Giving each its own http.Client with its own Transport
 // (closed in a t.Cleanup) would let them run parallel; until that lands,
 // they stay serial. Nothing else in the package needs to be serial:
-// no test writes a package-level variable, sets an environment variable,
+// no other test writes a package-level variable, sets an environment variable,
 // changes the working directory, or shares a filesystem path, a fixed port,
 // or a git repository with another test.
 //

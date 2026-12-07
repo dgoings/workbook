@@ -227,11 +227,19 @@ jobs:
       # WORKBOOK_TEST_REQUIRE_CAPABILITIES turns a missing-capability skip into
       # a failure, and skipreport writes every skip to the job summary, so a
       # suite that quietly stopped covering something cannot report success.
+      #
+      # WORKBOOK_TEST_DESKTOP_LAYOUT holds the desktop board to its recording
+      # in internal/webui/testdata/desktop-layout. One runner is enough to
+      # catch a desktop layout change, and the comparison pins the color
+      # scheme and leaves out what follows the machine's fonts, so it does not
+      # depend on which runner that is; ubuntu-24.04 is the one with the
+      # shorter test run and the faster Chrome start.
       - name: Test
         if: steps.scope.outputs.code_changed == 'true' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15')
         shell: bash
         env:
           WORKBOOK_TEST_REQUIRE_CAPABILITIES: "1"
+          WORKBOOK_TEST_DESKTOP_LAYOUT: ${{ matrix.os == 'ubuntu-24.04' && '1' || '' }}
         run: |
           set -o pipefail
           go test ./... -json -timeout 75m | go run ./scripts/skipreport

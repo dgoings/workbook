@@ -1775,12 +1775,21 @@ func runRepositoryGit(ctx context.Context, timeout time.Duration, directory stri
 		return err
 	}
 	command.WaitDelay = commandWaitDelay
+	capture, err := captureOutput(command, true)
+	if err != nil {
+		return nil, 0, fmt.Errorf("git %s: %w", strings.Join(commandArgs, " "), err)
+	}
+	defer capture.close()
 	startedAt := time.Now()
-	output, err := command.CombinedOutput()
+	err = command.Run()
 	duration := time.Since(startedAt)
 	// Reap only once the duration is stamped: this duration is reported as a
 	// measurement, so the kill(2) must not be priced into it.
 	ReapProcessGroup(command.Process)
+	output, _, readErr := capture.read()
+	if err == nil {
+		err = readErr
+	}
 	if commandContext.Err() == context.DeadlineExceeded {
 		return nil, duration, fmt.Errorf("git %s timed out after %s", strings.Join(commandArgs, " "), timeout)
 	}

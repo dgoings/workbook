@@ -242,8 +242,10 @@ func (launch nodeLaunch) String() string {
 // (TestBrowserDriverStopsAPageThatNeverAnswersAtItsDeadline). browserCommand
 // is the command one browser launch runs, Chrome or a stand-in for a Chrome
 // that never comes up; startBrowser gives each launch its own deadline
-// (TestBrowserLaunchThatNeverComesUpFailsSayingSo).
-var guardedLaunchers = map[string]bool{"nodeCommandContext": true, "driveBrowser": true, "browserCommand": true}
+// (TestBrowserLaunchThatNeverComesUpFailsSayingSo). nodeVersion runs
+// `node --version` and nothing else, to choose the flags the driver's node
+// needs. All four run their process in testProcessEnvironment.
+var guardedLaunchers = map[string]bool{"nodeCommandContext": true, "driveBrowser": true, "browserCommand": true, "nodeVersion": true}
 
 func TestEveryClientProgramStartsBehindTheGuard(t *testing.T) {
 	t.Parallel()

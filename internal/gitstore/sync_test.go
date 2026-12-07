@@ -1141,11 +1141,16 @@ func TestSyncReusesFetchedTipsWithoutRepeatedInspection(t *testing.T) {
 			if got := countCommand(commands, "cat-file", "--batch"); got != 2 {
 				t.Fatalf("object batches = %d, want the tips and the published histories; commands = %v", got, commands)
 			}
-			if got := countCommand(commands, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", taskRefPrefix); got != 2 {
-				t.Fatalf("canonical ref enumerations = %d, want fetch planning plus final snapshot; commands = %v", got, commands)
+			// Fetch planning lists both task namespaces in one process, and
+			// the push phase takes one final snapshot of the canonical one.
+			if got := countCommand(commands, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", taskRefPrefix, remoteTaskRefPrefix); got != 1 {
+				t.Fatalf("canonical and tracking ref enumerations = %d, want 1 for fetch planning; commands = %v", got, commands)
 			}
-			if got := countCommand(commands, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", remoteTaskRefPrefix); got != 1 {
-				t.Fatalf("tracking ref enumerations = %d, want 1; commands = %v", got, commands)
+			if got := countCommand(commands, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", taskRefPrefix); got != 1 {
+				t.Fatalf("canonical ref enumerations = %d, want the final snapshot; commands = %v", got, commands)
+			}
+			if got := countCommand(commands, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", remoteTaskRefPrefix); got != 0 {
+				t.Fatalf("tracking-only ref enumerations = %d, want none beside the combined listing; commands = %v", got, commands)
 			}
 			if got := countCommand(commands, "ls-remote", "--refs", "origin", taskRefPrefix+"*"); got != 0 {
 				t.Fatalf("ls-remote commands = %d, want none when Sync reuses fetched tracking heads; commands = %v", got, commands)

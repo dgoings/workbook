@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -173,5 +174,44 @@ func TestResetCachesLeaveTheSyncLock(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].Name() != syncLockFilename {
 		t.Fatalf("left in %s: %v, want only %s", directory, entries, syncLockFilename)
+	}
+}
+
+// A status change's publication takes turns with the clone's other
+// synchronizations. A board publishes a status change inline while its own
+// watcher may be synchronizing the same clone, and both push the
+// configuration ref: without the lock the slower push found origin already at
+// the head it was sending and was refused, and the board warned that a change
+// origin already held had not been published.
+func TestPushConfigTakesTurnsWithOtherSynchronizations(t *testing.T) {
+	t.Parallel()
+	first, _, config := syncRepositories(t)
+	written := writeConfig(t, first, config, configOperations(renameOperation("ready", "todo"))...)
+	release := holdSyncLock(t, first.Root)
+	first.SyncNotices = io.Discard
+	first.syncLock.patience = time.Minute
+
+	type outcome struct {
+		result *SyncConfigResult
+		err    error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		result, err := first.PushConfig(context.Background(), config)
+		done <- outcome{result, err}
+	}()
+	select {
+	case got := <-done:
+		t.Fatalf("PushConfig() = %#v, %v while another synchronization held the lock", got.result, got.err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	release()
+	select {
+	case got := <-done:
+		if got.err != nil || got.result == nil || got.result.Status != SyncConfigPublished || got.result.Head != written.Head {
+			t.Fatalf("PushConfig() after the holder let go = %#v, %v; want the ledger published", got.result, got.err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("PushConfig() did not finish after the holder let go")
 	}
 }
