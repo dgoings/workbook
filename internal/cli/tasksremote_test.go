@@ -955,6 +955,61 @@ func TestTasksRemoteTasksOnlyFolderTwoMovesBehindNeedsOneSetup(t *testing.T) {
 	}
 }
 
+// A repoint stopped after it pointed the folder at the new place and before
+// its synchronization finished is finished by running the same command again,
+// and that run still reports movedFrom: it is the run that publishes the
+// folder's edits to the new place. The run after that is an ordinary rerun.
+func TestTasksRemoteTasksOnlyRepointFinishedAfterAnInterruptionReportsMovedFrom(t *testing.T) {
+	t.Parallel()
+	project := codeProject(t, testrepo.FormatSHA1)
+	folder := t.TempDir()
+	if code, stdout, stderr := run(t, folder, "setup", "--tasks-only", project.code); code != 0 {
+		t.Fatalf("setup --tasks-only before the move = (%d, %q, %q)", code, stdout, stderr)
+	}
+	cliGit(t, folder, "config", "user.name", "Board Server")
+	cliGit(t, folder, "config", "user.email", "board@example.test")
+	kept := cliCreateTask(t, folder, "Saved here and not yet published").ID
+	project.moveTasks(t)
+
+	// The new place refuses every push for now, so the repoint's
+	// synchronization stops after the folder already points there.
+	hook := filepath.Join(project.tasks, "hooks", "pre-receive")
+	testenv.WriteExecutable(t, hook, []byte("#!/bin/sh\necho 'not now' >&2\nexit 1\n"))
+	type setupTasksOnlyReport struct {
+		TasksOnly struct {
+			Remote    string   `json:"remote"`
+			Changed   []string `json:"changed"`
+			MovedFrom string   `json:"movedFrom"`
+		} `json:"tasksOnly"`
+	}
+	if code, stdout, stderr := run(t, folder, "setup", "--tasks-only", project.tasks, "--json"); code == 0 {
+		t.Fatalf("repoint with the new place refusing pushes = (%d, %q, %q), want a failure", code, stdout, stderr)
+	}
+	if got := strings.TrimSpace(cliGitOutput(t, folder, "config", "remote.origin.url")); got != project.tasks {
+		t.Fatalf("origin after the stopped repoint = %q, want %q", got, project.tasks)
+	}
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+
+	for round, wantMovedFrom := range []string{project.code, ""} {
+		code, stdout, stderr := run(t, folder, "setup", "--tasks-only", project.tasks, "--json")
+		if code != 0 {
+			t.Fatalf("setup round %d after the stopped repoint = (%d, %q, %q)", round, code, stdout, stderr)
+		}
+		var setup setupTasksOnlyReport
+		if err := json.Unmarshal(assertJSONResult(t, stdout, "setup").Data, &setup); err != nil {
+			t.Fatal(err)
+		}
+		if setup.TasksOnly.Remote != project.tasks || setup.TasksOnly.MovedFrom != wantMovedFrom || len(setup.TasksOnly.Changed) != 0 {
+			t.Fatalf("setup round %d tasksOnly = %+v, want movedFrom %q and nothing changed", round, setup.TasksOnly, wantMovedFrom)
+		}
+	}
+	if cliGitOutputAllowingMissing(t, project.tasks, "refs/workbook/tasks/"+kept) == "" {
+		t.Fatalf("the new place lacks %s, saved in the folder before the move", kept)
+	}
+}
+
 // A second move, from the tasks repository to a third one, is the same
 // procedure: config set names the place the tasks are now as the source,
 // move-tasks with no --from finds them by following origin's marker, and a

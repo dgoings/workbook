@@ -45,6 +45,13 @@ const (
 	// tasks-only folder fetches points at code, so no tag could follow one,
 	// but the setting says so for anybody reading the folder's configuration.
 	tasksOnlyTagOption = "--no-tags"
+
+	// tasksOnlyMovedFromSetting holds, from the moment a repoint changes the
+	// folder's origin URL until a synchronization with the new place
+	// completes, the address the folder was repointed from. A run that
+	// finishes a repoint stopped before then reports it as movedFrom, because
+	// that run is the one that publishes the folder's edits to the new place.
+	tasksOnlyMovedFromSetting = "workbook.tasksOnlyMovedFrom"
 )
 
 // TasksOnlyFolder reports what preparing a tasks-only folder did.
@@ -64,7 +71,9 @@ type TasksOnlyFolder struct {
 	Restored []string
 	// MovedFrom is the origin URL this run repointed the folder from, because
 	// the markers lead from there to Remote, however many moves on
-	// (tasksOnlyMoveTargets). It is empty for every other run.
+	// (tasksOnlyMoveTargets), or that a repoint stopped before its
+	// synchronization completed did (tasksOnlyMovedFromSetting). It is empty
+	// for every other run.
 	MovedFrom string
 }
 
@@ -180,6 +189,12 @@ func PrepareTasksOnlyFolder(ctx context.Context, dir, remoteURL, key string) (Ta
 					}
 				}
 			}
+			if folder.MovedFrom == "" && current == remoteURL {
+				folder.MovedFrom, err = gitConfigValue(ctx, gitPath, existing, tasksOnlyMovedFromSetting)
+				if err != nil {
+					return folder, err
+				}
+			}
 			if current != "" && current != remoteURL {
 				return folder, core.Errorf(core.CategoryValidation,
 					"%s is a tasks-only folder for %s, not %s; if %s is the same repository under another spelling, or the repository has moved, run git config remote.origin.url %s in this folder and run this again; otherwise set up %s in another empty folder",
@@ -234,6 +249,13 @@ func PrepareTasksOnlyFolder(ctx context.Context, dir, remoteURL, key string) (Ta
 		}
 	}
 	folder.Root = existing
+	if folder.MovedFrom != "" {
+		// Before the URL, so a run stopped at any point after the URL
+		// changes leaves the address it was repointed from.
+		if _, _, err := ensureGitSetting(ctx, gitPath, existing, tasksOnlyMovedFromSetting, folder.MovedFrom, false); err != nil {
+			return folder, err
+		}
+	}
 
 	settings := []struct {
 		name  string
@@ -291,6 +313,23 @@ func tasksOnlyMoveTargets(ctx context.Context, root string) ([]string, error) {
 	return path.Places, nil
 }
 
+// FinishTasksOnlyRepoint forgets the address a repoint recorded it moved the
+// folder from, once a synchronization with the new place has completed.
+func (r *Repository) FinishTasksOnlyRepoint(ctx context.Context) error {
+	gitPath, err := r.resolvedGitPath()
+	if err != nil {
+		return err
+	}
+	value, err := gitConfigValue(ctx, gitPath, r.Root, tasksOnlyMovedFromSetting)
+	if err != nil || value == "" {
+		return err
+	}
+	if _, err := runGit(ctx, gitPath, r.Root, nil, "config", "--local", "--unset-all", tasksOnlyMovedFromSetting); err != nil {
+		return core.Wrap(core.CategoryOperational, "cannot record that the folder's repoint finished", err)
+	}
+	return nil
+}
+
 // RestoreTasksOnlySettings puts back any tasks-only setting somebody changed
 // in an already marked folder, keeping its origin URL. It is what a plain
 // `workbook setup` in a tasks-only folder runs, so the one bootstrap command
@@ -311,6 +350,10 @@ func (r *Repository) RestoreTasksOnlySettings(ctx context.Context) (TasksOnlyFol
 		// with no URL would create half of one; only the command that names
 		// the remote can finish the folder.
 		return folder, tasksOnlyFolderWithoutRemote(r.Root)
+	}
+	folder.MovedFrom, err = gitConfigValue(ctx, gitPath, r.Root, tasksOnlyMovedFromSetting)
+	if err != nil {
+		return folder, err
 	}
 	settings := []struct {
 		name  string

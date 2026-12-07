@@ -284,7 +284,11 @@ because no documentation is installed:
 
 `initialized` is true only for the run that made the folder a Git folder.
 `movedFrom`, present only on the run that repointed a folder after a move, is
-the address it used before.
+the address it used before. A repoint stopped after it changed the address and
+before its synchronization completed keeps that address in the folder's own
+Git setting `workbook.tasksOnlyMovedFrom`, so the run that finishes it, plain
+`workbook setup` included, reports `movedFrom` too; a completed
+synchronization removes the setting.
 `changed` names each Git setting the run wrote, and is `[]` on a rerun that
 changed nothing. `actor` is the address edits will be recorded under, or `""`.
 `unavailable` lists the commands that refuse in this folder. The text report
