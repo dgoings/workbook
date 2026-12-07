@@ -855,7 +855,8 @@ not a format change, and is not done yet.
 
 A sync watcher, including the one a board runs, keeps in memory each conflict
 its rounds meet until the next command on the task reports it. The conflict
-names its parked ref, and the held entry lasts only while that ref does: a
+names its parked ref and the commit parked there, and the held entry lasts only
+while that ref holds that commit (names are reused once dismissed): a
 dismissal on the board deletes the ref and nothing else, and both the command
 and the watcher read the ref rather than waiting for a message from whoever
 dismissed it. That was chosen over having the board clear the watcher's memory

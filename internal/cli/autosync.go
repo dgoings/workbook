@@ -223,7 +223,7 @@ func (session *taskSession) probeWatcher(ctx context.Context) {
 	// refused for it.
 	for _, entry := range status.Conflicts {
 		if entry.ParkedRef != "" {
-			parked, err := session.repository.HasParkedRef(ctx, session.config, entry.TaskID, entry.ParkedRef)
+			parked, err := session.repository.ParkedRefHolds(ctx, session.config, entry.TaskID, entry.ParkedRef, entry.Parked)
 			if err == nil && !parked {
 				session.acknowledge(entry.Conflict)
 				continue
@@ -284,6 +284,15 @@ func (session *taskSession) acknowledge(conflict core.Conflict) {
 		return
 	}
 	defer client.Close()
+	// The entry read from the watcher is named exactly, so a conflict a round
+	// recorded on the task after this command read the set is not dropped
+	// with it, unreported.
+	for _, entry := range session.watcher.Conflicts {
+		if entry.TaskID == conflict.TaskID {
+			_ = client.AcknowledgeEntry(entry)
+			return
+		}
+	}
 	_ = client.Acknowledge(conflict.TaskID)
 }
 

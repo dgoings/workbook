@@ -38,6 +38,10 @@ type Conflict struct {
 	// it go once this ref is gone: deleting it is how a person says, on the
 	// board, that the set-aside edit is dealt with.
 	ParkedRef string `json:"parkedRef,omitempty"`
+	// Parked is the commit ParkedRef was created at. Parked ref names are
+	// reused once a ref is dismissed, so the name alone does not say the ref
+	// still holds this conflict's edit; the name and the commit together do.
+	Parked string `json:"parked,omitempty"`
 }
 
 // conflictRemote is the remote a conflict's wording names.

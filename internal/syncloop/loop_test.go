@@ -311,6 +311,89 @@ func TestConflictEntryExpiresWhenItsParkedRefIsDismissed(t *testing.T) {
 	}
 }
 
+// A command reads the held set, decides, and acknowledges on a second
+// connection. A round that replaces the task's conflict in between records one
+// nobody has seen, and the acknowledgement of the one that was read must not
+// drop it.
+func TestAcknowledgementOfAReplacedConflictKeepsTheNewOne(t *testing.T) {
+	const taskID = "WB-01K0M6B8A4FTT8C39MXXYTW7D1"
+	set := newConflictSet()
+	seen := ConflictEntry{
+		Conflict: core.Conflict{TaskID: taskID, Type: core.ConflictDescription,
+			ParkedRef: "refs/workbook/reconciled/" + taskID + "/0", Parked: "parked-a"},
+		Head: "head-1",
+	}
+	set.add(seen)
+	replacement := ConflictEntry{
+		Conflict: core.Conflict{TaskID: taskID, Type: core.ConflictDescription,
+			ParkedRef: "refs/workbook/reconciled/" + taskID + "/0", Parked: "parked-b"},
+		Head: "head-2",
+	}
+	set.add(replacement)
+
+	key := seen.Key()
+	if set.acknowledge(taskID, &key) {
+		t.Fatal("acknowledging the conflict that was read dropped the one that replaced it")
+	}
+	if held := set.list(); len(held) != 1 || held[0].Parked != "parked-b" {
+		t.Fatalf("held = %#v, want the replacement", held)
+	}
+	key = replacement.Key()
+	if !set.acknowledge(taskID, &key) || len(set.list()) != 0 {
+		t.Fatalf("acknowledging the held conflict itself left %#v", set.list())
+	}
+
+	// A command from before acknowledgements named their entry sends the
+	// task alone, and drops whatever the task holds, as it always did.
+	set.add(seen)
+	if !set.acknowledge(taskID, nil) || len(set.list()) != 0 {
+		t.Fatalf("a task-only acknowledgement left %#v", set.list())
+	}
+}
+
+// The same holds across the socket: an acknowledgement naming an entry the
+// task no longer holds leaves the task's current conflict for the next command.
+func TestWatcherKeepsAConflictRecordedAfterTheAcknowledgedOneWasRead(t *testing.T) {
+	const taskID = "WB-01K0M6B8A4FTT8C39MXXYTW7D1"
+	syncer := &fakeSyncer{
+		origin: true,
+		heads:  map[string]string{taskID: "head-1"},
+		conflicts: []core.Conflict{{TaskID: taskID, Type: core.ConflictDescription, Description: &core.DescriptionConflict{},
+			ParkedRef: "refs/workbook/reconciled/" + taskID + "/0", Parked: "parked-a"}},
+	}
+	directory, output := startWatcher(t, syncer, func(options *Options) {
+		options.Interval = time.Hour
+		options.Quiet = 10 * time.Millisecond
+	})
+	waitForOutput(t, output, ReadyPrefix)
+	waitForPublished(t, syncer, 1)
+	read := readStatus(t, directory).Conflicts
+	if len(read) != 1 {
+		t.Fatalf("held = %#v, want one", read)
+	}
+
+	// A round meets a new conflict on the task before the acknowledgement.
+	syncer.setHead(taskID, "head-2")
+	syncer.setConflicts([]core.Conflict{{TaskID: taskID, Type: core.ConflictDescription, Description: &core.DescriptionConflict{},
+		ParkedRef: "refs/workbook/reconciled/" + taskID + "/1", Parked: "parked-b"}})
+	nudge(t, directory)
+	waitForPublished(t, syncer, 2)
+
+	client, err := Dial(directory, probeDeadline)
+	if err != nil {
+		t.Fatalf("Dial() error = %v", err)
+	}
+	if err := client.AcknowledgeEntry(read[0]); err != nil {
+		t.Fatalf("AcknowledgeEntry() error = %v", err)
+	}
+	client.Close()
+
+	held := readStatus(t, directory).Conflicts
+	if len(held) != 1 || held[0].Parked != "parked-b" {
+		t.Fatalf("held after acknowledging the replaced conflict = %#v, want the new one", held)
+	}
+}
+
 func TestAcknowledgementRemovesOneConflict(t *testing.T) {
 	const reported = "WB-01K0M6B8A4FTT8C39MXXYTW7D1"
 	const other = "WB-01K0M6B8A4FTT8C39MXXYTW7D2"
@@ -729,8 +812,8 @@ func (f *fakeSyncer) InspectTaskHead(_ context.Context, _ core.ProjectConfig, ta
 	return gitstore.TaskHead{TaskID: taskID, ObjectID: head}, true, nil
 }
 
-// HasParkedRef reports every parked ref present until dismiss removes it.
-func (f *fakeSyncer) HasParkedRef(_ context.Context, _ core.ProjectConfig, _, name string) (bool, error) {
+// ParkedRefHolds reports every parked ref present until dismiss removes it.
+func (f *fakeSyncer) ParkedRefHolds(_ context.Context, _ core.ProjectConfig, _, name, _ string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return !f.dismissed[name], nil

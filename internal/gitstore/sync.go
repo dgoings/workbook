@@ -841,8 +841,9 @@ func (r *Repository) fetch(
 		}
 		if outcome.Conflict != nil {
 			conflict := *outcome.Conflict
-			if outcome.Update != nil {
+			if outcome.Update != nil && outcome.Update.ParkedRef != "" {
 				conflict.ParkedRef = outcome.Update.ParkedRef
+				conflict.Parked = outcome.Update.ParkedHead
 			}
 			result.Conflicts = append(result.Conflicts, conflict)
 		}
@@ -886,11 +887,20 @@ func (r *Repository) fetch(
 		if outcome.Conflict != nil {
 			conflict := *outcome.Conflict
 			conflict.ParkedRef = outcome.ParkedRef
+			conflict.Parked = outcome.Parked
 			result.Conflicts = append(result.Conflicts, conflict)
 		}
 	}
 
 	if err := r.updateCanonicalRefsFromValidated(ctx, config, canonicalRefs, updates); err != nil {
+		// The conflicts name the parked refs this transaction would have
+		// created. It created none, so a conflict must not point anyone, or a
+		// watcher deciding whether the edit is still parked, at a ref that was
+		// never written.
+		for index := range result.Conflicts {
+			result.Conflicts[index].ParkedRef = ""
+			result.Conflicts[index].Parked = ""
+		}
 		result.Tasks = sortedSyncOutcomes(state.Outcomes)
 		result, err = failedSyncPhase(result, "fetch failed before completion", err)
 		return state, result, err

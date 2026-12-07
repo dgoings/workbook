@@ -113,7 +113,7 @@ func (s *server) handle(_ context.Context, conn net.Conn) {
 		s.wake()
 		s.reply(conn, response{OK: true})
 	case message.Ack != nil:
-		s.conflicts.acknowledge(message.Ack.TaskID)
+		s.conflicts.acknowledge(message.Ack.TaskID, message.Ack.Entry)
 		s.reply(conn, response{OK: true})
 	default:
 		s.reply(conn, response{Error: "request names no command"})

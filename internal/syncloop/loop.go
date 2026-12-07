@@ -45,7 +45,7 @@ type Syncer interface {
 	PruneParkedRefs(context.Context, core.ProjectConfig) (int, error)
 	PruneParkedConfigRefs(context.Context) (int, error)
 	InspectTaskHead(context.Context, core.ProjectConfig, string) (gitstore.TaskHead, bool, error)
-	HasParkedRef(ctx context.Context, config core.ProjectConfig, taskID, name string) (bool, error)
+	ParkedRefHolds(ctx context.Context, config core.ProjectConfig, taskID, name, commit string) (bool, error)
 	HasTasksRemote(context.Context) bool
 	PublicationWarnings() []core.Warning
 }
@@ -382,7 +382,7 @@ func (l *loop) expireConflicts(ctx context.Context) {
 		if entry.ParkedRef == "" {
 			continue
 		}
-		if parked, err := l.options.Repository.HasParkedRef(ctx, l.options.Config, entry.TaskID, entry.ParkedRef); err == nil && !parked {
+		if parked, err := l.options.Repository.ParkedRefHolds(ctx, l.options.Config, entry.TaskID, entry.ParkedRef, entry.Parked); err == nil && !parked {
 			moved = append(moved, entry)
 		}
 	}
