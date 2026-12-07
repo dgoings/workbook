@@ -3,6 +3,7 @@ package projection
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -206,5 +207,59 @@ func TestOpenRemovesOnlyStaleUnlockedTemporaryCaches(t *testing.T) {
 	defer store.Close()
 	if got, want := temporaryCacheFiles(t, cachePath), []string{filepath.Base(recent)}; strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("temporary cache files after open = %v, want %v", got, want)
+	}
+}
+
+// A cleanup in the process that is running a rebuild never removes that
+// rebuild's files, even where the operating system would grant it the lock
+// (flock on Linux NFS is per process).
+func TestCleanupKeepsThisProcessesOwnRunningRebuild(t *testing.T) {
+	t.Parallel()
+	cachePath := filepath.Join(t.TempDir(), cacheFilename)
+	temporary, err := createTemporaryCache(cachePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer temporary.discard()
+	removeAbandonedTemporaryCaches(cachePath)
+	for _, path := range []string{temporary.path, temporary.lockPath} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("cleanup removed %s of this process's own running rebuild: %v", path, err)
+		}
+	}
+	temporary.discard()
+	if left := temporaryCacheFiles(t, cachePath); len(left) != 0 {
+		t.Fatalf("files left after discard: %v", left)
+	}
+}
+
+// Where the file system cannot lock files, a rebuild still runs: it builds
+// without a lock, as releases before the lock did, instead of failing. Any
+// other locking error is reported as itself.
+//
+// Serial: it replaces temporaryLockCreator, which every rebuild in this
+// package reads (see main_test.go).
+func TestRebuildWithoutFileLockingFallsBackToAnUnlockedTemporary(t *testing.T) {
+	cachePath := filepath.Join(t.TempDir(), cacheFilename)
+	previous := temporaryLockCreator
+	t.Cleanup(func() { temporaryLockCreator = previous })
+
+	temporaryLockCreator = func(string) (*os.File, error) { return nil, errTemporaryLockUnsupported }
+	store, err := openStore(context.Background(), &countingHeadSource{}, testConfig(), cachePath)
+	if err != nil {
+		t.Fatalf("openStore() error = %v", err)
+	}
+	defer store.Close()
+	if _, err := store.Rebuild(context.Background()); err != nil {
+		t.Fatalf("Rebuild() without file locking error = %v", err)
+	}
+	if left := temporaryCacheFiles(t, cachePath); len(left) != 0 {
+		t.Fatalf("files left after an unlocked rebuild: %v", left)
+	}
+
+	failure := errors.New("disk on fire")
+	temporaryLockCreator = func(string) (*os.File, error) { return nil, failure }
+	if _, err := store.Rebuild(context.Background()); !errors.Is(err, failure) {
+		t.Fatalf("Rebuild() with a failing lock error = %v, want it to wrap %v", err, failure)
 	}
 }

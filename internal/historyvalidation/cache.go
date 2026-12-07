@@ -176,6 +176,8 @@ func OpenCache(ctx context.Context, commonGitDir string, config core.ProjectConf
 		return nil, cacheError("create validation cache directory", err)
 	}
 
+	removeAbandonedTemporaryDatabasesIfIdle(filepath.Dir(path))
+
 	db, usable, err := openUsableDatabase(ctx, path, config.ProjectID)
 	if err != nil {
 		return nil, err
@@ -722,15 +724,14 @@ func openUsableDatabase(ctx context.Context, path, projectID string) (*sql.DB, b
 	return nil, false, nil
 }
 
-// removeAbandonedTemporaryDatabases removes the temporary databases earlier
-// builds left behind. Only the holder of the initialization lock builds, so
-// with that lock held every temporary file is one whose build was killed.
-func removeAbandonedTemporaryDatabases(dir string) {
+// abandonedTemporaryDatabases lists the temporary database files in dir.
+func abandonedTemporaryDatabases(dir string) []string {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return
+		return nil
 	}
 	prefix := "." + cacheFilename + "-"
+	var paths []string
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasPrefix(name, prefix) {
@@ -738,11 +739,41 @@ func removeAbandonedTemporaryDatabases(dir string) {
 		}
 		for _, suffix := range []string{".tmp", ".tmp-journal", ".tmp-wal", ".tmp-shm"} {
 			if strings.HasSuffix(name, suffix) {
-				_ = os.Remove(filepath.Join(dir, name))
+				paths = append(paths, filepath.Join(dir, name))
 				break
 			}
 		}
 	}
+	return paths
+}
+
+// removeAbandonedTemporaryDatabases removes the temporary databases earlier
+// builds left behind. Only the holder of the initialization lock builds, so
+// with that lock held every temporary file is one whose build was killed.
+func removeAbandonedTemporaryDatabases(dir string) {
+	for _, path := range abandonedTemporaryDatabases(dir) {
+		_ = os.Remove(path)
+	}
+}
+
+// removeAbandonedTemporaryDatabasesIfIdle removes leftover temporary
+// databases on any open, not only on the next build, which may never come
+// while the cache stays usable. It takes the initialization lock only if no
+// build holds it, trying once: a context that is already done makes
+// acquireInitializationLock give up after its first attempt. With a build
+// running, the leftovers wait for a later open.
+func removeAbandonedTemporaryDatabasesIfIdle(dir string) {
+	if len(abandonedTemporaryDatabases(dir)) == 0 {
+		return
+	}
+	once, cancel := context.WithCancel(context.Background())
+	cancel()
+	lock, err := acquireInitializationLock(once, filepath.Join(dir, initializationLockFilename))
+	if err != nil {
+		return
+	}
+	defer releaseInitializationLock(lock)
+	removeAbandonedTemporaryDatabases(dir)
 }
 
 // rebuildDatabase must be called with the initialization lock held.

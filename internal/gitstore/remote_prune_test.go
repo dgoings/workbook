@@ -110,6 +110,16 @@ func TestRemotePruneDuringPushLeavesTaskRefOnMissingCommit(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "not our ref") {
 				t.Fatalf("second Sync() against the broken remote error = %v, want the fetch to fail with \"not our ref\"", err)
 			}
+			if _, err := second.Fetch(ctx, config); err == nil || !strings.Contains(err.Error(), "not our ref") {
+				t.Fatalf("second Fetch() against the broken remote error = %v, want \"not our ref\"", err)
+			}
+			other := createSyncTask(t, second, config, "Created while the remote is broken")
+			// A push of anything, even a task the remote has never seen, is
+			// refused: receive-pack's connectivity check walks every ref,
+			// and the broken one names an object it cannot read.
+			if _, err := second.Push(ctx, config); err == nil || !strings.Contains(err.Error(), "missing necessary objects") {
+				t.Fatalf("second Push() of a new task against the broken remote error = %v, want \"missing necessary objects\"", err)
+			}
 
 			// The repair docs/hosting.md gives: delete the broken ref at the
 			// remote, then sync from a clone that still holds the commit.
@@ -126,6 +136,42 @@ func TestRemotePruneDuringPushLeavesTaskRefOnMissingCommit(t *testing.T) {
 			if got := refValue(t, second, ref); got != head {
 				t.Fatalf("second %s after the repair = %s, want %s", ref, got, head)
 			}
+			if got, want := remoteRefValue(t, second, taskRefPrefix+other.ID), refValue(t, second, taskRefPrefix+other.ID); got != want {
+				t.Fatalf("task created during the outage at the remote = %s, want %s", got, want)
+			}
 		})
+	}
+}
+
+// Workbook's own pushes start no automatic maintenance in the clone, as its
+// fetches already do with --no-auto-maintenance, and pass that setting in the
+// environment so the command line is unchanged. Git 2.54 drops its
+// maintenance lock when a maintenance run detaches to the background (fixed
+// in Git 2.55.0), so with the watcher and every command pushing from the same
+// object store, each push's maintenance could run beside the others. The
+// user's own Git commands still run maintenance as configured.
+func TestPushEnvironmentDisablesAutomaticMaintenance(t *testing.T) {
+	t.Parallel()
+	got := strings.Join(pushConfigEnvironment([]string{"HOME=/h"}, nil, []string{"push", "--porcelain", "origin", "a:b"}), " ")
+	if want := "GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false GIT_CONFIG_COUNT=1"; got != want {
+		t.Fatalf("push environment = %q, want %q", got, want)
+	}
+	// Configuration the caller already passes this way is kept.
+	got = strings.Join(pushConfigEnvironment([]string{"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=a.b", "GIT_CONFIG_VALUE_0=c"}, nil, []string{"push"}), " ")
+	if want := "GIT_CONFIG_KEY_2=maintenance.auto GIT_CONFIG_VALUE_2=false GIT_CONFIG_COUNT=3"; got != want {
+		t.Fatalf("push environment after two entries = %q, want %q", got, want)
+	}
+	if got := pushConfigEnvironment(nil, nil, []string{"rev-parse", "HEAD"}); got != nil {
+		t.Fatalf("rev-parse environment = %q, want none", got)
+	}
+
+	// And Git reads it: a push with it reports maintenance.auto off.
+	first, _, _ := syncRepositories(t)
+	syncGit(t, first.Root, "config", "maintenance.auto", "true")
+	command := exec.Command("git", "-C", first.Root, "config", "--get", "maintenance.auto")
+	command.Env = gitEnvironment(os.Environ(), pushConfigEnvironment(os.Environ(), nil, []string{"push"}))
+	output, err := command.Output()
+	if err != nil || strings.TrimSpace(string(output)) != "false" {
+		t.Fatalf("git config maintenance.auto under the push environment = %q, %v; want false", output, err)
 	}
 }

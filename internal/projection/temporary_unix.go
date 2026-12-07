@@ -12,6 +12,9 @@ import (
 // moment between its creation and its locking, so the caller tries a new name.
 var errTemporaryLockLost = errors.New("temporary cache lock removed before it was taken")
 
+// errTemporaryLockUnsupported reports a file system that cannot lock files.
+var errTemporaryLockUnsupported = errors.New("file system does not support locking")
+
 // createTemporaryLock creates lockPath and takes flock(2) on it.
 //
 // flock(2) belongs to the open file and is released when the holder exits,
@@ -24,10 +27,18 @@ func createTemporaryLock(lockPath string) (*os.File, error) {
 		return nil, err
 	}
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		// A cleanup holds it, having found it unlocked; it is about to
-		// remove it.
+		_ = os.Remove(lockPath)
 		_ = lock.Close()
-		return nil, errTemporaryLockLost
+		switch {
+		case errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN):
+			// A cleanup holds it, having found it unlocked; it is
+			// about to remove it.
+			return nil, errTemporaryLockLost
+		case lockingUnsupported(err):
+			return nil, errTemporaryLockUnsupported
+		default:
+			return nil, &os.PathError{Op: "flock", Path: lockPath, Err: err}
+		}
 	}
 	if !sameOpenFile(lock, lockPath) {
 		// A cleanup took and removed it before this process locked it.
@@ -60,6 +71,13 @@ func lockAbandonedTemporary(lockPath string) (*os.File, bool) {
 func releaseTemporaryLock(lock *os.File, lockPath string) {
 	_ = os.Remove(lockPath)
 	_ = lock.Close()
+}
+
+// lockingUnsupported reports the flock(2) errors of a file system that has no
+// locking, such as some network and FUSE file systems.
+func lockingUnsupported(err error) bool {
+	return errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP) ||
+		errors.Is(err, syscall.ENOLCK) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOSYS)
 }
 
 func sameOpenFile(file *os.File, path string) bool {

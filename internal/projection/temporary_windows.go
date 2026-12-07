@@ -13,6 +13,9 @@ import (
 // and taking it are one call; it exists so the shared code compiles.
 var errTemporaryLockLost = errors.New("temporary cache lock removed before it was taken")
 
+// errTemporaryLockUnsupported is never returned on Windows either.
+var errTemporaryLockUnsupported = errors.New("file system does not support locking")
+
 // Windows has no flock(2). A file opened with a share mode of zero cannot be
 // opened by anyone else, and the kernel drops that claim when the handle
 // closes, including when the holder crashes, so the open itself is the lock,

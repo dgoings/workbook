@@ -1630,6 +1630,12 @@ rebuild still running in another process is filling (see
 
 ## Explicit task sharing
 
+Workbook's own `git fetch` and `git push` start no automatic Git maintenance
+in the clone (`--no-auto-maintenance`, and `maintenance.auto=false` for the
+push); your own Git commands still run it as configured. See
+[A bare repository you host yourself](hosting.md#a-bare-repository-you-host-yourself)
+for why.
+
 `workbook fetch` downloads `refs/workbook/tasks/*` from `origin` into
 `refs/workbook/remotes/origin/tasks/*`, and `refs/workbook/project` into
 `refs/workbook/remotes/origin/project`, in one `git fetch`. The project identity

@@ -913,6 +913,13 @@ cleanup of its own, so every open of the cache removes the temporary files
 whose lock nobody holds, together with their SQLite journals. The operating
 system releases the lock when its holder dies, so a rebuild still running in
 another process, such as the sync watcher or `workbook serve`, keeps its files.
+Within one process, a rebuild's files are also skipped by name, whatever the
+lock says: on Linux NFS `flock(2)` is emulated with per-process locks, so a
+second open in the same process (a long-running `workbook serve` or watcher)
+would otherwise be granted the lock of its own running rebuild. Between
+processes the lock works on NFS as elsewhere. Where the file system refuses
+locks altogether, a rebuild builds without one, as before, and its file is
+then treated as a lock-less one below.
 A temporary database with no lock file beside it was left by an earlier
 release, which wrote none; it is removed once none of its files has changed for
 an hour, since that release may still be running. The history validation cache

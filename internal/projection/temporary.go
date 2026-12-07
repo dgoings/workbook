@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -52,7 +53,9 @@ type temporaryCache struct {
 }
 
 // createTemporaryCache creates an empty temporary database beside cachePath,
-// locked as in use by this process until release or discard.
+// locked as in use by this process until release or discard. Where the file
+// system cannot lock files at all, the database is created without a lock, as
+// releases before this one did, and is then removed only once stale.
 func createTemporaryCache(cachePath string) (*temporaryCache, error) {
 	dir := filepath.Dir(cachePath)
 	var lastErr error
@@ -63,18 +66,22 @@ func createTemporaryCache(cachePath string) (*temporaryCache, error) {
 		}
 		stem := filepath.Join(dir, "."+filepath.Base(cachePath)+"-"+hex.EncodeToString(suffix))
 		lockPath := stem + temporaryLockSuffix
-		lock, err := createTemporaryLock(lockPath)
-		if err != nil {
-			if errors.Is(err, errTemporaryLockLost) || errors.Is(err, fs.ErrExist) {
-				lastErr = err
-				continue
-			}
+		lock, err := temporaryLockCreator(lockPath)
+		switch {
+		case err == nil:
+			heldTemporaryLocks.add(lockPath)
+		case errors.Is(err, errTemporaryLockUnsupported):
+			lock, lockPath = nil, ""
+		case errors.Is(err, errTemporaryLockLost) || errors.Is(err, fs.ErrExist):
+			lastErr = err
+			continue
+		default:
 			return nil, err
 		}
 		path := stem + temporaryDatabaseSuffix
 		file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {
-			releaseTemporaryLock(lock, lockPath)
+			releaseHeldTemporaryLock(lock, lockPath)
 			if errors.Is(err, fs.ErrExist) {
 				lastErr = err
 				continue
@@ -83,7 +90,7 @@ func createTemporaryCache(cachePath string) (*temporaryCache, error) {
 		}
 		if err := file.Close(); err != nil {
 			_ = os.Remove(path)
-			releaseTemporaryLock(lock, lockPath)
+			releaseHeldTemporaryLock(lock, lockPath)
 			return nil, err
 		}
 		return &temporaryCache{path: path, lockPath: lockPath, lock: lock}, nil
@@ -91,12 +98,55 @@ func createTemporaryCache(cachePath string) (*temporaryCache, error) {
 	return nil, lastErr
 }
 
+// temporaryLockCreator is createTemporaryLock, replaceable by tests.
+var temporaryLockCreator = createTemporaryLock
+
+// heldTemporaryLocks names the locks this process holds. A cleanup in this
+// process never takes one of them, whatever the operating system says: where
+// locks belong to a process rather than to an open file, as flock(2) does on
+// Linux NFS, a second open in the same process would otherwise be granted the
+// lock and remove a rebuild this process is still running.
+var heldTemporaryLocks = &lockRegistry{held: make(map[string]struct{})}
+
+type lockRegistry struct {
+	mu   sync.Mutex
+	held map[string]struct{}
+}
+
+func (r *lockRegistry) add(path string) {
+	r.mu.Lock()
+	r.held[path] = struct{}{}
+	r.mu.Unlock()
+}
+
+func (r *lockRegistry) remove(path string) {
+	r.mu.Lock()
+	delete(r.held, path)
+	r.mu.Unlock()
+}
+
+func (r *lockRegistry) contains(path string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.held[path]
+	return ok
+}
+
+// releaseHeldTemporaryLock releases a lock this process created, if any.
+func releaseHeldTemporaryLock(lock *os.File, lockPath string) {
+	if lock == nil {
+		return
+	}
+	releaseTemporaryLock(lock, lockPath)
+	heldTemporaryLocks.remove(lockPath)
+}
+
 // release gives up the lock once the database has been renamed into place.
 func (c *temporaryCache) release() {
 	if c == nil || c.lock == nil {
 		return
 	}
-	releaseTemporaryLock(c.lock, c.lockPath)
+	releaseHeldTemporaryLock(c.lock, c.lockPath)
 	c.lock = nil
 }
 
@@ -161,6 +211,9 @@ func removeAbandonedTemporaryCaches(cachePath string) {
 			continue
 		}
 		lockPath := filepath.Join(dir, stem+temporaryLockSuffix)
+		if heldTemporaryLocks.contains(lockPath) {
+			continue
+		}
 		lock, ok := lockAbandonedTemporary(lockPath)
 		if !ok {
 			continue
