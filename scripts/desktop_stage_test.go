@@ -1,11 +1,14 @@
 package scripts_test
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/dgoings/workbook/internal/testenv"
 )
 
 // The desktop app stages the CLI it bundles with this script. In-tree it builds
@@ -232,23 +235,76 @@ func TestDesktopStageCrossCompilesAndSkipsTheBanner(t *testing.T) {
 	}
 }
 
-func TestDesktopStageNamesAWindowsBinary(t *testing.T) {
-	t.Parallel()
+// fakeGoForStage stands in for the toolchain, so the stage script and the
+// install.sh it calls run as written while nothing is compiled. It answers the
+// two `go env` questions the script asks, and `go build` writes the target it
+// was given to the -o path. Anything else fails the stage.
+func fakeGoForStage(t *testing.T) string {
+	t.Helper()
+	directory := t.TempDir()
+	script := `#!/bin/sh
+case "$1 ${2:-}" in
+	"env GOHOSTOS") echo linux; exit 0 ;;
+	"env GOHOSTARCH") echo amd64; exit 0 ;;
+esac
+if [ "$1" = build ]; then
+	while [ "$#" -gt 1 ]; do
+		if [ "$1" = -o ]; then
+			printf '%s/%s' "${GOOS:-}" "${GOARCH:-}" > "$2"
+			exit 0
+		fi
+		shift
+	done
+fi
+echo "unsupported go invocation: $*" >&2
+exit 2
+`
+	testenv.WriteExecutable(t, filepath.Join(directory, "go"), []byte(script))
+	return directory
+}
+
+// stageForWindows runs the stage script for windows/amd64 and checks the name
+// it staged under, returning the staged binary's contents.
+func stageForWindows(t *testing.T, environment []string) []byte {
+	t.Helper()
 	root, script := desktopStagePaths(t)
 	output := t.TempDir()
 	command := exec.Command(script, output)
 	command.Dir = root
-	command.Env = append(os.Environ(), "WORKBOOK_REPO=", "WORKBOOK_REF=", "GOOS=windows", "GOARCH=amd64")
+	command.Env = environmentWithValues(environment, "WORKBOOK_REPO=", "WORKBOOK_REF=", "GOOS=windows", "GOARCH=amd64")
 	combined, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("stage: %v\n%s", err, combined)
 	}
-	if _, err := os.Stat(filepath.Join(output, "workbook.exe")); err != nil {
-		t.Fatalf("stat staged windows binary: %v", err)
+	binary, err := os.ReadFile(filepath.Join(output, "workbook.exe"))
+	if err != nil {
+		t.Fatalf("read staged windows binary: %v\n%s", err, combined)
 	}
 	// The name is the whole point: a Windows build staged as `workbook` is what
 	// the packaged app would fail to find.
 	if _, err := os.Stat(filepath.Join(output, "workbook")); !os.IsNotExist(err) {
 		t.Fatalf("stage also wrote a suffix-less workbook (err=%v)\n%s", err, combined)
+	}
+	return binary
+}
+
+func TestDesktopStageNamesAWindowsBinary(t *testing.T) {
+	t.Parallel()
+	staged := stageForWindows(t, environmentWithFakeCLI(fakeGoForStage(t)))
+	// The fake writes the target it saw, so this fails if a real toolchain ran
+	// or if GOOS never reached the build.
+	if got := string(staged); got != "windows/amd64" {
+		t.Fatalf("staged workbook.exe = %.40q, want the fake build's windows/amd64", got)
+	}
+}
+
+func TestDesktopStageCrossCompilesAWindowsBinary(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("cross-compiles the CLI for Windows; skipped in -short mode")
+	}
+	staged := stageForWindows(t, os.Environ())
+	if !bytes.HasPrefix(staged, []byte("MZ")) {
+		t.Fatalf("staged workbook.exe starts %q, want a Windows executable", staged[:min(len(staged), 4)])
 	}
 }
