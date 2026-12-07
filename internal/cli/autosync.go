@@ -275,15 +275,12 @@ func (session *taskSession) fetchBefore(ctx context.Context) error {
 		// slightly stale tip a case the fetch path already handles rather than
 		// one worth a network round trip to prevent.
 		//
-		// A tasks remote marked as the place the tasks moved away from is
-		// refused here too, from this checkout's copy of its identity ref,
-		// which the watcher's own fetches keep current: a change recorded now
-		// would be handed to a watcher that is refused, and this command would
-		// exit as if it had been published. Nothing is asked of the remote, so
-		// a move reaches this check within one watcher interval.
-		if err := session.repository.CheckRemoteNotMoved(ctx, false); err != nil {
-			return err
-		}
+		// A tasks remote marked as the place the tasks moved away from was
+		// already refused when this command opened the project
+		// (openRepository), from this checkout's copy of its identity ref,
+		// which the watcher's own fetches keep current; nothing is asked of
+		// the remote, so a move reaches that check within one watcher
+		// interval.
 		session.report.Status = syncStatusDeferred
 		session.report.Detail = fmt.Sprintf("handed to the sync watcher (pid %d)", session.watcher.PID)
 		return nil

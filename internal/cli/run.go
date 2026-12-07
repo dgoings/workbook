@@ -2677,7 +2677,7 @@ func (p *boardPublisher) publish(
 		// own log while the page said nothing, so this checkout's copy of the
 		// remote's identity ref, which the watcher keeps current, is read
 		// again first: a local read, never a network one (CheckRemoteNotMoved).
-		if movedErr := p.repository.CheckRemoteNotMoved(ctx, true); movedErr != nil {
+		if movedErr := p.repository.CheckRemoteNotMoved(ctx); movedErr != nil {
 			result.Warnings = append(result.Warnings, publicationWarning(movedErr))
 			return result, nil
 		}
@@ -2731,7 +2731,7 @@ func (p *boardPublisher) publishConfig(ctx context.Context) []core.Warning {
 		return nil
 	}
 	if !p.inline.Load() {
-		if movedErr := p.repository.CheckRemoteNotMoved(ctx, true); movedErr != nil {
+		if movedErr := p.repository.CheckRemoteNotMoved(ctx); movedErr != nil {
 			return []core.Warning{publicationWarning(movedErr)}
 		}
 		if p.handOff("") {
