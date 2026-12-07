@@ -255,3 +255,68 @@ func TestHandlerClientReportsABusyDeleteRefusalAsBusy(t *testing.T) {
 		t.Fatalf("execute busy delete refusal: %v\n%s", err, output)
 	}
 }
+
+// The comment thread and the other panels on a task's page report a busy
+// refusal the way the form does: busy, while the refresh that follows finds
+// the version the change named; changed elsewhere when it finds another; and
+// busy in the notice when the reader left the task before the answer came.
+func TestHandlerClientReportsABusyThreadRefusalAsBusy(t *testing.T) {
+	t.Parallel()
+	node := requireNode(t)
+	task := threadPageTask()
+	elsewhere := task
+	elsewhere.Head = "head-2"
+	elsewhere.Title = "Renamed elsewhere"
+	moved := threadDocumentJSON(t, []core.Task{elsewhere})
+	comment := `
+  const area = findElement(panelSection("comments"), (element) => element.tagName === "TEXTAREA");
+  area.value = "A remark.";
+  const making = submitForm(findElement(panelSection("comments"), (element) => element.tagName === "FORM"));`
+	for _, test := range []struct{ name, refuse, act, check string }{
+		{name: "nobody changed it", act: comment + `
+  await making;`, check: `
+  const said = panelStatusText("comments");
+  if (said !== "The board was busy, so your comment was not saved. Nobody else changed the task; try again.") throw new Error("a busy refusal said " + JSON.stringify(said));
+  if (area.value !== "A remark.") throw new Error("the comment was taken out of the box");`},
+		{name: "changed meanwhile", refuse: `taskResponse = ` + moved + `;`, act: comment + `
+  await making;`, check: `
+  const said = panelStatusText("comments");
+  if (!said.startsWith("That task changed elsewhere, so ")) throw new Error("a busy refusal of a task changed meanwhile said " + JSON.stringify(said));`},
+		{name: "left the task", act: comment + `
+  const back = findElement(main, (element) => element.tagName === "A" && element.textContent === "Back");
+  await documentEventListeners.click({ target: back, button: 0, defaultPrevented: false, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, preventDefault() {} });
+  release();
+  await making;`, check: `
+  const copy = notice.textContent;
+  if (notice.hidden || /changed elsewhere/.test(copy) || !copy.includes("The board was busy")) throw new Error("the notice reported a busy refusal as " + JSON.stringify(copy));`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			hold := "false"
+			if test.name == "left the task" {
+				hold = "true"
+			}
+			program := threadPageProgram(t, []core.Task{task}, `
+setTimeout(async () => {
+  const boardFetch = globalThis.fetch;
+  let release = () => {};
+  globalThis.fetch = async (url, options = {}) => {
+    if ((options.method || "GET") !== "GET") {
+      fetchCalls.push({ url, options });
+      `+test.refuse+`
+      const refusal = { ok: false, json: async () => (`+busyRefusal+`) };
+      if (!`+hold+`) return refusal;
+      return new Promise((resolve) => { release = () => resolve(refusal); });
+    }
+    return boardFetch(url, options);
+  };
+`+test.act+`
+`+test.check+`
+}, 0);
+`)
+			if output, err := nodeCommand(node, program).CombinedOutput(); err != nil {
+				t.Fatalf("execute busy thread refusal: %v\n%s", err, output)
+			}
+		})
+	}
+}
