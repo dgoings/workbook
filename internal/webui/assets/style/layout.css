@@ -5,6 +5,12 @@
        350px of board. The min() only decides anything below about 328px, where
        18rem would be wider than the window and the column becomes the page. */
     @media (max-width: 900px) { :root { --board-column-min: min(18rem, calc(100vw - 2.5rem)); } .app-header { align-items: start; flex-direction: column; } .updated { text-align: left; } .header-settings { align-items: flex-start; } .header-switches { justify-content: flex-start; } .admin-status { grid-template-columns: minmax(0, 1fr); } }
+    /* These also match a phone held sideways, which gets the phone rules
+       below too: there the sidebar is the page's full width and the height is
+       what is short, so each property keeps its caption beside it, a line
+       saved per property, rather than the phone's caption above. The phone
+       rule for one track is the weaker selector on purpose, and the controls
+       are still 44px (phone_layout_test.go pins both at 844x390). */
     @media (min-width: 761px) {
       .task-sidebar { padding: .9rem 1rem; }
       .task-properties .field { grid-template-columns: 4.5rem minmax(0, 1fr); align-items: center; gap: .45rem; }
@@ -152,7 +158,9 @@
       .task-route__header h2 { overflow-wrap: anywhere; }
       .task-editor { height: auto; min-height: 0; max-height: none; padding: .85rem; }
       /* One track that may be narrower than its widest label chip, which then
-         ends in its ellipsis rather than widening the page. */
+         ends in its ellipsis rather than widening the page. Held sideways, the
+         wider .task-properties .field rule above wins and the caption stays
+         beside its control, deliberately. */
       .task-properties, .field, .label-editor { grid-template-columns: minmax(0, 1fr); }
       .task-sidebar { padding-left: .85rem; padding-right: .85rem; }
       .task-actions { padding: .5rem .85rem .6rem; }

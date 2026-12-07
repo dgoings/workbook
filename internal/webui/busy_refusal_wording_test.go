@@ -177,3 +177,81 @@ func TestHandlerClientReportsABusyBoardRefusalOnTheOpenFormAsBusy(t *testing.T) 
 		t.Fatalf("execute busy board refusal on the open form: %v\n%s", err, output)
 	}
 }
+
+// A busy refusal is followed by a refresh, and someone else may really have
+// changed the task in between. The form then re-bases onto that version, and
+// says so: telling the reader nobody changed it would send their next save
+// onto someone else's version unannounced. The same holds for Delete, which
+// otherwise says the board was busy.
+func TestHandlerClientReportsABusyRefusalOnTheTaskFormAsAChangeWhenTheTaskMoved(t *testing.T) {
+	t.Parallel()
+	node := requireNode(t)
+	task := clientPlacementTask(busyFormTaskID, "Edited while busy", core.StatusReady, core.PriorityMedium)
+	task.Head = "head-1"
+	elsewhere := task
+	elsewhere.Title = "Renamed elsewhere"
+	elsewhere.Head = "head-2"
+	moved := mustJSON(t, TasksDocument{
+		Format: "workbook.tasks", Version: 1, Tasks: []core.Task{elsewhere}, Presentation: presentationForTasks([]core.Task{elsewhere}),
+	})
+	for _, test := range []struct{ name, act, want string }{
+		{"save", `
+  const form = findElement(main, (element) => element.tagName === "FORM");
+  findElement(main, (element) => element.id === "task-title").value = "Renamed here";
+  await form.eventListeners.submit({ preventDefault() {} });`, "That task changed elsewhere. Your edits are kept; save again to apply them to the version the server holds."},
+		{"delete", `
+  const remove = findElement(main, (element) => element.tagName === "BUTTON" && hasClassToken(element, "delete-button"));
+  await remove.eventListeners.click();`, "That task changed elsewhere, so it was not deleted. Press Delete again to delete the version the server now holds."},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			program := busyClientProgram(t, "/tasks/"+task.ID, task, `
+  const boardFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    if ((options.method || "GET") !== "GET") {
+      fetchCalls.push({ url, options });
+      taskResponse = `+string(moved)+`;
+      return { ok: false, json: async () => (`+busyRefusal+`) };
+    }
+    return boardFetch(url, options);
+  };
+`+test.act+`
+  const said = findElement(main, (element) => element.dataset && "saveStatus" in element.dataset).textContent;
+  if (said !== `+strconv.Quote(test.want)+`) {
+    throw new Error("a busy refusal of a task that changed meanwhile said " + JSON.stringify(said));
+  }
+`)
+			if output, err := nodeCommand(node, program).CombinedOutput(); err != nil {
+				t.Fatalf("execute busy refusal of a moved task: %v\n%s", err, output)
+			}
+		})
+	}
+}
+
+func TestHandlerClientReportsABusyDeleteRefusalAsBusy(t *testing.T) {
+	t.Parallel()
+	node := requireNode(t)
+	task := clientPlacementTask(busyFormTaskID, "Deleted while busy", core.StatusReady, core.PriorityMedium)
+	task.Head = "head-1"
+	program := busyClientProgram(t, "/tasks/"+task.ID, task, `
+  const boardFetch = globalThis.fetch;
+  const writes = [];
+  globalThis.fetch = async (url, options = {}) => {
+    if ((options.method || "GET") !== "GET") {
+      fetchCalls.push({ url, options });
+      writes.push(options.method);
+      return { ok: false, json: async () => (`+busyRefusal+`) };
+    }
+    return boardFetch(url, options);
+  };
+  const remove = findElement(main, (element) => element.tagName === "BUTTON" && hasClassToken(element, "delete-button"));
+  await remove.eventListeners.click();
+  const said = findElement(main, (element) => element.dataset && "saveStatus" in element.dataset).textContent;
+  if (writes[0] !== "DELETE" || said !== "The board was busy, so the task was not deleted. Press Delete again.") {
+    throw new Error("a busy delete refusal (" + JSON.stringify(writes) + ") said " + JSON.stringify(said));
+  }
+`)
+	if output, err := nodeCommand(node, program).CombinedOutput(); err != nil {
+		t.Fatalf("execute busy delete refusal: %v\n%s", err, output)
+	}
+}

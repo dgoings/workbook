@@ -415,6 +415,7 @@ func TestBrowserPhoneBoardReturnsToTheLastColumnViewed(t *testing.T) {
 
 type phoneTaskReading struct {
 	Unfinished    string
+	Captions      []string
 	Sideways      []float64
 	Small         []string
 	Smallest      float64
@@ -433,6 +434,16 @@ const phoneTaskScript = phoneHelpers + `
   await waitFor(() => document.querySelector(".task-sidebar") && document.querySelector("[data-change-list]") && document.querySelector(".comment") && document.querySelector("#assignment-to"), "the task page");
   await settle();
   const reading = { Sideways: [sideways()], Small: smallTargets(document), Smallest: smallest(document) };
+  // Where each property's caption is drawn against its control: "beside"
+  // (left of it, on its line) or "above".
+  reading.Captions = ["#task-status", "#task-priority", "#task-labels"].map((selector) => {
+    const control = document.querySelector(selector), caption = document.querySelector('label[for="' + selector.slice(1) + '"]');
+    if (!control || !caption) return selector + " uncaptioned";
+    const c = control.getBoundingClientRect(), l = caption.getBoundingClientRect();
+    if (l.right <= c.left + 0.5 && l.bottom > c.top && l.top < c.bottom) return "beside";
+    if (l.bottom <= c.top + 0.5) return "above";
+    return selector + " caption at " + l.left.toFixed(1) + "," + l.top.toFixed(1);
+  });
   // A step that cannot be finished — a control off the edge of a page wider
   // than the screen is one a tap misses — ends the run with what was
   // measured so far, so the test reports the width as well as the step.
@@ -520,6 +531,20 @@ func TestBrowserPhoneTaskPageTakesEveryChangeByTouch(t *testing.T) {
 			}
 			if len(reading.Small) > 0 {
 				t.Errorf("controls a thumb cannot hit on the task page:\n%s", strings.Join(reading.Small, "\n"))
+			}
+			// Upright, each property's caption is above its control. Held
+			// sideways the sidebar is the page's full width and the height is
+			// what is short, so the caption stays beside its control, as on a
+			// desktop task page: a line saved per property.
+			want := "above"
+			if size.width > size.height {
+				want = "beside"
+			}
+			for _, caption := range reading.Captions {
+				if caption != want {
+					t.Errorf("the task page's property captions are %v at %dx%d, want each %s its control", reading.Captions, size.width, size.height, want)
+					break
+				}
 			}
 			task := board.task(phoneTaskID)
 			if task.Status != "doing" || task.Priority != core.PriorityLow || !slices.Contains(task.Labels, "on-the-go") {
