@@ -134,9 +134,36 @@
         // phone that was last looking at it comes back to it a moment after
         // the page opens rather than not at all.
         if (!phoneColumnPicked && openingRemembered && keys.has(openingRemembered)) wanted = openingRemembered;
+        // A task this page has just created is drawn as a stand-in card until
+        // the server answers, and the reader lands on the board meanwhile. Its
+        // column may not be the one shown — a task created from the bare New
+        // Task address goes to the project's default status — so the first
+        // time a stand-in is drawn, its column is the one shown, and the reader
+        // sees where the task went. It is not remembered: the reader did not
+        // choose it.
+        const created = newlyCreatedColumn(columns);
+        if (created) {
+          phoneColumnPicked = true;
+          wanted = created;
+        }
         if (!wanted || !keys.has(wanted)) wanted = openingColumn;
         if (!keys.has(wanted) && columns.length) wanted = columns[0].key;
         showPhoneColumn(wanted, false);
+      }
+      // The column of a create's stand-in card this page has not seen before,
+      // if there is one.
+      const seenCreations = new Set();
+      function newlyCreatedColumn(columns) {
+        let found = null;
+        columns.forEach((column) => {
+          column.section.querySelectorAll('.task-card[data-pending-create="true"]').forEach((card) => {
+            const key = card.dataset.taskId;
+            if (!key || seenCreations.has(key)) return;
+            seenCreations.add(key);
+            found = column.key;
+          });
+        });
+        return found;
       }
       // Shows one column on a phone and presses its button. Every column but
       // that one is hidden by the phone rules alone, through the attribute,

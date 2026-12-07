@@ -613,3 +613,69 @@ func TestBrowserPhoneCreatesATask(t *testing.T) {
 		})
 	}
 }
+
+type phoneBareCreateReading struct {
+	Unfinished string
+	Pressed    []string
+	Shown      []string
+	CardShown  bool
+	CardTop    float64
+	CardBottom float64
+	Viewport   float64
+	Errors     []string
+}
+
+// A task created from the bare New Task address, with no column chosen, is
+// saved to the project's default status. The phone was showing another
+// column, and returns to the board on the column the task went to, with the
+// new card on the screen, rather than on the column it left with nothing to
+// say where the task went.
+func TestBrowserPhoneShowsATaskCreatedWithNoColumnChosen(t *testing.T) {
+	t.Parallel()
+	for _, size := range []struct{ width, height int }{{390, 844}, {844, 390}} {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			t.Parallel()
+			board := newPhoneBoard()
+			var reading phoneBareCreateReading
+			openInBrowser(t, board.handler(t), browserPage{
+				Width: size.width, Height: size.height, Phone: true, Path: "/tasks/new",
+				BeforeLoad: phoneWatch + rememberPhoneColumn("status:doing"),
+				Script: phoneHelpers + `(async () => {
+  const reading = { Viewport: innerHeight };
+  try {
+    await waitFor(() => document.querySelector("#task-title"), "the new task form");
+    await settle();
+    await tap(document.querySelector("#task-title"));
+    await type("Captured with no column");
+    await tap(document.querySelector(".task-actions .save-button"));
+    await waitFor(() => location.pathname === "/" && [...document.querySelectorAll(".task-card h3")].some((title) => title.textContent.includes("Captured with no column")), "the board with the new card");
+    await pause(600);
+    await settle();
+    const card = [...document.querySelectorAll(".task-card")].find((each) => each.querySelector("h3") && each.querySelector("h3").textContent.includes("Captured with no column"));
+    const rect = card.getBoundingClientRect();
+    reading.CardShown = getComputedStyle(card.closest(".column")).display !== "none" && rect.height > 0;
+    reading.CardTop = rect.top; reading.CardBottom = rect.bottom;
+    reading.Pressed = [...document.querySelectorAll("[data-status-tabs] .status-tab")].filter((tab) => tab.getAttribute("aria-pressed") === "true").map((tab) => tab.dataset.statusTab);
+    reading.Shown = [...document.querySelectorAll(".column")].filter((column) => getComputedStyle(column).display !== "none").map((column) => column.querySelector("[data-status]").dataset.status);
+  } catch (error) {
+    reading.Unfinished = String(error && error.message || error);
+  }
+  reading.Errors = window.__errors;
+  return reading;
+})()`,
+			}, &reading)
+			if reading.Unfinished != "" {
+				t.Fatalf("the reader could not finish: %s", reading.Unfinished)
+			}
+			if !slices.Equal(reading.Pressed, []string{"inbox"}) || !slices.Equal(reading.Shown, []string{"inbox"}) {
+				t.Errorf("after creating a task in the default column the board shows %v with %v pressed, want inbox", reading.Shown, reading.Pressed)
+			}
+			if !reading.CardShown || reading.CardTop < -0.5 || reading.CardBottom > reading.Viewport+0.5 {
+				t.Errorf("the new card is drawn %v at %.1f-%.1f on a %.0fpx screen, want it on the screen", reading.CardShown, reading.CardTop, reading.CardBottom, reading.Viewport)
+			}
+			if len(reading.Errors) > 0 {
+				t.Errorf("the page threw %v", reading.Errors)
+			}
+		})
+	}
+}
