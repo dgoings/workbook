@@ -219,7 +219,36 @@ type VocabularyState struct {
 // already read decodes to the same vocabulary forever, and a head that moved
 // misses the memo and is read. The enumeration is what notices the move, so
 // skipping the decode cannot make this answer stale.
+//
+// What it read also seeds the key memo (keySet) when that is empty, so the
+// command that opened with this read does not enumerate the ledger again to
+// classify its first ref listing. It is kept only when nothing dropped the key
+// memo while the read ran (keysGeneration):
+// a read that raced this process's own move of the ledger, or a long-lived
+// caller's discovery that the ledger moved elsewhere, is answered to its
+// caller and remembered by nobody.
 func (r *Repository) LoadVocabularyState(ctx context.Context, config core.ProjectConfig) (VocabularyState, error) {
+	r.metadataMu.RLock()
+	generation := r.keysGeneration
+	r.metadataMu.RUnlock()
+	state, err := r.readVocabularyState(ctx, config)
+	if err != nil {
+		return VocabularyState{}, err
+	}
+	r.metadataMu.Lock()
+	defer r.metadataMu.Unlock()
+	if r.keysGeneration == generation {
+		if !r.keysLoaded || r.keysFounding != config.Key {
+			r.keys, r.keysFounding, r.keysLoaded = state.Keys, config.Key, true
+			r.keysHead = state.Head
+		}
+	}
+	return state, nil
+}
+
+// readVocabularyState is LoadVocabularyState's read, with nothing remembered
+// but the decode.
+func (r *Repository) readVocabularyState(ctx context.Context, config core.ProjectConfig) (VocabularyState, error) {
 	listing, err := r.listConfigRefs(ctx, configRef)
 	if err != nil {
 		return VocabularyState{}, unreadableConfigLedger(err)
@@ -376,17 +405,19 @@ func (r *Repository) keySet(ctx context.Context, config core.ProjectConfig) (cor
 	if loaded && founding == config.Key {
 		return keys, nil
 	}
+	// LoadVocabularyState installs what it read unless the memo was dropped
+	// while it read; then this caller is answered from its own read and the
+	// next one reads again.
 	state, err := r.LoadVocabularyState(ctx, config)
 	if err != nil {
 		return core.KeySet{}, err
 	}
-	r.metadataMu.Lock()
-	defer r.metadataMu.Unlock()
-	if !r.keysLoaded || r.keysFounding != config.Key {
-		r.keys, r.keysFounding, r.keysLoaded = state.Keys, config.Key, true
-		r.keysHead = state.Head
+	r.metadataMu.RLock()
+	defer r.metadataMu.RUnlock()
+	if r.keysLoaded && r.keysFounding == config.Key {
+		return r.keys, nil
 	}
-	return r.keys, nil
+	return state.Keys, nil
 }
 
 // ForgetKeySetUnlessAt drops the memo when the ledger tip a caller has just
@@ -413,10 +444,17 @@ func (r *Repository) keySet(ctx context.Context, config core.ProjectConfig) (cor
 // It asks Git nothing, which is what keeps it off the hot path. The head is one
 // the caller already has from LoadVocabularyState, and a head that has not
 // moved costs a mutex and a string comparison.
+//
+// An empty memo is dropped too, which changes nothing but keysGeneration. That
+// is the half that keeps LoadVocabularyState's seeding safe for a request: a
+// slower request that read an older tip before this caller saw a newer one
+// must not install it afterwards, and the generation is how it learns not to.
+// A board's requests find the memo loaded at the head they read, so this costs
+// them nothing.
 func (r *Repository) ForgetKeySetUnlessAt(head string) {
 	r.metadataMu.Lock()
 	defer r.metadataMu.Unlock()
-	if r.keysLoaded && r.keysHead != head {
+	if !r.keysLoaded || r.keysHead != head {
 		r.forgetKeySetLocked()
 	}
 }
@@ -435,6 +473,7 @@ func (r *Repository) forgetKeySet() {
 func (r *Repository) forgetKeySetLocked() {
 	r.keys, r.keysFounding, r.keysLoaded = core.KeySet{}, "", false
 	r.keysHead = ""
+	r.keysGeneration++
 }
 
 // WriteConfigOperation records one batch of configuration changes as the
