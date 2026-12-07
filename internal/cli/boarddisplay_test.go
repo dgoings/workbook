@@ -384,3 +384,23 @@ func TestBoardDisplayAndStatusChangesShareOneLedgerTip(t *testing.T) {
 		t.Fatalf("display after the status change = %#v, want the name at the new head", after)
 	}
 }
+
+// The served board names the column a phone remembers by the project's ID, the
+// one thing about a project that no two projects share and no setting
+// changes, so `serve` has to hand the board the ID setup minted.
+func TestServeBoardKeysThePhoneColumnByProjectID(t *testing.T) {
+	t.Parallel()
+	repository := initializedRepository(t)
+	addr := startServeBoard(t, repository)
+	page, status := boardRequest(t, http.MethodGet, "http://"+addr+"/", "")
+	if status != http.StatusOK {
+		t.Fatalf("GET / = %d, want %d", status, http.StatusOK)
+	}
+	projectID := projectIDOf(t, repository)
+	if projectID == "" {
+		t.Fatal("the initialized project has no project ID")
+	}
+	if want := `data-phone-column-key="workbook.board.phoneColumn:` + projectID + `"`; !strings.Contains(string(page), want) {
+		t.Errorf("the served board does not carry %s", want)
+	}
+}

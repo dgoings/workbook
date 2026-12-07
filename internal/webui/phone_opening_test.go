@@ -66,3 +66,30 @@ func TestHandlerOpensAPhoneOnTheColumnNextDrawsFrom(t *testing.T) {
 		t.Errorf("a project with no columns opens a phone on %q, want none", got)
 	}
 }
+
+// The script that presses a remembered column's button follows the row of
+// columns with nothing between them but white space. A browser can paint
+// what it has parsed at any point in a slow download, and every byte between
+// the row and that script is a chance for a frame to show the row with the
+// server's opening column pressed rather than the remembered one; an HTML
+// comment of a few kilobytes there was such a chance on a slow connection.
+func TestHandlerPutsThePhoneOpeningScriptRightAfterTheRow(t *testing.T) {
+	t.Parallel()
+	body := boardPageWith(t, phoneVocabulary(t, phoneStatuses))
+	start := strings.Index(body, `<nav class="status-tabs"`)
+	if start < 0 {
+		t.Fatal("the page has no row of columns")
+	}
+	end := strings.Index(body[start:], "</nav>")
+	if end < 0 {
+		t.Fatal("the row of columns is not closed")
+	}
+	after := body[start+end+len("</nav>"):]
+	script := strings.Index(after, "<script>")
+	if script < 0 || !strings.Contains(after[script:], `data-phone-opening`) {
+		t.Fatal("no opening script follows the row of columns")
+	}
+	if between := after[:script]; strings.TrimSpace(between) != "" {
+		t.Errorf("%d bytes stand between the row of columns and the script that presses the remembered column: %.120q", len(between), between)
+	}
+}

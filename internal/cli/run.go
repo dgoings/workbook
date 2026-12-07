@@ -2155,7 +2155,8 @@ func runServeWithEnvironment(
 		// it. A value rather than a reader: `serve` is bound to one worktree for
 		// its whole life, and a checkout that moved out from under it has taken
 		// every other answer with it.
-		RepoName: filepath.Base(repository.Root),
+		RepoName:  filepath.Base(repository.Root),
+		ProjectID: service.Config.ProjectID,
 		List: func(requestContext context.Context) ([]core.Task, error) {
 			reader, err := current(requestContext)
 			if err != nil {

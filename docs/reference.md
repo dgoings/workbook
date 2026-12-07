@@ -4120,27 +4120,35 @@ address you mean instead, and the `Host` is pinned to it.
 
 A screen 560 CSS pixels wide or narrower gets a layout of its own: every phone
 held upright, the largest included, is under 450, the narrowest tablet held
-upright is 600, and the Workbench app never gives the board less than 740. Above
-560 the board is laid out exactly as it was before this layout existed.
+upright is 600, and the Workbench app never gives the board less than 740. So
+does a touch screen less than 500 CSS pixels tall, whatever its width: a phone
+held sideways, about 844 by 390 and up to 932 by 430. The shortest tablet held
+sideways is over 700 tall, and a desktop window that short has a mouse rather
+than a touch screen, so both keep the desktop layout. Above 560, on anything
+else, the board is laid out exactly as it was before this layout existed.
 
 At that width the board shows one column at a time. A row of the columns'
 names, each with its task count, sits under the header and stays at the top of
 the screen while the cards scroll; the header and the filters scroll away with
 the page. Tapping a name shows that column and slides the row to bring the name
-into view. There is no swiping between columns. A phone opens the board on the
+into view. There is no swiping between columns. Held sideways, a column's cards
+share the width, two across at 844 and three at 932, and once the header has
+scrolled away the cards have all of the screen under the row. A phone opens the board on the
 column `workbook next` draws from — the status the project tagged `next`,
 whatever it is called — and after that on the column it was last looking at,
 from the first frame it draws, with that column's name slid into view in the
 row. That column is remembered in the browser's own storage on that phone,
-never sent anywhere, and kept for each project apart: under the key the
-project's first tasks were minted with and the project's name, so two boards a
-phone opens at the same address, as every local `workbook serve` is, each keep
-their own. A project that is renamed, or two projects that share both their
-first key and their name, are the limits of that: the renamed one opens once on
-its `next` column, and the two share one remembered column. A phone whose
-browser keeps no storage, or whose remembered column no longer exists, opens on
-the `next` column instead, and so does one that was looking at a status since
-renamed, because the page knows a status only by its name.
+never sent anywhere, and kept for each project apart: under the project ID
+`workbook setup` minted, so two boards a phone opens at the same address, as
+every local `workbook serve` is, each keep their own, even two unnamed projects
+with the same key, and renaming a project changes nothing. A phone that was
+looking at a status since renamed comes back to it under its new name. A phone
+whose browser keeps no storage, or whose remembered column no longer exists,
+opens on the `next` column instead.
+
+A task created from the plain New Task address, with no column chosen, goes to
+the project's default status; the phone then returns to the board showing that
+column, with the new card on the screen, rather than the column it left.
 
 Cards cannot be dragged at that width, so a finger on a card scrolls the page.
 A task's status is changed from its own page, which a tap on the card opens.
@@ -4156,7 +4164,10 @@ phone. The board's notices, such as a change held because a proxy asked the
 page to wait, are stacked in one box held at the bottom of the screen while
 there is page below it. The box is never taller than a third of the screen
 and scrolls inside itself past that, and a control brought into view by focus
-is kept clear of it.
+is kept clear of it. On a short screen, such as one with the keyboard up or a
+phone held sideways, the box is also kept below the row of columns while the
+page is at its top, down to 80 pixels tall. A notice that appears in a box
+already full is scrolled into view inside it.
 
 Saving the board to a phone's home screen gives the shortcut the Workbench icon
 and the project's name. The page links a web manifest whose `display` is

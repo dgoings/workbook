@@ -14,8 +14,9 @@ import (
 // The board on a phone, checked the way a phone's own browser opens it: a
 // mobile viewport, a phone's user agent, and real touch input — taps, strokes
 // and typing handed to the browser rather than events a script made up. The
-// sizes are a narrow phone, a common one and a wide one.
-var phoneSizes = []struct{ width, height int }{{360, 740}, {390, 844}, {430, 932}}
+// sizes are a narrow phone, a common one and a wide one, held upright and
+// then the common and the wide one held sideways.
+var phoneSizes = []struct{ width, height int }{{360, 740}, {390, 844}, {430, 932}, {844, 390}, {932, 430}}
 
 // phoneHelpers is prepended to every phone page script.
 //
@@ -115,9 +116,13 @@ type phoneBoardReading struct {
 	ScrolledBy        float64
 	RowTopBefore      float64
 	RowTopAfter       float64
+	RowBottomAfter    float64
+	RowTopStuck       float64
+	CardTracks        int
 	RowPosition       string
 	CardMovedBy       float64
 	Partial           string
+	CutOff            bool
 	RowStrokeSideways float64
 	AfterTap          []string
 	AfterTapShown     []string
@@ -184,7 +189,17 @@ const phoneBoardScript = phoneHelpers + `
   reading.ScrolledBy = window.scrollY - before;
   reading.CardMovedBy = cardTop - card.getBoundingClientRect().top;
   reading.RowTopAfter = row.getBoundingClientRect().top;
+  reading.CardTracks = new Set([...shown.querySelectorAll(".task-card")].map((each) => Math.round(each.getBoundingClientRect().left))).size;
   reading.Drags = drags;
+  // Scrolled well past the header, however short the stroke above was
+  // against it, the row is held at the top and the cards have what is left.
+  const scrolledFrom = window.scrollY;
+  window.scrollTo(0, row.getBoundingClientRect().top + window.scrollY + 200);
+  await settle();
+  reading.RowTopStuck = row.getBoundingClientRect().top;
+  reading.RowBottomAfter = row.getBoundingClientRect().bottom;
+  window.scrollTo(0, scrolledFrom);
+  await settle();
 
   // The first column whose name runs off the right of the row; tapping the
   // part of it that shows shows the column, slides the row so its whole name
@@ -199,7 +214,10 @@ const phoneBoardScript = phoneHelpers + `
     await pause(300);
   }
   reading.RowStrokeSideways = sideways();
-  const last = cutOff();
+  // A row wide enough for every name — a phone held sideways — has none cut
+  // off, and the last name is tapped instead.
+  reading.CutOff = Boolean(cutOff());
+  const last = cutOff() || tabs()[tabs().length - 1];
   reading.Partial = last ? last.dataset.statusTab : "";
   const lastRect = last.getBoundingClientRect();
   await touchInput({ x: (lastRect.left + Math.min(lastRect.right, rowEdge)) / 2, y: lastRect.top + lastRect.height / 2 });
@@ -237,8 +255,17 @@ func TestBrowserPhoneBoardShowsOneColumnAtATime(t *testing.T) {
 	for _, size := range phoneSizes {
 		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
 			t.Parallel()
+			// Five names fit across a phone held sideways, and the row is
+			// tapped where it cuts a name off, so that board has seven.
+			board, queued := newPhoneBoard(), 14
+			if size.width > size.height {
+				// And its cards share the width, so the column needs more of
+				// them to be taller than the screen.
+				board, queued = newPhoneBoardWith(sevenPhoneStatuses), 34
+				board.addQueued(queued - 14)
+			}
 			var reading phoneBoardReading
-			openInBrowser(t, newPhoneBoard().handler(t), browserPage{
+			openInBrowser(t, board.handler(t), browserPage{
 				Width: size.width, Height: size.height, Phone: true, Path: "/",
 				BeforeLoad: phoneWatch, Script: phoneBoardScript, Screenshot: phoneShot("board", size.width, size.height),
 			}, &reading)
@@ -248,7 +275,7 @@ func TestBrowserPhoneBoardShowsOneColumnAtATime(t *testing.T) {
 			if reading.ShownLabel != "Up next" {
 				t.Errorf("the column shown is labeled %q, want %q", reading.ShownLabel, "Up next")
 			}
-			if len(reading.TabCounts) != len(phoneStatuses) {
+			if len(reading.TabCounts) != len(board.statuses) {
 				t.Errorf("the row offers %d columns, want %d: %v", len(reading.TabCounts), len(phoneStatuses), reading.TabCounts)
 			}
 			for status, count := range reading.ColumnCounts {
@@ -256,8 +283,8 @@ func TestBrowserPhoneBoardShowsOneColumnAtATime(t *testing.T) {
 					t.Errorf("the row counts %q for %s, and its column counts %q", reading.TabCounts[status], status, count)
 				}
 			}
-			if reading.TabCounts["queued"] != "14" {
-				t.Errorf("the row counts %q in queued, want 14", reading.TabCounts["queued"])
+			if want := fmt.Sprint(queued); reading.TabCounts["queued"] != want {
+				t.Errorf("the row counts %q in queued, want %s", reading.TabCounts["queued"], want)
 			}
 			if reading.Sideways > 0 || reading.MenuSideways > 0 || reading.RowStrokeSideways > 0 {
 				t.Errorf("the board scrolls sideways by %.1fpx, and by %.1fpx with the Labels menu open", reading.Sideways, reading.MenuSideways)
@@ -272,13 +299,27 @@ func TestBrowserPhoneBoardShowsOneColumnAtATime(t *testing.T) {
 				t.Errorf("a finger drawn up a card started %d drags and scrolled the page %.1fpx (the card moved %.1fpx), want no drag and a scroll",
 					reading.Drags, reading.ScrolledBy, reading.CardMovedBy)
 			}
-			if reading.RowPosition != "sticky" || reading.RowTopAfter < -0.5 || reading.RowTopAfter > 0.5 {
-				t.Errorf("after scrolling, the row of columns is %s at %.1fpx from the top (was %.1fpx), want held at 0", reading.RowPosition, reading.RowTopAfter, reading.RowTopBefore)
+			// A phone held sideways has a stroke shorter than its header, so
+			// the row is held only once the page is scrolled past it.
+			stuck := reading.RowTopAfter
+			if reading.ScrolledBy < reading.RowTopBefore {
+				stuck = reading.RowTopStuck
+			}
+			if reading.RowPosition != "sticky" || stuck < -0.5 || stuck > 0.5 {
+				t.Errorf("after scrolling, the row of columns is %s at %.1fpx from the top (was %.1fpx), want held at 0", reading.RowPosition, stuck, reading.RowTopBefore)
+			}
+			// Once the header has scrolled away, the cards have the screen
+			// below the row: most of it, a phone held sideways included.
+			if room := float64(size.height) - reading.RowBottomAfter; room < 0.75*float64(size.height) {
+				t.Errorf("after scrolling, the cards have %.1fpx of a %dpx screen under the row", room, size.height)
+			}
+			if size.width > size.height && reading.CardTracks < 2 {
+				t.Errorf("a column held sideways lays its cards out in %d track, want them to share the width", reading.CardTracks)
 			}
 			if reading.Partial == "" || !slices.Equal(reading.AfterTap, []string{reading.Partial}) || !slices.Equal(reading.AfterTapShown, []string{reading.Partial}) {
 				t.Errorf("tapping %q, the first name the row cuts off, left %v pressed and %v shown", reading.Partial, reading.AfterTap, reading.AfterTapShown)
 			}
-			if !reading.TabInRow || reading.RowScrolled <= 0 {
+			if !reading.TabInRow || (reading.CutOff && reading.RowScrolled <= 0) {
 				t.Errorf("the tapped button spans %.1f to %.1f in a row from %.1f to %.1f scrolled by %.1f: the row did not slide it into view",
 					reading.TabLeft, reading.TabRight, reading.RowLeft, reading.RowRight, reading.RowScrolled)
 			}
@@ -321,24 +362,28 @@ const phoneReturnScript = phoneHelpers + `
 `
 
 // The board opens where the phone was last looking: a phone that tapped
-// Doing and comes back finds Doing. A remembered column the project no longer
-// has falls back to the column `workbook next` draws from, and so does a
-// phone whose browser will not keep anything at all — which still switches
-// columns, it only forgets.
+// Doing and comes back finds Doing, and finds it still when the status has
+// since been renamed. A remembered column the project no longer has falls back
+// to the column `workbook next` draws from, and so does a phone whose browser
+// will not keep anything at all — which still switches columns, it only
+// forgets.
 func TestBrowserPhoneBoardReturnsToTheLastColumnViewed(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name       string
 		beforeLoad string
 		setup      string
+		aliases    []core.StatusAlias
 		want       string
 	}{
+		{name: "renamed", beforeLoad: rememberPhoneColumn("status:active"), aliases: []core.StatusAlias{{From: "active", To: "doing"}}, want: "doing"},
+		{name: "renamed twice", beforeLoad: rememberPhoneColumn("status:started"), aliases: []core.StatusAlias{{From: "started", To: "active"}, {From: "active", To: "doing"}}, want: "doing"},
 		{name: "remembered", setup: phoneHelpers + `(async () => {
   await waitFor(() => document.querySelector('[data-status-tab="doing"]'), "the row");
   await tap(document.querySelector('[data-status-tab="doing"]'));
 })()`, want: "doing"},
-		{name: "gone", beforeLoad: rememberPhoneColumn(phoneProjectName, "status:ready"), want: "queued"},
-		{name: "deleted column not shown", beforeLoad: rememberPhoneColumn(phoneProjectName, "deleted"), want: "queued"},
+		{name: "gone", beforeLoad: rememberPhoneColumn("status:ready"), want: "queued"},
+		{name: "deleted column not shown", beforeLoad: rememberPhoneColumn("deleted"), want: "queued"},
 		{name: "no storage", beforeLoad: `Object.defineProperty(window, "localStorage", { configurable: true, get() { throw new DOMException("The operation is insecure.", "SecurityError"); } });`, setup: phoneHelpers + `(async () => {
   await waitFor(() => document.querySelector('[data-status-tab="doing"]'), "the row");
   await tap(document.querySelector('[data-status-tab="doing"]'));
@@ -348,7 +393,9 @@ func TestBrowserPhoneBoardReturnsToTheLastColumnViewed(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			var reading phoneReturnReading
-			openInBrowser(t, newPhoneBoard().handler(t), browserPage{
+			board := newPhoneBoard()
+			board.aliases = test.aliases
+			openInBrowser(t, board.handler(t), browserPage{
 				Width: 390, Height: 844, Phone: true, Path: "/",
 				BeforeLoad: phoneWatch + test.beforeLoad, Setup: test.setup, Reload: test.setup != "",
 				Script: phoneReturnScript,
@@ -368,6 +415,7 @@ func TestBrowserPhoneBoardReturnsToTheLastColumnViewed(t *testing.T) {
 
 type phoneTaskReading struct {
 	Unfinished    string
+	Captions      []string
 	Sideways      []float64
 	Small         []string
 	Smallest      float64
@@ -386,6 +434,16 @@ const phoneTaskScript = phoneHelpers + `
   await waitFor(() => document.querySelector(".task-sidebar") && document.querySelector("[data-change-list]") && document.querySelector(".comment") && document.querySelector("#assignment-to"), "the task page");
   await settle();
   const reading = { Sideways: [sideways()], Small: smallTargets(document), Smallest: smallest(document) };
+  // Where each property's caption is drawn against its control: "beside"
+  // (left of it, on its line) or "above".
+  reading.Captions = ["#task-status", "#task-priority", "#task-labels"].map((selector) => {
+    const control = document.querySelector(selector), caption = document.querySelector('label[for="' + selector.slice(1) + '"]');
+    if (!control || !caption) return selector + " uncaptioned";
+    const c = control.getBoundingClientRect(), l = caption.getBoundingClientRect();
+    if (l.right <= c.left + 0.5 && l.bottom > c.top && l.top < c.bottom) return "beside";
+    if (l.bottom <= c.top + 0.5) return "above";
+    return selector + " caption at " + l.left.toFixed(1) + "," + l.top.toFixed(1);
+  });
   // A step that cannot be finished — a control off the edge of a page wider
   // than the screen is one a tap misses — ends the run with what was
   // measured so far, so the test reports the width as well as the step.
@@ -473,6 +531,20 @@ func TestBrowserPhoneTaskPageTakesEveryChangeByTouch(t *testing.T) {
 			}
 			if len(reading.Small) > 0 {
 				t.Errorf("controls a thumb cannot hit on the task page:\n%s", strings.Join(reading.Small, "\n"))
+			}
+			// Upright, each property's caption is above its control. Held
+			// sideways the sidebar is the page's full width and the height is
+			// what is short, so the caption stays beside its control, as on a
+			// desktop task page: a line saved per property.
+			want := "above"
+			if size.width > size.height {
+				want = "beside"
+			}
+			for _, caption := range reading.Captions {
+				if caption != want {
+					t.Errorf("the task page's property captions are %v at %dx%d, want each %s its control", reading.Captions, size.width, size.height, want)
+					break
+				}
 			}
 			task := board.task(phoneTaskID)
 			if task.Status != "doing" || task.Priority != core.PriorityLow || !slices.Contains(task.Labels, "on-the-go") {
@@ -563,6 +635,72 @@ func TestBrowserPhoneCreatesATask(t *testing.T) {
 				t.Errorf("the page threw %v", reading.Errors)
 			}
 			t.Logf("smallest control on the new task form at %dx%d: %.1fpx", size.width, size.height, reading.Smallest)
+		})
+	}
+}
+
+type phoneBareCreateReading struct {
+	Unfinished string
+	Pressed    []string
+	Shown      []string
+	CardShown  bool
+	CardTop    float64
+	CardBottom float64
+	Viewport   float64
+	Errors     []string
+}
+
+// A task created from the bare New Task address, with no column chosen, is
+// saved to the project's default status. The phone was showing another
+// column, and returns to the board on the column the task went to, with the
+// new card on the screen, rather than on the column it left with nothing to
+// say where the task went.
+func TestBrowserPhoneShowsATaskCreatedWithNoColumnChosen(t *testing.T) {
+	t.Parallel()
+	for _, size := range []struct{ width, height int }{{390, 844}, {844, 390}} {
+		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+			t.Parallel()
+			board := newPhoneBoard()
+			var reading phoneBareCreateReading
+			openInBrowser(t, board.handler(t), browserPage{
+				Width: size.width, Height: size.height, Phone: true, Path: "/tasks/new",
+				BeforeLoad: phoneWatch + rememberPhoneColumn("status:doing"),
+				Script: phoneHelpers + `(async () => {
+  const reading = { Viewport: innerHeight };
+  try {
+    await waitFor(() => document.querySelector("#task-title"), "the new task form");
+    await settle();
+    await tap(document.querySelector("#task-title"));
+    await type("Captured with no column");
+    await tap(document.querySelector(".task-actions .save-button"));
+    await waitFor(() => location.pathname === "/" && [...document.querySelectorAll(".task-card h3")].some((title) => title.textContent.includes("Captured with no column")), "the board with the new card");
+    await pause(600);
+    await settle();
+    const card = [...document.querySelectorAll(".task-card")].find((each) => each.querySelector("h3") && each.querySelector("h3").textContent.includes("Captured with no column"));
+    const rect = card.getBoundingClientRect();
+    reading.CardShown = getComputedStyle(card.closest(".column")).display !== "none" && rect.height > 0;
+    reading.CardTop = rect.top; reading.CardBottom = rect.bottom;
+    reading.Pressed = [...document.querySelectorAll("[data-status-tabs] .status-tab")].filter((tab) => tab.getAttribute("aria-pressed") === "true").map((tab) => tab.dataset.statusTab);
+    reading.Shown = [...document.querySelectorAll(".column")].filter((column) => getComputedStyle(column).display !== "none").map((column) => column.querySelector("[data-status]").dataset.status);
+  } catch (error) {
+    reading.Unfinished = String(error && error.message || error);
+  }
+  reading.Errors = window.__errors;
+  return reading;
+})()`,
+			}, &reading)
+			if reading.Unfinished != "" {
+				t.Fatalf("the reader could not finish: %s", reading.Unfinished)
+			}
+			if !slices.Equal(reading.Pressed, []string{"inbox"}) || !slices.Equal(reading.Shown, []string{"inbox"}) {
+				t.Errorf("after creating a task in the default column the board shows %v with %v pressed, want inbox", reading.Shown, reading.Pressed)
+			}
+			if !reading.CardShown || reading.CardTop < -0.5 || reading.CardBottom > reading.Viewport+0.5 {
+				t.Errorf("the new card is drawn %v at %.1f-%.1f on a %.0fpx screen, want it on the screen", reading.CardShown, reading.CardTop, reading.CardBottom, reading.Viewport)
+			}
+			if len(reading.Errors) > 0 {
+				t.Errorf("the page threw %v", reading.Errors)
+			}
 		})
 	}
 }

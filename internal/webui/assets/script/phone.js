@@ -6,11 +6,14 @@
       // columns, and leaving the cards undraggable at that width so a stroke
       // on one scrolls the page rather than starting a drag.
       //
+      // A phone held sideways — a touch screen under 500px tall — is laid out
+      // the same way, and its cards are as undraggable (see layout.css).
+      //
       // The query is the stylesheet's own, written once more here because a
       // script cannot read a media rule's condition back out of the sheet in
       // every browser this board is opened in. phone_desktop_test.go and
       // phone_layout_test.go check both sides of the number.
-      const phoneWidth = window.matchMedia ? window.matchMedia("(max-width: 560px)") : null;
+      const phoneWidth = window.matchMedia ? window.matchMedia("(max-width: 560px), (pointer: coarse) and (max-height: 500px)") : null;
       function phoneLayout() {
         return Boolean(phoneWidth && phoneWidth.matches);
       }
@@ -36,7 +39,27 @@
       // Whether the reader has picked a column on this page, and the column
       // this phone remembered when the page opened.
       let phoneColumnPicked = false;
-      const openingRemembered = rememberedPhoneColumn();
+      // A status is remembered by its name, and a status can be renamed: the
+      // server lists every name a rename retired with the live status it now
+      // resolves to, so a phone that was looking at a column since renamed
+      // comes back to that column, and remembers it by its new name.
+      const statusRenames = (() => {
+        try {
+          const parsed = JSON.parse(boardView.dataset.statusRenames || "{}");
+          return parsed && typeof parsed === "object" ? parsed : {};
+        } catch (_) {
+          return {};
+        }
+      })();
+      const openingRemembered = renamedPhoneColumn(rememberedPhoneColumn());
+      function renamedPhoneColumn(key) {
+        if (!key || key.indexOf("status:") !== 0) return key;
+        const status = key.slice("status:".length);
+        if (!Object.prototype.hasOwnProperty.call(statusRenames, status)) return key;
+        const renamed = "status:" + statusRenames[status];
+        rememberPhoneColumn(renamed);
+        return renamed;
+      }
       function rememberedPhoneColumn() {
         try {
           return window.localStorage ? window.localStorage.getItem(phoneColumnKey) : null;
@@ -111,9 +134,36 @@
         // phone that was last looking at it comes back to it a moment after
         // the page opens rather than not at all.
         if (!phoneColumnPicked && openingRemembered && keys.has(openingRemembered)) wanted = openingRemembered;
+        // A task this page has just created is drawn as a stand-in card until
+        // the server answers, and the reader lands on the board meanwhile. Its
+        // column may not be the one shown — a task created from the bare New
+        // Task address goes to the project's default status — so the first
+        // time a stand-in is drawn, its column is the one shown, and the reader
+        // sees where the task went. It is not remembered: the reader did not
+        // choose it.
+        const created = newlyCreatedColumn(columns);
+        if (created) {
+          phoneColumnPicked = true;
+          wanted = created;
+        }
         if (!wanted || !keys.has(wanted)) wanted = openingColumn;
         if (!keys.has(wanted) && columns.length) wanted = columns[0].key;
         showPhoneColumn(wanted, false);
+      }
+      // The column of a create's stand-in card this page has not seen before,
+      // if there is one.
+      const seenCreations = new Set();
+      function newlyCreatedColumn(columns) {
+        let found = null;
+        columns.forEach((column) => {
+          column.section.querySelectorAll('.task-card[data-pending-create="true"]').forEach((card) => {
+            const key = card.dataset.taskId;
+            if (!key || seenCreations.has(key)) return;
+            seenCreations.add(key);
+            found = column.key;
+          });
+        });
+        return found;
       }
       // Shows one column on a phone and presses its button. Every column but
       // that one is hidden by the phone rules alone, through the attribute,
@@ -187,16 +237,65 @@
       // rules): this keeps the number the same as the box's real height as
       // reports come and go and their text wraps. Wider than a phone the box
       // is no box at all and the number is left unset.
+      //
+      // It also keeps the box clear of the row of columns. On a short screen
+      // — a keyboard up, or a phone held sideways — the header and the filter
+      // row take more than half the height, and a box a third of the screen
+      // tall would cover the row until the page was scrolled. So while the
+      // row is drawn the box is no taller than the room under the row where
+      // it rests at the top of the page (--wb-notices-cap), down to 80px, about the
+      // shortest notice, under which it would be no use at all.
       const notices = document.querySelector("[data-notices]");
+      const noticesFloor = 80;
+      function noticesCap() {
+        if (!phoneLayout() || !statusTabs || !board || !statusTabs.offsetParent || typeof getComputedStyle !== "function") return 0;
+        const rowBottom = board.getBoundingClientRect().top + window.scrollY - (parseFloat(getComputedStyle(statusTabs).marginBottom) || 0);
+        const third = window.innerHeight / 3;
+        return Math.floor(Math.max(Math.min(third, window.innerHeight - rowBottom), Math.min(third, noticesFloor)));
+      }
       function measureNotices() {
         if (!notices) return;
         const root = document.documentElement;
         if (!root || !root.style || typeof root.style.setProperty !== "function") return;
+        const cap = noticesCap();
+        if (cap > 0) {
+          if (root.style.getPropertyValue("--wb-notices-cap") !== cap + "px") root.style.setProperty("--wb-notices-cap", cap + "px");
+        } else root.style.removeProperty("--wb-notices-cap");
         const height = phoneLayout() ? Math.ceil(notices.getBoundingClientRect().height) : 0;
         if (height > 0) root.style.setProperty("--wb-notices-height", height + "px");
         else root.style.removeProperty("--wb-notices-height");
       }
-      if (notices && typeof ResizeObserver === "function") new ResizeObserver(measureNotices).observe(notices);
+      if (notices && typeof ResizeObserver === "function") {
+        // The header and the filter row are what decide where the row rests,
+        // and they change height as the board's first render fills them.
+        // Measured a frame later: the cap it sets resizes the box it watches, and
+        // a change made inside the observer's own delivery is a loop the
+        // browser reports as an error.
+        const watched = new ResizeObserver(() => requestAnimationFrame(measureNotices));
+        [notices, document.querySelector(".app-header"), document.querySelector("[data-filter-row]")].forEach((element) => { if (element) watched.observe(element); });
+      }
+      if (typeof window.addEventListener === "function") window.addEventListener("resize", measureNotices);
+      // A notice that appears, or a report added to one, in a box already too
+      // full to show it is scrolled into view inside the box — the box alone,
+      // never the page — so what just happened is read whole rather than as a
+      // line peeking at the box's bottom edge. The others stay a scroll away.
+      function revealNotice(shown) {
+        if (!phoneLayout() || !shown || shown.hidden || typeof shown.getBoundingClientRect !== "function") return;
+        const inner = shown.getBoundingClientRect(), outer = notices.getBoundingClientRect();
+        if (inner.height === 0 || (inner.top >= outer.top && inner.bottom <= outer.bottom)) return;
+        const by = inner.height > outer.height || inner.top < outer.top ? inner.top - outer.top : inner.bottom - outer.bottom;
+        notices.scrollTop += by;
+      }
+      if (notices && typeof MutationObserver === "function") {
+        new MutationObserver((records) => {
+          let latest = null;
+          records.forEach((record) => {
+            if (record.type === "attributes" && record.target.parentNode === notices && !record.target.hidden) latest = record.target;
+            if (record.type === "childList") record.addedNodes.forEach((node) => { if (node.nodeType === 1 && node.closest && node.closest("[data-notices]") === notices) latest = node; });
+          });
+          if (latest) requestAnimationFrame(() => revealNotice(latest));
+        }).observe(notices, { attributes: true, attributeFilter: ["hidden"], childList: true, subtree: true });
+      }
       function phoneWidthChanged() {
         armCardDrags();
         // A row that was not drawn could not be slid; it is now.

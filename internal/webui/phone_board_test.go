@@ -34,11 +34,14 @@ type phoneBoard struct {
 	created int
 	edits   int
 	// statuses are the board's columns, phoneStatuses unless a test asks for
-	// others; project is what the project is called, and key the key its
-	// first tasks were minted under, "" for the default one.
-	statuses []phoneStatus
-	project  string
-	key      string
+	// others; project is what the project is called, key the key its first
+	// tasks were minted under, "" for the default one, and projectID the ID
+	// setup minted for it.
+	statuses  []phoneStatus
+	aliases   []core.StatusAlias
+	project   string
+	key       string
+	projectID string
 }
 
 const (
@@ -47,15 +50,17 @@ const (
 	phoneIdentity  = "dylan@example.com"
 	phoneLongLabel = "a-label-long-enough-to-run-past-the-edge-of-a-narrow-phone-screen"
 	phoneLongName  = "someone.with.a.remarkably.long.address.that.has.no.spaces@a-long-subdomain.example.com"
-	// phoneProjectName is what the phone board's project is called.
+	// phoneProjectName is what the phone board's project is called, and
+	// phoneProjectID the ID its setup minted.
 	phoneProjectName = "Atlas"
+	phoneProjectID   = "01J0000000000000000000PRJ1"
 )
 
 // rememberPhoneColumn is a script, for BeforeLoad, that leaves column in the
-// browser's storage as the one a phone was last looking at on the board of a
-// project called name whose keys are the default ones.
-func rememberPhoneColumn(name, column string) string {
-	return "try { localStorage.setItem(" + strconv.Quote(phoneColumnStorageKey(core.KeySet{}, name)) + ", " + strconv.Quote(column) + "); } catch (_) {}"
+// browser's storage as the one a phone was last looking at on the phone
+// board's project.
+func rememberPhoneColumn(column string) string {
+	return "try { localStorage.setItem(" + strconv.Quote(phoneColumnStorageKey(phoneProjectID, core.KeySet{}, phoneProjectName)) + ", " + strconv.Quote(column) + "); } catch (_) {}"
 }
 
 // phoneStatus is one of a phone board's columns.
@@ -81,13 +86,13 @@ var sevenPhoneStatuses = append(append([]phoneStatus{}, phoneStatuses...),
 	phoneStatus{"waiting", "Waiting on someone", nil},
 	phoneStatus{"archived", "Archived for good", []core.StatusTag{core.StatusTagDone}})
 
-func phoneVocabulary(t *testing.T, statuses []phoneStatus) core.Vocabulary {
+func phoneVocabulary(t *testing.T, statuses []phoneStatus, aliases ...core.StatusAlias) core.Vocabulary {
 	t.Helper()
 	definitions := make([]core.StatusDefinition, len(statuses))
 	for index, status := range statuses {
 		definitions[index] = core.StatusDefinition{Status: status.status, Label: status.label, Rank: fmt.Sprintf("%d/1", index+1), Tags: status.tags}
 	}
-	vocabulary, err := core.NewVocabulary(definitions, nil, nil)
+	vocabulary, err := core.NewVocabulary(definitions, aliases, nil)
 	if err != nil {
 		t.Fatalf("build the phone board's statuses: %v", err)
 	}
@@ -138,7 +143,20 @@ func newPhoneBoardWith(statuses []phoneStatus) *phoneBoard {
 			next++
 		}
 	}
-	return &phoneBoard{tasks: tasks, statuses: statuses, project: phoneProjectName}
+	return &phoneBoard{tasks: tasks, statuses: statuses, project: phoneProjectName, projectID: phoneProjectID}
+}
+
+// addQueued adds count more cards to the queued column, for a screen short
+// enough that the column's fourteen leave the page nowhere to scroll.
+func (board *phoneBoard) addQueued(count int) {
+	for index := 1; index <= count; index++ {
+		made := clientPlacementTask(fmt.Sprintf("WB-01J0000000000000000000PQ%02d", index), fmt.Sprintf("More queued work %d", index), "queued", core.PriorityLow)
+		made.Rank = fmt.Sprintf("%d/1", 100+index)
+		made.Head = "head-" + made.ID
+		made.CreatedAt = phoneStamp
+		made.UpdatedAt = phoneStamp
+		board.tasks = append(board.tasks, made)
+	}
 }
 
 func (board *phoneBoard) find(id string) (int, error) {
@@ -172,7 +190,7 @@ func (board *phoneBoard) task(id string) core.Task {
 
 func (board *phoneBoard) options(t *testing.T) Options {
 	t.Helper()
-	vocabulary := phoneVocabulary(t, board.statuses)
+	vocabulary := phoneVocabulary(t, board.statuses, board.aliases...)
 	keys := core.KeySet{}
 	if board.key != "" {
 		keys = core.FoundingKeySet(board.key)
@@ -195,7 +213,8 @@ func (board *phoneBoard) options(t *testing.T) Options {
 		Vocabulary: func(context.Context) (VocabularyState, error) {
 			return VocabularyState{Vocabulary: vocabulary, Head: "phone-head", Display: core.DisplaySettings{Name: board.project}, Keys: keys}, nil
 		},
-		Identity: phoneIdentity,
+		ProjectID: board.projectID,
+		Identity:  phoneIdentity,
 		List: func(context.Context) ([]core.Task, error) {
 			board.mu.Lock()
 			defer board.mu.Unlock()
