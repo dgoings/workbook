@@ -13,6 +13,12 @@ import (
 // underneath it; every notice can still be scrolled whole into view inside
 // the box; and a notice that appears in a box already full is scrolled into
 // view there, rather than left peeking at its bottom edge.
+//
+// A screen shorter still — a small phone held sideways under its browser's
+// bars — has less room under the row than the shortest notice, and the row
+// still wins: the box is the strip left under it, and once the page is
+// scrolled and the row held at the top, the box has its third of the screen
+// and still ends above nothing it covers.
 
 type phoneShortNoticesReading struct {
 	Unfinished   string
@@ -28,6 +34,10 @@ type phoneShortNoticesReading struct {
 	BoxTopAtLast float64
 	BoxEndAtLast float64
 	TabTapped    bool
+	HeldRowEnd   float64
+	HeldBoxTop   float64
+	HeldBoxEnd   float64
+	HeldTapped   bool
 	Errors       []string
 }
 
@@ -64,6 +74,20 @@ const phoneShortNoticesScript = phoneHelpers + `
     const at = doing.getBoundingClientRect();
     const hit = document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2);
     reading.TabTapped = Boolean(hit && doing.contains(hit));
+    // Scrolled past the header, the row is held at the top and the box has
+    // the room under it.
+    window.scrollTo(0, row.getBoundingClientRect().top + window.scrollY + 120);
+    await settle();
+    await settle();
+    reading.HeldRowEnd = row.getBoundingClientRect().bottom;
+    reading.HeldBoxTop = box.getBoundingClientRect().top;
+    reading.HeldBoxEnd = box.getBoundingClientRect().bottom;
+    const held = doing.getBoundingClientRect();
+    const heldHit = document.elementFromPoint(held.left + held.width / 2, held.top + held.height / 2);
+    reading.HeldTapped = Boolean(heldHit && doing.contains(heldHit));
+    window.scrollTo(0, 0);
+    await settle();
+    await settle();
     for (const notice of [...box.children].filter((each) => !each.hidden)) {
       const name = notice.hasAttribute("data-notice") ? "failure" : notice.hasAttribute("data-held-change-notice") ? "held" : "vocabulary";
       box.scrollTop += notice.getBoundingClientRect().top - box.getBoundingClientRect().top;
@@ -82,7 +106,10 @@ const phoneShortNoticesScript = phoneHelpers + `
 
 func TestBrowserPhoneThreeNoticesLeaveTheRowClearOnAShortScreen(t *testing.T) {
 	t.Parallel()
-	for _, size := range []struct{ width, height int }{{360, 400}, {844, 390}} {
+	// 360x400 and 844x390 leave a whole notice under the row; 667x320 leaves
+	// less than one, with the row on the screen; 568x260 is shorter than the
+	// header and the filter row, so the row is below the screen at rest.
+	for _, size := range []struct{ width, height int }{{360, 400}, {844, 390}, {667, 320}, {568, 260}} {
 		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
 			t.Parallel()
 			var reading phoneShortNoticesReading
@@ -94,8 +121,17 @@ func TestBrowserPhoneThreeNoticesLeaveTheRowClearOnAShortScreen(t *testing.T) {
 				t.Fatalf("the reader could not finish: %s", reading.Unfinished)
 			}
 			t.Logf("at %dx%d the row ends at %.1f and the notices run %.1f-%.1f", size.width, size.height, reading.RowBottom, reading.BoxTop, reading.BoxBottom)
-			if reading.RowBottom > reading.BoxTop+0.5 || !reading.TabTapped {
+			if reading.RowBottom <= reading.Viewport && (reading.RowBottom > reading.BoxTop+0.5 || !reading.TabTapped) {
 				t.Errorf("with the page at its top the row of columns ends at %.1f, under notices from %.1f (a tap on it reaches it: %v)", reading.RowBottom, reading.BoxTop, reading.TabTapped)
+			}
+			if reading.RowBottom > reading.Viewport && reading.BoxBottom-reading.BoxTop < 79.5 {
+				t.Errorf("with the row below the screen the notices are %.1fpx tall, want the 80px floor", reading.BoxBottom-reading.BoxTop)
+			}
+			if reading.HeldRowEnd > reading.HeldBoxTop+0.5 || !reading.HeldTapped {
+				t.Errorf("with the row held at the top it ends at %.1f, under notices from %.1f (a tap on it reaches it: %v)", reading.HeldRowEnd, reading.HeldBoxTop, reading.HeldTapped)
+			}
+			if third := reading.Viewport / 3; reading.HeldBoxEnd-reading.HeldBoxTop < third-1 {
+				t.Errorf("with the row held at the top the notices are %.1fpx tall, want a third of the %.0fpx screen", reading.HeldBoxEnd-reading.HeldBoxTop, reading.Viewport)
 			}
 			if reading.BoxBottom < reading.Viewport-0.5 || reading.BoxBottom > reading.Viewport+0.5 {
 				t.Errorf("the notices end at %.1f on a %.0fpx screen", reading.BoxBottom, reading.Viewport)
