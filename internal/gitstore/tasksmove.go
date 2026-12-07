@@ -1025,8 +1025,9 @@ func (r *Repository) carryConfig(ctx context.Context, config core.ProjectConfig,
 //
 // The probe refs are this command's own: a run removes, with its own, every
 // probe an earlier run left behind, which a stopped run or a refused removal
-// does. Probe names are ULIDs, so an earlier run's sorts before this one's,
-// and only those are removed. A destination that refuses to delete refs is
+// does. Every probe listed is removed, whatever its name sorts as: names are
+// ULIDs, and one drawn on a machine whose clock ran fast sorts after every
+// later run's. A destination that refuses to delete refs is
 // refused once, saying so: a run that finds an earlier probe it cannot remove
 // stops before writing another, so at most one is ever left there.
 func (r *Repository) refuseUnfitDestination(ctx context.Context, from, to string, allowBranches bool) error {
@@ -1056,7 +1057,7 @@ func (r *Repository) refuseUnfitDestination(ctx context.Context, from, to string
 		case strings.HasPrefix(name, "refs/heads/"):
 			branches = append(branches, name)
 			branchTips = append(branchTips, tip)
-		case strings.HasPrefix(name, sameRepositoryProbePrefix) && name < probe:
+		case strings.HasPrefix(name, sameRepositoryProbePrefix):
 			leftover = append(leftover, name)
 		}
 	}

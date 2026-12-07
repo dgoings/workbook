@@ -1985,8 +1985,9 @@ repository and one filled beforehand are both accepted, and the same repository
 shows it through any spelling, link or case of its address.
 
 That namespace is the command's own. A run removes, with its own probe, every
-probe an earlier run left at the new place, which a stopped run leaves; those
-are the ones whose names sort before its own. A new place that refuses to delete
+probe an earlier run left at the new place, which a stopped run leaves,
+whatever its name sorts as (one drawn on a machine whose clock ran fast sorts
+after a later run's). A new place that refuses to delete
 refs, as a host's rule against deletions does, is refused, exit 1, saying which
 probe could not be removed and that deleting refs under `refs/workbook/probes/`
 must be allowed there or the probe removed by hand. A run that then finds that
