@@ -123,6 +123,8 @@
         }
         const reason = deleted
           ? "The task was deleted elsewhere, which is why the save was refused."
+          : cacheWasBusy(error)
+          ? "The board was busy, so the save was refused; nobody else changed the task."
           : (error && error.category === "stale-write"
             ? "The task changed elsewhere, so the save was refused."
             : (error instanceof Error ? error.message : "Task update failed."));
@@ -224,7 +226,9 @@
           open.report("The change made on the board may already have been saved: the server refused it only after asking this page to wait, and the board could not be read to check. Your edits are kept; check the board before making that change again.");
           return;
         }
-        open.report((error && error.category === "stale-write"
+        open.report((cacheWasBusy(error)
+          ? "The board was busy, so the change made on the board was not saved."
+          : error && error.category === "stale-write"
           ? "That task changed elsewhere."
           : "Task update failed.") + (held
           ? (boardRead

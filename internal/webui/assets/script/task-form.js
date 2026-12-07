@@ -272,7 +272,9 @@
 		          return;
 		        }
 		        if (rebase.head) expectedHead = rebase.head;
-		        text(result, rebase.boardRead
+		        text(result, cacheWasBusy(error)
+		          ? "The board was busy, so the task was not deleted. Press Delete again."
+		          : rebase.boardRead
 		          ? "That task changed elsewhere, so it was not deleted. Press Delete again to delete the version the server now holds."
 		          : "That task changed elsewhere, so it was not deleted, and the latest version could not be loaded. Try again once the board is current.");
 		        return;
@@ -786,8 +788,14 @@
               // machinery that hands values back creates a *different* task,
               // which is a decision for the reader and not a consolation to
               // hand them mid-sentence.
+              // A busy cache refuses with the same category and nobody changed
+              // the task (see cacheWasBusy), so the form says what happened.
               text(result, deleted
                 ? "That task was deleted elsewhere, so the server holds no version of it to save to. Your edits are kept here, but another save would be refused too; copy anything you want to keep before you leave this form."
+                : cacheWasBusy(error)
+                ? (rebase.boardRead
+                  ? "The board was busy; nothing was saved. Your edits are kept; save again."
+                  : "The board was busy; nothing was saved, and the board could not be refreshed. Your edits are kept; save again once the board is current.")
                 : rebase.boardRead
                   ? "That task changed elsewhere. Your edits are kept; save again to apply them to the version the server holds."
                   : "That task changed elsewhere, and the latest version could not be loaded. Your edits are kept; save again once the board is current.");
