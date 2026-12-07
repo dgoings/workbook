@@ -423,12 +423,19 @@ func TestBrowserTaskPageDropsAnotherTasksRelics(t *testing.T) {
 	openInBrowser(t, NewHandler(options), browserPage{Width: 1440, Height: 900, Path: "/tasks/" + phoneTaskID, Script: taskRelicHelpers + `
 (async () => {
   const slow = "/api/tasks/` + phoneTaskID + `/relics";
+  // The page reads each answer with response.json() and decides in the same
+  // turn whether to draw it, so a read body is the state to wait for.
+  const readAnswers = [];
+  const realJSON = Response.prototype.json;
+  Response.prototype.json = function () {
+    return realJSON.call(this).finally(() => readAnswers.push(this.url));
+  };
   await waitFor(() => taskRelics() && taskRelics().isConnected && taskRelics().dataset.taskRelicsState === "loading", "the first read to start");
   history.pushState({}, "", "/tasks/` + phoneWideID + `");
   window.dispatchEvent(new PopStateEvent("popstate"));
   await waitForTaskRelics();
-  await waitFor(() => performance.getEntriesByType("resource").some((entry) => entry.name.endsWith(slow)), "the first read to land");
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await waitFor(() => readAnswers.some((address) => address.endsWith(slow)), "the page to read the first read's answer");
+  await new Promise((resolve) => setTimeout(resolve, 0));
   return { rows: taskRelicRows().length, hidden: taskRelics().hidden };
 })()`}, &result)
 	if result.Rows != 0 || !result.Hidden {
