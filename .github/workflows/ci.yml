@@ -9,34 +9,14 @@ permissions:
   contents: read
 
 jobs:
-  gits:
-    name: Git builds on macos-15
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: "1.26.5"
-      - name: Compare git builds
-        shell: bash
-        run: |
-          go build -o "$RUNNER_TEMP/measure" .measure/main.go
-          clt=/Library/Developer/CommandLineTools/usr/bin
-          xcode="$(xcode-select -p)/usr/bin"
-          for round in 1 2; do
-            for dir in /opt/homebrew/bin "$xcode" "$clt"; do
-              [ -x "$dir/git" ] || { echo "absent: $dir/git"; continue; }
-              echo "GITBUILD round $round $dir/git $("$dir/git" --version)"
-              otool -L "$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$dir/git")"
-              PATH="$dir:$PATH" "$RUNNER_TEMP/measure" gitonly
-            done
-          done
-
-  count:
-    name: Count git processes on ubuntu-24.04
-    runs-on: ubuntu-24.04
+  release-cost:
+    name: Release tests alone on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,23 +24,11 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: "1.26.5"
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: "22"
-      - name: Test with git tracing
+      - name: Time the release tests one at a time
         shell: bash
         run: |
-          mkdir -p "$RUNNER_TEMP/trace"
-          GIT_TRACE2_EVENT="$RUNNER_TEMP/trace" go test ./... -json -timeout 45m > "$RUNNER_TEMP/test.json" || true
-          echo "GITCOUNT processes $(find "$RUNNER_TEMP/trace" -type f | wc -l)"
-          find "$RUNNER_TEMP/trace" -type f -print0 | xargs -0 cat | python3 -I -c '
-          import sys,json,collections
-          total=0.0; n=0; names=collections.Counter()
-          for line in sys.stdin:
-              if "\"event\":\"atexit\"" in line:
-                  total+=json.loads(line)["t_abs"]; n+=1
-              elif "\"event\":\"cmd_name\"" in line:
-                  names[json.loads(line)["name"]]+=1
-          print("GITCOUNT atexit", n, "summed git wall seconds", round(total))
-          print("GITCOUNT top", names.most_common(20))
-          '
+          go test -c -o "$RUNNER_TEMP/warm" ./internal/release/
+          for name in TestReleaseScriptProducesDeterministicArtifacts TestReleaseScriptCreatesVerifiedPlatformArchives; do
+            TIMEFORMAT="ALONE $name real %R user %U sys %S"
+            time go test -count=1 -run "^$name\$" ./internal/release/
+          done
