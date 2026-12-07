@@ -4221,7 +4221,13 @@ does a touch screen less than 500 CSS pixels tall, whatever its width: a phone
 held sideways, about 844 by 390 and up to 932 by 430. The shortest tablet held
 sideways is over 700 tall, and a desktop window that short has a mouse rather
 than a touch screen, so both keep the desktop layout. Above 560, on anything
-else, the board is laid out exactly as it was before this layout existed.
+else, the board is laid out exactly as it was before this layout existed. The
+page tells the browser that an on-screen keyboard covers it rather than
+shrinking it (`interactive-widget=resizes-visual`, which current Chrome,
+Firefox and Safari already do by default), so opening the keyboard does not
+switch a tablet held sideways to the phone layout mid-typing. A browser that
+ignores that and shrinks the page can still switch it; the field being typed
+in keeps its focus and its text when it does.
 
 At that width the board shows one column at a time. A row of the columns'
 names, each with its task count, sits under the header and stays at the top of
@@ -4260,10 +4266,13 @@ phone. The board's notices, such as a change held because a proxy asked the
 page to wait, are stacked in one box held at the bottom of the screen while
 there is page below it. The box is never taller than a third of the screen
 and scrolls inside itself past that, and a control brought into view by focus
-is kept clear of it. On a short screen, such as one with the keyboard up or a
-phone held sideways, the box is also kept below the row of columns while the
-page is at its top, down to 80 pixels tall. A notice that appears in a box
-already full is scrolled into view inside it.
+is kept clear of it. On a short screen, such as a phone held sideways, the box
+is also kept below the row of columns wherever the row is on the screen: under
+it where it rests with the page at its top, and growing to its third once the
+page is scrolled and the row is held at the top. On a screen too short for the
+row and a whole notice, the box is the strip left under the row and scrolls
+inside itself; it is 80 pixels tall only while the row is below the screen. A
+notice that appears in a box already full is scrolled into view inside it.
 
 Saving the board to a phone's home screen gives the shortcut the Workbench icon
 and the project's name. The page links a web manifest whose `display` is

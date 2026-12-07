@@ -126,7 +126,9 @@
          script brings a control into view, so a control never lands under it.
          The notices inside it neither scroll nor cap themselves: the box does
          both for all of them. On a short screen phone.js lowers the cap to the
-         room under the row of columns, so the box never covers the row. */
+         room under the row of columns where the row is now, at rest or held
+         at the top, so the box never covers the row, however short the
+         screen. */
       html { scroll-padding-bottom: var(--wb-notices-height, 0px); }
       .notices { display: flex; flex-direction: column; order: 1; position: sticky; bottom: 0; z-index: 5; max-height: 33vh; max-height: 33dvh; max-height: var(--wb-notices-cap, 33dvh); overflow-y: auto; }
       .notice { flex: 0 0 auto; max-height: none; overflow: visible; padding: .5rem .75rem; border-top: 1px solid var(--wb-hairline); }
