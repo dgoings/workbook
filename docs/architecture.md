@@ -900,11 +900,16 @@ local:   C ── L1                  C compacts R; L1 rewrites the description
 after:   C ── L1 ── O1'           parked at refs/workbook/reconciled/<id>/0
 ```
 
-`L1`'s operation is in the history, but `O1'` overrode it. So for a parked tip
-on the task's own history the board reports the last edit after the root that
-set the description the parked tip shows, when a later commit changed it,
-unless the current description is that text again; every other edit there is
-settled.
+`L1`'s operation is in the history, but `O1'` overrode it. The replay
+records that by creating `refs/workbook/reconciled/<id>/0-overridden` at `O1'`
+beside the parked ref, in the same ref transaction. The board reports the
+description the task held just before that commit, as the edit that set it
+(`L1` here, or the checkpoint `C` when the text was edited before the
+compaction), until a state from `O1'` on holds the text again or somebody
+dismisses it. Everything else on the parked tip, and any parked tip on the
+history without that record, is settled. The record is local bookkeeping, not
+a format: a commit ID under a name every parked-ref enumeration skips, which
+goes wherever its parked ref goes.
 
 Exclusive claims are different. When `--remote-required` is used, a claim succeeds only after the remote accepts a fast-forward update based on the task ref that was fetched. If another agent claimed the task first, Workbook refetches and reports that the claim failed instead of merging two exclusive claims. Offline claims, if supported, must be visibly tentative.
 

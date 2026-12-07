@@ -16,21 +16,20 @@ func TestUnreadableParkedRefIsLoggedOncePerCommit(t *testing.T) {
 	t.Parallel()
 	var out bytes.Buffer
 	log := &unreadableParkedLog{out: &out}
-	heads := map[string]string{"WB-1": "t1", "WB-2": "t2"}
 	bad := gitstore.UnreadableParkedRef{
 		TaskID: "WB-1", Ref: "refs/workbook/reconciled/WB-1/0", Commit: "abc", Reason: "its commit abc is not in this clone",
 	}
 	other := gitstore.UnreadableParkedRef{
 		TaskID: "WB-2", Ref: "refs/workbook/reconciled/WB-2/1", Commit: "def", Reason: "the task's tip t2 cannot be read",
 	}
-	log.note(heads, []gitstore.UnreadableParkedRef{bad, other})
-	log.note(heads, []gitstore.UnreadableParkedRef{bad, other})
+	log.note([]gitstore.UnreadableParkedRef{bad, other})
+	log.note([]gitstore.UnreadableParkedRef{bad, other})
 	movedTip := other
 	movedTip.Reason = "the task's tip t3 cannot be read"
-	log.note(map[string]string{"WB-1": "t1", "WB-2": "t3"}, []gitstore.UnreadableParkedRef{bad, movedTip})
+	log.note([]gitstore.UnreadableParkedRef{bad, movedTip})
 	moved := bad
 	moved.Commit, moved.Reason = "fed", "it points at a tree, not a commit"
-	log.note(heads, []gitstore.UnreadableParkedRef{moved, other})
+	log.note([]gitstore.UnreadableParkedRef{moved, other})
 
 	want := []string{
 		"workbook serve: skipped parked ref refs/workbook/reconciled/WB-1/0 (commit abc) of WB-1, which cannot be shown as set-aside edits: its commit abc is not in this clone",
@@ -42,11 +41,10 @@ func TestUnreadableParkedRefIsLoggedOncePerCommit(t *testing.T) {
 	}
 }
 
-// The record of what was logged holds only parked refs that are unreadable
-// now. A listing that names a task and no longer reports one of its parked
-// refs, because it was dismissed, removed or became readable, forgets it; a
-// listing of other tasks forgets nothing of this one. A ref forgotten and met
-// unreadable again is named again.
+// The record of what was logged holds only parked refs the latest listing
+// reports unreadable. One it no longer reports, because it was dismissed or
+// removed, became readable, or its task is gone after a reset, is forgotten,
+// and named again if it is met unreadable again.
 func TestUnreadableParkedLogForgetsRefsNoLongerReported(t *testing.T) {
 	t.Parallel()
 	var out bytes.Buffer
@@ -57,16 +55,16 @@ func TestUnreadableParkedLogForgetsRefsNoLongerReported(t *testing.T) {
 	other := gitstore.UnreadableParkedRef{
 		TaskID: "WB-2", Ref: "refs/workbook/reconciled/WB-2/0", Commit: "def", Reason: "its commit def is not in this clone",
 	}
-	log.note(map[string]string{"WB-1": "t1", "WB-2": "t2"}, []gitstore.UnreadableParkedRef{bad, other})
-	log.note(map[string]string{"WB-2": "t2"}, []gitstore.UnreadableParkedRef{other})
-	if got := len(log.logged); got != 2 {
-		t.Fatalf("logged = %v, want both refs while a listing of WB-2 alone says nothing of WB-1", log.logged)
-	}
-	log.note(map[string]string{"WB-1": "t1", "WB-2": "t2"}, []gitstore.UnreadableParkedRef{other})
+	log.note([]gitstore.UnreadableParkedRef{bad, other})
+	log.note([]gitstore.UnreadableParkedRef{other})
 	if _, kept := log.logged[bad.Ref]; kept || len(log.logged) != 1 {
 		t.Fatalf("logged = %v, want only %s", log.logged, other.Ref)
 	}
-	log.note(map[string]string{"WB-1": "t1"}, []gitstore.UnreadableParkedRef{bad})
+	log.note(nil)
+	if len(log.logged) != 0 {
+		t.Fatalf("logged = %v after a listing with nothing unreadable, want nothing", log.logged)
+	}
+	log.note([]gitstore.UnreadableParkedRef{bad})
 	if got := strings.Count(out.String(), bad.Ref); got != 2 {
 		t.Fatalf("log names %s %d times, want twice:\n%s", bad.Ref, got, out.String())
 	}

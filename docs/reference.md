@@ -4209,23 +4209,30 @@ replayed onto the checkpoint, on top of whatever was edited here since, and a
 description both sides rewrote takes `origin`'s text, applied over this
 clone's. The pre-sync tip is parked as usual, but it is then part of the
 task's history, so its edits are all "in the history" though `origin` never
-saw the one it overrode. For such a parked tip the first rule above does not
-settle that one edit: the last edit on the parked tip, made since the
-checkpoint, that set the description it shows is reported when a later commit
-in the task's history changed that description, unless the task's current
-description is that text again. Every other edit on it was carried with
-nothing written over it and is settled. A dependency that would close a cycle
-is the replay's other origin-wins conflict, but the path it closes runs
-through another task's dependency, which is kept, so it overrides no edit of
-the task and nothing is shown for it. Because the board cannot tell the
-replayed commits from later ones, a later description change, by anyone,
-counts the same way: when the parked tip was left by a dependency cycle and
-held a description edit of its own, a later change to that description shows
-the edit too, until it is dismissed.
+saw the text it overrode. So the replay also records where it did so: beside
+`refs/workbook/reconciled/<task>/<n>` it creates
+`refs/workbook/reconciled/<task>/<n>-overridden`, naming the replayed commit
+that applied `origin`'s description. That ref is local like the parked ref,
+is never pushed, holds nothing but the commit it names, and goes wherever the
+parked ref goes: a dismissal, retirement, `workbook compact`, `workbook reset`
+and a backup bundle all take the two together. For such a parked tip the
+board reports the description the task held just before that commit, as the
+edit that set it; when that is a description edited here before the
+compaction, which only the checkpoint holds, it is shown as the description
+`field.set` it amounts to, under the checkpoint's commit. It is settled for
+good once a state from that commit on holds the text again, because somebody
+copied it back; a later change does not bring it back. Every other edit on the
+parked tip was carried by the replay with nothing written over it and is
+settled for good, whatever is edited afterwards. A parked tip on the task's
+history with no such record holds nothing that was written over. A dependency
+that would close a cycle is the replay's other origin-wins conflict, but the
+path it closes runs through another task's dependency, which is kept, so it
+overrides no edit of the task: nothing is recorded and nothing is shown for
+it.
 
-Dismissing is the way to clear anything else. Nothing new is recorded and no
-format changes: the answer is read from the parked refs, so it survives a
-restart and needs no record of its own. A board built without the reader shows
+Dismissing is the way to clear anything else. Apart from that one side ref no
+new record is kept and no format changes: the answer is read from the parked
+refs, so it survives a restart. A board built without the reader shows
 nothing.
 
 The board keeps, in memory, one verdict per parked ref, keyed by the commit the
@@ -4288,9 +4295,11 @@ and writes `workbook serve: <person> dismissed the set-aside edits of <task>
 held at <ref> (commit <commit>)` to the server's standard error; nothing is
 recorded in the repository. The commits stay in the object store until Git
 collects them. A parked ref holding a set-aside edit is never pruned by
-itself, so it stays until dismissed, or until a manual `workbook compact` or
-`workbook compact --adopt <id> --discard-local` in the serving checkout drops
-it, after writing it to the backup bundle unless told `--no-backup`.
+itself, so it stays until it is copied back or dismissed, or until a manual
+`workbook compact` or `workbook compact --adopt <id> --discard-local` in the
+serving checkout drops it: compacting a task deletes every parked ref it has,
+set-aside edits included, after writing them to the backup bundle unless told
+`--no-backup`, so the text is then only in that bundle.
 
 ### Behind a sign-in proxy
 

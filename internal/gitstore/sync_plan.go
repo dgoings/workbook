@@ -37,6 +37,10 @@ type canonicalRefUpdate struct {
 	// tip, so the commit is never unreachable even momentarily.
 	ParkedRef  string
 	ParkedHead string
+	// OverriddenHead, with ParkedRef, creates the parked ref's side ref
+	// (overriddenRefName) at this commit: the replayed commit that applied
+	// origin's description over the one the parked tip holds.
+	OverriddenHead string
 	// NoPark marks a move off the old tip that deliberately keeps nothing of
 	// it, as adopting origin's compaction does: parking the tip, or leaving it
 	// in the task ref's reflog, would keep the compacted history alive. It
@@ -259,6 +263,14 @@ func (r *Repository) updateCanonicalRefsFromValidated(
 				return core.Wrap(core.CategoryCorruptData, "parked task ref target is invalid", err)
 			}
 		}
+		if update.OverriddenHead != "" {
+			if update.ParkedRef == "" {
+				return core.Errorf(core.CategoryCorruptData, "canonical ref update for task %q records an override without parking", update.TaskID)
+			}
+			if err := r.validateFullObjectID(update.OverriddenHead); err != nil {
+				return core.Wrap(core.CategoryCorruptData, "overridden description target is invalid", err)
+			}
+		}
 		current, found := observed[update.TaskID]
 		switch {
 		case update.Expected == "" && found:
@@ -274,6 +286,9 @@ func (r *Repository) updateCanonicalRefsFromValidated(
 		ref := taskRefPrefix + update.TaskID
 		if update.ParkedRef != "" {
 			fmt.Fprintf(&input, "create %s %s\n", update.ParkedRef, update.ParkedHead)
+			if update.OverriddenHead != "" {
+				fmt.Fprintf(&input, "create %s %s\n", overriddenRefName(update.ParkedRef), update.OverriddenHead)
+			}
 		}
 		if update.DropParked || update.DropSettledParked {
 			parked, err := r.listParkedRefs(ctx, config, reconciledRefPrefix+update.TaskID+"/")
@@ -297,7 +312,7 @@ func (r *Repository) updateCanonicalRefsFromValidated(
 				if !validParkedRefName(update.TaskID, entry.name) {
 					return core.Errorf(core.CategoryCorruptData, "parked ref %q does not belong to task %s", entry.name, update.TaskID)
 				}
-				fmt.Fprintf(&input, "delete %s %s\n", entry.name, entry.objectID)
+				input.WriteString(entry.deleteLines())
 			}
 		}
 		if update.Expected == "" {

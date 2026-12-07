@@ -2363,7 +2363,7 @@ func runServeWithEnvironment(
 			if err != nil {
 				return nil, err
 			}
-			unreadable.note(heads, report.Unreadable)
+			unreadable.note(report.Unreadable)
 			return report.Edits, nil
 		},
 		DismissSetAside: func(requestContext context.Context, taskID, parkedRef, parked string) error {
@@ -3095,11 +3095,13 @@ func openRepositoryFor(ctx context.Context, cwd string, stderr io.Writer, remote
 // second does not repeat it, nor does a task whose tip moves and changes the
 // reason's wording.
 //
-// It remembers only the refs that are unreadable now: a listing that names a
-// task and no longer reports one of its parked refs, because somebody
-// dismissed or removed it or it became readable, forgets it, so the record is
-// never larger than the refs it describes. A ref forgotten and met unreadable
-// again is named again.
+// It remembers only the refs the latest listing reported unreadable: one it
+// no longer reports, because somebody dismissed or removed it, it became
+// readable, or its task is gone from the board after a reset, is forgotten,
+// so the record is never larger than the refs it describes. The board always
+// lists every task it shows, so a ref is not forgotten merely because a
+// listing left its task out. A ref forgotten and met unreadable again is
+// named again.
 type unreadableParkedLog struct {
 	mu  sync.Mutex
 	out io.Writer
@@ -3109,8 +3111,8 @@ type unreadableParkedLog struct {
 }
 
 // note logs what refs names that has not been logged, and forgets what was
-// logged of the tasks heads names that refs no longer names.
-func (log *unreadableParkedLog) note(heads map[string]string, refs []gitstore.UnreadableParkedRef) {
+// logged that refs no longer names.
+func (log *unreadableParkedLog) note(refs []gitstore.UnreadableParkedRef) {
 	if log.out == nil {
 		return
 	}
@@ -3132,10 +3134,7 @@ func (log *unreadableParkedLog) note(heads map[string]string, refs []gitstore.Un
 		fmt.Fprintf(log.out, "workbook serve: skipped parked ref %s (commit %s) of %s, which cannot be shown as set-aside edits: %s\n",
 			ref.Ref, ref.Commit, ref.TaskID, ref.Reason)
 	}
-	for name, logged := range log.logged {
-		if _, listed := heads[logged.TaskID]; !listed {
-			continue
-		}
+	for name := range log.logged {
 		if _, still := current[name]; !still {
 			delete(log.logged, name)
 		}
