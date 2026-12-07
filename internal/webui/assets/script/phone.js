@@ -6,11 +6,14 @@
       // columns, and leaving the cards undraggable at that width so a stroke
       // on one scrolls the page rather than starting a drag.
       //
+      // A phone held sideways — a touch screen under 500px tall — is laid out
+      // the same way, and its cards are as undraggable (see layout.css).
+      //
       // The query is the stylesheet's own, written once more here because a
       // script cannot read a media rule's condition back out of the sheet in
       // every browser this board is opened in. phone_desktop_test.go and
       // phone_layout_test.go check both sides of the number.
-      const phoneWidth = window.matchMedia ? window.matchMedia("(max-width: 560px)") : null;
+      const phoneWidth = window.matchMedia ? window.matchMedia("(max-width: 560px), (pointer: coarse) and (max-height: 500px)") : null;
       function phoneLayout() {
         return Boolean(phoneWidth && phoneWidth.matches);
       }

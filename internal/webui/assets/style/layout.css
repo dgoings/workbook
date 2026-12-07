@@ -43,7 +43,7 @@
       .task-editor { align-self: start; height: calc(100dvh - 20rem); min-height: 17rem; max-height: 24rem; }
       .task-sidebar { overflow-y: visible; }
     }
-    @media (max-width: 760px) {
+    @media (max-width: 760px), (pointer: coarse) and (max-height: 500px) {
       .task-route { height: auto; min-height: 100%; }
       .task-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto auto; }
       .task-editor { grid-template-rows: auto auto; }
@@ -69,8 +69,19 @@
        third of its height for cards; scrolled away, the whole screen below
        the row of columns is the column. That row is the one thing held in
        place — position: sticky against the viewport, which is why nothing
-       between it and the root may be a scroller of its own at this width. */
-    @media (max-width: 560px) {
+       between it and the root may be a scroller of its own at this width.
+
+       A phone held sideways is about 844 by 390, up to 932 by 430, and gets
+       this layout too: a touch screen (a coarse pointer) under 500px tall.
+       Side by side, the columns would leave it the height under a header and
+       a filter row, about half of 390, with cards that drag under a finger
+       meant to scroll. One column, under the row, takes the whole height once
+       the header scrolls away, and a column's cards share the width in as
+       many 18rem tracks as it holds — two at 844, three at 932. A desktop
+       window that short has a fine pointer and keeps the desktop layout, and
+       the shortest tablet held sideways is over 700 tall. The same query
+       stacks a task's page above, and is in phone.js and body.html. */
+    @media (max-width: 560px), (pointer: coarse) and (max-height: 500px) {
       body { height: auto; min-height: 100vh; min-height: 100dvh; overflow: visible; }
       main { flex: 0 0 auto; overflow: visible; container-type: inline-size; padding: 0 .75rem 1rem; }
       .app-header { gap: .5rem; padding: .85rem .75rem .6rem; }
@@ -128,7 +139,7 @@
       .board { display: block; overflow: visible; padding-bottom: 0; }
       .column { display: none; min-width: 0; }
       .column[data-phone-current] { display: grid; }
-      .task-list { overflow: visible; }
+      .task-list { overflow: visible; grid-template-columns: repeat(auto-fill, minmax(min(18rem, 100%), 1fr)); align-items: start; }
       .unknown-status__list { grid-auto-columns: minmax(0, calc(100vw - 4rem)); }
       /* A card is opened by its title, so the title is a line as tall as a
          thumb rather than the height of its text. */
@@ -138,7 +149,7 @@
          column. */
       .task-route__header { padding: .8rem .85rem; }
       .task-route__header h2 { overflow-wrap: anywhere; }
-      .task-editor { padding: .85rem; }
+      .task-editor { height: auto; min-height: 0; max-height: none; padding: .85rem; }
       /* One track that may be narrower than its widest label chip, which then
          ends in its ellipsis rather than widening the page. */
       .task-properties, .field, .label-editor { grid-template-columns: minmax(0, 1fr); }

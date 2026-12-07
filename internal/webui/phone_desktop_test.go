@@ -120,11 +120,13 @@ type layoutCapture struct {
 // Above the breakpoint, every route the phone layout styles is laid out
 // exactly as it is with the phone rules taken away, and the cards still drag.
 // The widths are a portrait tablet, the two desktop windows the board is
-// measured at elsewhere, and the first width past the breakpoint.
+// measured at elsewhere, and the first width past the breakpoint, and a
+// desktop window as short as a phone held sideways, which has a mouse rather
+// than a touch screen and so keeps the desktop layout.
 func TestBrowserPhoneRulesStayBelowTheBreakpoint(t *testing.T) {
 	t.Parallel()
 	dump := os.Getenv("WORKBOOK_TEST_LAYOUT_DUMP")
-	for _, size := range []struct{ width, height int }{{phoneBreakpoint + 1, 900}, {768, 1024}, {1280, 800}, {1440, 900}} {
+	for _, size := range []struct{ width, height int }{{phoneBreakpoint + 1, 900}, {768, 1024}, {1280, 800}, {1440, 900}, {844, 390}} {
 		for _, route := range phoneLayoutRoutes {
 			t.Run(fmt.Sprintf("%s-%dx%d", route.name, size.width, size.height), func(t *testing.T) {
 				t.Parallel()

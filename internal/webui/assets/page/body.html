@@ -243,7 +243,7 @@
         (() => {
           const view = document.querySelector("[data-board-view]");
           const row = view && view.querySelector("[data-status-tabs]");
-          if (!row || !window.matchMedia || !window.matchMedia("(max-width: 560px)").matches) return;
+          if (!row || !window.matchMedia || !window.matchMedia("(max-width: 560px), (pointer: coarse) and (max-height: 500px)").matches) return;
           if (!window.CSS || typeof window.CSS.escape !== "function") return;
           let remembered = null;
           try {
@@ -266,7 +266,7 @@
           const column = "[data-phone-column=\"" + window.CSS.escape(status) + "\"]";
           const rule = document.createElement("style");
           rule.setAttribute("data-phone-opening", "");
-          rule.textContent = "@media (max-width: 560px) { .column[data-phone-current]:not(" + column + ") { display: none; } .column" + column + " { display: grid; } }";
+          rule.textContent = "@media (max-width: 560px), (pointer: coarse) and (max-height: 500px) { .column[data-phone-current]:not(" + column + ") { display: none; } .column" + column + " { display: grid; } }";
           document.head.append(rule);
           row.scrollLeft = Math.max(0, chosen.offsetLeft - (row.clientWidth - chosen.offsetWidth) / 2);
         })();

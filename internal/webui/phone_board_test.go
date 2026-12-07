@@ -146,6 +146,19 @@ func newPhoneBoardWith(statuses []phoneStatus) *phoneBoard {
 	return &phoneBoard{tasks: tasks, statuses: statuses, project: phoneProjectName, projectID: phoneProjectID}
 }
 
+// addQueued adds count more cards to the queued column, for a screen short
+// enough that the column's fourteen leave the page nowhere to scroll.
+func (board *phoneBoard) addQueued(count int) {
+	for index := 1; index <= count; index++ {
+		made := clientPlacementTask(fmt.Sprintf("WB-01J0000000000000000000PQ%02d", index), fmt.Sprintf("More queued work %d", index), "queued", core.PriorityLow)
+		made.Rank = fmt.Sprintf("%d/1", 100+index)
+		made.Head = "head-" + made.ID
+		made.CreatedAt = phoneStamp
+		made.UpdatedAt = phoneStamp
+		board.tasks = append(board.tasks, made)
+	}
+}
+
 func (board *phoneBoard) find(id string) (int, error) {
 	for index, task := range board.tasks {
 		if task.ID == id {
