@@ -679,12 +679,7 @@ func (r *Repository) fetch(
 		return state, result, err
 	}
 
-	canonicalRefs, _, err := r.listOwnedTaskRefs(ctx, config, taskRefPrefix)
-	if err != nil {
-		result, err = failedSyncPhase(result, "fetch failed before completion", err)
-		return state, result, err
-	}
-	trackingRefs, ignored, err := r.listOwnedTaskRefs(ctx, config, r.remoteTaskRefPrefix())
+	canonicalRefs, trackingRefs, ignored, err := r.listCanonicalAndTrackingTaskRefs(ctx, config, r.remoteTaskRefPrefix())
 	if err != nil {
 		result, err = failedSyncPhase(result, "fetch failed before completion", err)
 		return state, result, err
