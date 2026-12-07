@@ -245,7 +245,7 @@ func TestRelicShowOfALinkedRelicAnswersWithNoUsableCache(t *testing.T) {
 	}
 }
 
-// A damaged task tip leaves the tasks unreadable. relic show of a linked
+// A task ref that names no task leaves the tasks unreadable. relic show of a linked
 // relic, whole or one part, as text or JSON, still succeeds: it lists the
 // links unmarked and says why, in the envelope or on stderr. relic export is
 // unchanged and warns on stderr.
@@ -316,14 +316,16 @@ func TestRelicShowOfALinkedRelicWarnsWhenTheTasksCannotBeRead(t *testing.T) {
 			damagedRef = ref
 		}
 	}
-	blob := cliGitOutputInput(t, repository, "not a commit\n", "hash-object", "-w", "--stdin")
-	cliGit(t, repository, "update-ref", damagedRef, blob)
+	// A ref that names no task, so the task refs cannot be listed at all. A
+	// task whose tip alone is damaged is left out of the list and warned
+	// about instead; see TestReadsAnswerBesideADamagedTask.
+	cliGit(t, repository, "update-ref", damagedRef+"-NOT-A-TASK", gitOutput(t, repository, "rev-parse", damagedRef))
 	cache := relicCachePath(t, repository)
 	if err := os.Remove(cache); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 	if code, stdout, _ := run(t, repository, "list", "--json"); code == 0 {
-		t.Fatalf("list succeeded with a damaged task tip: %q", stdout)
+		t.Fatalf("list succeeded with a ref that names no task: %q", stdout)
 	}
 
 	for _, address := range addresses {
@@ -522,47 +524,5 @@ func TestRelicUpdateReportsTheLinksItAdds(t *testing.T) {
 	}
 	if want := "link\t" + added + "\t" + partID + "\trelates-to\t" + third.ID + "\n"; added == "" || !strings.Contains(stdout, want) {
 		t.Fatalf("relic update --link text = %q, want the line %q", stdout, want)
-	}
-}
-
-// A damaged task stops relic list --linked-to <task> and relic update --link
-// <task>, as it stops a task command, with the same exit code. The message
-// names the damaged task and says to run workbook validate.
-func TestRelicLinkCommandsNameADamagedTask(t *testing.T) {
-	t.Parallel()
-	repository, task, relicID, partID := linkedRelicRepository(t)
-	mustUpdateRelic(t, repository, relicID, "--link", task.ID, "--from", partID, "--rel", "implemented-by")
-	damaged := cliCreateTask(t, repository, "Damaged task")
-	var damagedRef string
-	for _, ref := range strings.Fields(gitOutput(t, repository, "for-each-ref", "--format=%(refname)", "refs/workbook/tasks/")) {
-		if strings.HasSuffix(ref, damaged.ID) {
-			damagedRef = ref
-		}
-	}
-	blob := cliGitOutputInput(t, repository, "not a commit\n", "hash-object", "-w", "--stdin")
-	cliGit(t, repository, "update-ref", damagedRef, blob)
-	if err := os.Remove(relicCachePath(t, repository)); err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-	taskCode, _, _ := run(t, repository, "list", "--json")
-	if taskCode == 0 {
-		t.Fatal("list succeeded with a damaged task tip")
-	}
-
-	for _, command := range [][]string{
-		{"relic", "list", "--linked-to", task.ID},
-		{"relic", "update", relicID, "--link", task.ID, "--rel", "relates-to"},
-	} {
-		head := relicHeadOf(t, repository, relicID)
-		code, _, stderr := run(t, repository, command...)
-		if code != taskCode {
-			t.Fatalf("%s exit = %d, want %d as a task command", strings.Join(command, " "), code, taskCode)
-		}
-		if !strings.Contains(stderr, damaged.ID) || !strings.Contains(stderr, "workbook validate") {
-			t.Fatalf("%s stderr = %q, want the damaged task %s and workbook validate named", strings.Join(command, " "), stderr, damaged.ID)
-		}
-		if after := relicHeadOf(t, repository, relicID); after != head {
-			t.Fatalf("%s moved the relic from %s to %s", strings.Join(command, " "), head, after)
-		}
 	}
 }

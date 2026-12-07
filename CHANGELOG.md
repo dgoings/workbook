@@ -312,6 +312,13 @@ versions below.
   for each, and its JSON gains `unindexedRelics`. They are still read from Git.
 
 ### Changed
+- **One damaged task no longer stops every task read.** A task whose ref or
+  stored documents were rewritten outside Workbook is left out of `list`,
+  `show`, `next`, `rebuild` and `relic list --linked-to` with a `damaged-task`
+  warning, and a full task ID answers without reading the other tasks. The
+  damaged task itself, a prefix its ID matches, `compact`, and `workbook
+  validate` still refuse with exit 7, naming it. See [A damaged
+  task](docs/reference.md#a-damaged-task).
 - **Two description edits in a row no longer conflict** when the other clone
   changed only something else, such as the status. A replay now compares each
   local edit with the text it started from, in its own parent commit, rather than

@@ -63,6 +63,31 @@ func (r *Repository) ReadTaskHeads(
 	return snapshots, nil
 }
 
+// ReadTaskHeadsEach is ReadTaskHeads that does not stop at a task whose tip
+// cannot be read: it returns, in the order of heads, each task's snapshot or
+// that task's failure as a *core.DamagedTaskError, from one batch. A failure
+// that is not one task's, such as Git failing, is returned as the error.
+func (r *Repository) ReadTaskHeadsEach(
+	ctx context.Context,
+	config core.ProjectConfig,
+	heads []TaskHead,
+) ([]core.Snapshot, []error, error) {
+	results, err := r.readTaskHeadsPartial(ctx, config, heads)
+	if err != nil {
+		return nil, nil, err
+	}
+	snapshots := make([]core.Snapshot, len(results))
+	failures := make([]error, len(results))
+	for index, result := range results {
+		if result.Err != nil {
+			failures[index] = &core.DamagedTaskError{TaskID: result.Head.TaskID, Err: result.Err}
+			continue
+		}
+		snapshots[index] = result.Snapshot
+	}
+	return snapshots, failures, nil
+}
+
 // readTaskHeadsPartial reads every valid requested commit through one batch
 // process. Requests may repeat a task ID so callers can flatten histories into
 // one batch. Object and Workbook-document failures remain attributed to one

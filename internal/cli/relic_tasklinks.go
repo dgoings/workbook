@@ -27,6 +27,13 @@ func runRelicListLinkedTo(
 	if err != nil {
 		return err
 	}
+	if !core.IsRelicAddress(target) {
+		damaged, err := damagedTaskWarnings(ctx, service.Tasks, service.Config)
+		if err != nil {
+			return err
+		}
+		warnings = append(warnings, damaged...)
+	}
 	if jsonMode {
 		writeResultWithWarnings(stdout, "relic list", summaries, warnings)
 		return nil

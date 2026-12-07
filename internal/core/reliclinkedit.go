@@ -52,19 +52,17 @@ func errNoTaskReader() error {
 	return Errorf(CategoryOperational, "relic service has no task reader")
 }
 
-// namedDamagedTask rewords a failure to read the tasks that one damaged task
-// caused, for a command that reads every task on the way to the one it was
-// given: it names the damaged task and the command that says what is wrong.
-// The category, and so the exit code, stays the failure's own.
+// namedDamagedTask rewords a failure to read a task that is damaged, for a
+// relic command that reads a task named by a link: it names the damaged task
+// and the command that says what is wrong. The category, and so the exit
+// code, stays the failure's own.
 func namedDamagedTask(err error) error {
 	var damaged *DamagedTaskError
 	var typed *Error
 	if !errors.As(err, &damaged) || !errors.As(err, &typed) || typed.Category != CategoryCorruptData {
 		return err
 	}
-	return &Error{Category: CategoryCorruptData, Message: fmt.Sprintf(
-		"cannot read the tasks: task %s is damaged (%s); run \"workbook validate\" to see what is wrong",
-		damaged.TaskID, typed.Message)}
+	return DamagedTaskRefusal(damaged.TaskID, typed.Message)
 }
 
 // IsRelicAddress reports whether what a command was given to link to, or to

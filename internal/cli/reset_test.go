@@ -104,8 +104,11 @@ func TestResetRebuildsADamagedCheckoutToMatchAFreshClone(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(clone, ".workbook", ".config-1.tmp"), []byte("{"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if code, _, _ := run(t, clone, "list"); code == 0 {
-				t.Fatal("list succeeded on the damaged checkout; the damage did not take")
+			// The damaged task is left out of list and named in a warning,
+			// which is how the damage is seen to have taken.
+			if code, stdout, _ := run(t, clone, "list", "--json"); code != 0 ||
+				!strings.Contains(stdout, `"damaged-task"`) || !strings.Contains(stdout, project.ids[0]) {
+				t.Fatalf("list on the damaged checkout = %d, %q; want a damaged-task warning naming %s", code, stdout, project.ids[0])
 			}
 			outside, originBefore := refsOutsideWorkbook(t, clone), refTips(t, project.code)
 			trackedBefore, statusBefore := cliGitOutput(t, clone, "ls-files", "-s", ".workbook"), cliGitOutput(t, clone, "status", "--porcelain")

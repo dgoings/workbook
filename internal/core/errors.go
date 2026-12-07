@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 type Category string
@@ -160,6 +161,25 @@ type DamagedTaskError struct {
 func (e *DamagedTaskError) Error() string { return e.Err.Error() }
 
 func (e *DamagedTaskError) Unwrap() error { return e.Err }
+
+// DamagedTaskRefusal is the refusal of a command that needs a damaged task:
+// one whose ref or stored documents something other than Workbook rewrote.
+// It names the task, says why it cannot be read, and names the command that
+// says what is wrong.
+func DamagedTaskRefusal(taskID, reason string) error {
+	return Errorf(CategoryCorruptData,
+		"task %s is damaged (%s); run \"workbook validate\" to see what is wrong",
+		taskID, strings.Join(strings.Fields(reason), " "))
+}
+
+// DamagedPrefixRefusal refuses a task ID prefix that a damaged task's ID
+// matches. Resolving it to another task it matches could act on a task
+// somebody did not mean, so it is refused whatever else it matches.
+func DamagedPrefixRefusal(prefix, taskID, reason string) error {
+	return Errorf(CategoryCorruptData,
+		"task ID prefix %q matches task %s, which is damaged (%s); give another task's full ID, or run \"workbook validate\" to see what is wrong",
+		prefix, taskID, strings.Join(strings.Fields(reason), " "))
+}
 
 func Errorf(category Category, format string, args ...any) error {
 	return &Error{Category: category, Message: fmt.Sprintf(format, args...)}
