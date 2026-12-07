@@ -218,11 +218,13 @@ go test ./... -json | go run ./scripts/skipreport
 ### Running tests locally
 
 A bare `go test ./...` passes with no flags. The slowest package under
-whole-tree contention is `internal/cli`, at about 227 seconds — well inside
-Go's 600-second per-package default — though it finishes in about 130
-seconds run alone; the difference is the rest of the tree, which keeps every
-core saturated for most of the run. The whole tree finishes in about 3m48s
-on an 18-core dev laptop. Because the machine stays saturated, size a new
+whole-tree contention is `internal/cli`, at about 450 seconds on an 18-core
+dev laptop when last measured (2026-12-06) — inside Go's 600-second
+per-package default, if not by much — and it finishes in about 130 seconds
+run alone; the difference is the rest of the tree, which keeps every
+core saturated for most of the run. The whole tree finished in about 7m30s on
+the same laptop; see Running the full suite locally below for running it
+beside other work. Because the machine stays saturated, size a new
 test's timeout as a hang guard in the tens of seconds rather than a
 stopwatch tuned against a quiet machine, and do not expect a package's own
 serial list to buy a quiet machine across packages — it orders only that
@@ -275,6 +277,56 @@ write; review still has to catch those.
 
 CI still runs the whole tree with `-timeout 45m` as margin, in the `Test`
 step of `.github/workflows/ci.yml`.
+
+### Running the full suite locally
+
+Run one test suite per machine at a time. `go test` runs up to GOMAXPROCS
+packages at once and each package up to GOMAXPROCS tests at once, and most
+tests start `git`, `go build` or a server, so a second suite beside the first
+multiplies the load rather than adding to it: on 2026-12-02 an agent's full
+run sat beside another agent's `go test -short ./internal/cli/...` at a load
+average of about 48 on 18 cores and took more than 30 minutes. Prefer CI on the
+pull request, or a cloud sandbox, for the full suite.
+
+When the full suite has to run on a laptop that is also doing other work, use
+the wrapper:
+
+```sh
+scripts/full-suite.sh                      # -p 2 -parallel 4, whole tree
+scripts/full-suite.sh -run TestSync        # extra go test flags
+WORKBOOK_TEST_P=4 WORKBOOK_TEST_PARALLEL=4 scripts/full-suite.sh
+```
+
+It runs `go test -p 2 -parallel 4 -count=1 -timeout 45m -json ./...`, replays
+the readable output and the skip report through `scripts/skipreport` as CI
+does, and writes the JSON stream to `test-reports/<UTC time>-<commit>.json`
+(ignored by Git; `WORKBOOK_TEST_REPORT_DIR` moves it), so a slow run leaves
+per-test timings to read afterwards. It takes a lock in `$TMPDIR` first: a
+second run started while one is going exits at once and names the process
+holding it, and a lock whose process is gone is taken over. The lock is
+`$TMPDIR`, so it covers one user's runs, not other accounts on the machine.
+
+The caps were measured on 2026-12-06 on the 18-core, 64 GB M5 Pro dev laptop,
+at commit `080bb23e` of `maint/v0.7`, one run at a time with a warm build
+cache and `-count=1`. "Probe" is the time for a fixed single-threaded job
+(hashing 300 MB with `shasum`) run every five seconds alongside the suite. It
+takes 0.34s on the idle machine and stands in for how sluggish the laptop felt:
+
+| `-p` / `-parallel` | Wall time | Mean / peak load | Probe median / p90 | Failures |
+| --- | --- | --- | --- | --- |
+| 18 / 18 (default) | 7m30s | 47 / 89 | 2.5s / 8.6s | none |
+| 4 / 8 | 7m42s | 30 / 49 | 0.86s / 5.6s | `TestObserveWatcherWindowMeasuresARunningDaemon` |
+| 4 / 4 | 9m40s | 19 / 39 | 0.44s / 1.65s | none |
+| 2 / 4 | 11m07s | 11 / 20 | 0.43s / 0.53s | none |
+| 2 / 4 via `scripts/full-suite.sh` | 10m04s | 12 / 18 | 0.44s / 0.67s | none |
+
+`-p 2 -parallel 4` costs three to four minutes over the uncapped run and keeps
+the machine close to idle responsiveness; `-p 4 -parallel 8` buys almost no
+wall time over 4 / 4 and was loaded enough to fail an `internal/perf` timing
+test. `internal/cli` is the critical path at every setting: 7m29s uncapped,
+8m23s to 9m38s capped. That is why a capped run needs a `-timeout` longer than
+Go's 10-minute default, and why the wrapper passes CI's 45 minutes. Remeasure
+before changing the caps, and record the new table here.
 
 ## Releasing
 
