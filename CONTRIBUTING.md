@@ -208,6 +208,24 @@ things stop that:
   writes every skip and every missing-capability failure to the job summary, so
   a shrinking suite is visible rather than green.
 
+The browser tests drive Chrome from `node` over the DevTools protocol, through
+node's built-in WebSocket client. That needs Node 22 or later, or Node 20.10 or
+later, on which the harness passes `--experimental-websocket` itself; nothing
+needs setting by hand. An older `node` is reported as a missing capability
+naming the version it found. Every `node` and Chrome the `internal/webui` tests
+start runs without the machine's proxy settings (`HTTP_PROXY`, `HTTPS_PROXY`,
+`ALL_PROXY`, `NO_PROXY` and `FTP_PROXY`, in either case) and without any `NODE_`
+variable, `NODE_OPTIONS` and `NODE_USE_ENV_PROXY` among them, so a sandbox or a
+shell that sets them does not change a result. Each browser test logs how long
+Chrome took to come up and how long the driver ran, which is where to look when
+a runner's browser tests slow down. CI sets up Node 22.
+
+`TestBrowserDesktopLayoutMatchesTheRecording` holds the desktop board to the
+recording in `internal/webui/testdata/desktop-layout` and runs only where
+`WORKBOOK_TEST_DESKTOP_LAYOUT` is set. CI sets it on `ubuntu-24.04`. To run it
+locally, and to record it again after changing the desktop layout on purpose,
+see the comment at the top of `internal/webui/desktop_layout_test.go`.
+
 Run the same report locally:
 
 ```sh
@@ -289,11 +307,12 @@ run sat beside another agent's `go test -short ./internal/cli/...` at a load
 average of about 48 on 18 cores and took more than 30 minutes. Prefer CI on the
 pull request, or a cloud sandbox, for the full suite.
 
-When the full suite has to run on a laptop that is also doing other work, use
-the wrapper:
+When a suite has to run on a laptop that is also doing other work, use the
+wrapper, for the short suite as well as the full one:
 
 ```sh
 scripts/full-suite.sh                      # -p 2 -parallel 4, whole tree
+scripts/full-suite.sh -short               # the short suite, same caps and lock
 scripts/full-suite.sh -run TestSync        # extra go test flags
 WORKBOOK_TEST_P=4 WORKBOOK_TEST_PARALLEL=4 scripts/full-suite.sh
 ```
@@ -302,10 +321,12 @@ It runs `go test -p 2 -parallel 4 -count=1 -timeout 45m -json ./...`, replays
 the readable output and the skip report through `scripts/skipreport` as CI
 does, and writes the JSON stream to `test-reports/<UTC time>-<commit>.json`
 (ignored by Git; `WORKBOOK_TEST_REPORT_DIR` moves it), so a slow run leaves
-per-test timings to read afterwards. It takes a lock in `$TMPDIR` first: a
-second run started while one is going exits at once and names the process
-holding it, and a lock whose process is gone is taken over. The lock is
-`$TMPDIR`, so it covers one user's runs, not other accounts on the machine.
+per-test timings to read afterwards. As in CI, a test skipped for a missing
+capability makes the run exit non-zero even though `go test` passed. It takes a
+lock in `$TMPDIR` first: a second run started while one is going, short or full,
+exits at once and names the process holding it, and a lock whose process is gone
+is taken over. The lock is in `$TMPDIR`, so it covers one user's runs, not other
+accounts on the machine.
 
 The caps were measured on 2026-12-06 on the 18-core, 64 GB M5 Pro dev laptop,
 at commit `080bb23e` of `maint/v0.7`, one run at a time with a warm build

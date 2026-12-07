@@ -1013,11 +1013,7 @@ func (r *Repository) StuckCompactions(ctx context.Context, config core.ProjectCo
 	if taskIDs != nil {
 		wanted = operationIDSet(taskIDs)
 	}
-	canonical, _, err := r.listOwnedTaskRefs(ctx, config, taskRefPrefix)
-	if err != nil {
-		return nil, err
-	}
-	trackingRefs, _, err := r.listOwnedTaskRefs(ctx, config, r.remoteTaskRefPrefix())
+	canonical, trackingRefs, _, err := r.listCanonicalAndTrackingTaskRefs(ctx, config, r.remoteTaskRefPrefix())
 	if err != nil {
 		return nil, err
 	}

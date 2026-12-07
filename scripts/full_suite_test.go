@@ -106,6 +106,45 @@ func TestFullSuiteRunsAtMeasuredCapsAndKeepsJSON(t *testing.T) {
 	}
 }
 
+// Agents run the short suite through this script so that it is covered by the
+// same one-run lock as a full run. Mutation witness: handling -short outside
+// the lock, or not passing it to go test, fails here.
+func TestFullSuiteShortRunTakesTheSameLock(t *testing.T) {
+	t.Parallel()
+	f := newFullSuiteFixture(t)
+	output, err := f.run(t, nil, "-short")
+	if err != nil {
+		t.Fatalf("full-suite.sh -short: %v\n%s", err, output)
+	}
+	got := strings.Join(f.goTestArgs(t), " ")
+	want := "-p 2 -parallel 4 -count=1 -timeout 45m -json -short ./..."
+	if got != want {
+		t.Fatalf("go test args = %q, want %q", got, want)
+	}
+	if !strings.Contains(output, "go test -p 2 -parallel 4 -short ./...") {
+		t.Fatalf("output does not say this run is short:\n%s", output)
+	}
+
+	if err := os.Remove(f.argsFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(f.lock, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// This test process is alive, so it stands in for a run in progress.
+	holder := strconv.Itoa(os.Getpid())
+	if err := os.WriteFile(filepath.Join(f.lock, "pid"), []byte(holder+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output, err = f.run(t, nil, "-short")
+	if err == nil || !strings.Contains(output, "another run (pid "+holder+")") {
+		t.Fatalf("full-suite.sh -short beside a live holder: err %v, output:\n%s", err, output)
+	}
+	if _, statErr := os.Stat(f.argsFile); !os.IsNotExist(statErr) {
+		t.Fatalf("go test ran despite the held lock")
+	}
+}
+
 func TestFullSuiteCapsCanBeOverridden(t *testing.T) {
 	t.Parallel()
 	f := newFullSuiteFixture(t)

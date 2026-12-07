@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -40,10 +41,13 @@ func nodeCommand(node, program string) *clientCommand {
 // nodeCommandContext is nodeCommand for a program that needs a hang guard of
 // its own: the command is killed when ctx is done. It is the one place in this
 // package that starts node for a client program, which
-// TestEveryClientProgramStartsBehindTheGuard holds every test to.
+// TestEveryClientProgramStartsBehindTheGuard holds every test to, and it runs
+// node in testProcessEnvironment, so no proxy or NODE_OPTIONS setting of the
+// machine's reaches the program.
 func nodeCommandContext(ctx context.Context, node, program string) *clientCommand {
 	marker := clientProgramMarker()
 	command := exec.CommandContext(ctx, node, "-")
+	command.Env = testProcessEnvironment(os.Environ())
 	command.Stdin = strings.NewReader(guardedClientProgram(marker, program))
 	return &clientCommand{command: command, marker: marker}
 }

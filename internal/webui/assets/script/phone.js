@@ -239,26 +239,33 @@
       // is no box at all and the number is left unset.
       //
       // It also keeps the box clear of the row of columns. On a short screen
-      // — a keyboard up, or a phone held sideways — the header and the filter
-      // row take more than half the height, and a box a third of the screen
-      // tall would cover the row until the page was scrolled. So while the
-      // row is drawn the box is no taller than the room under the row where
-      // it rests at the top of the page (--wb-notices-cap), down to 80px, about the
-      // shortest notice, under which it would be no use at all.
+      // — a phone held sideways under its browser's bars — the header and
+      // the filter row take most of the height, and a box a third of the
+      // screen tall would cover the row until the page was scrolled. So while
+      // the row is on the screen the box is no taller than the room under
+      // the row where it is now (--wb-notices-cap): where it rests with the
+      // page at its top, or held at the top once the header has scrolled
+      // away, when the room is most of the screen and the box has its third.
+      // On a screen too short for the row and a whole notice under it, the
+      // row wins: the box is the strip left under the row, which scrolls
+      // inside itself, and grows as the page is scrolled and the row rises.
+      // A box of 80px, about the shortest notice, would cover the row there,
+      // and is kept only where the row is not on the screen to be covered.
       const notices = document.querySelector("[data-notices]");
       const noticesFloor = 80;
       function noticesCap() {
-        if (!phoneLayout() || !statusTabs || !board || !statusTabs.offsetParent || typeof getComputedStyle !== "function") return 0;
-        const rowBottom = board.getBoundingClientRect().top + window.scrollY - (parseFloat(getComputedStyle(statusTabs).marginBottom) || 0);
+        if (!phoneLayout() || !statusTabs || !statusTabs.offsetParent) return null;
         const third = window.innerHeight / 3;
-        return Math.floor(Math.max(Math.min(third, window.innerHeight - rowBottom), Math.min(third, noticesFloor)));
+        const rowBottom = statusTabs.getBoundingClientRect().bottom;
+        if (rowBottom >= window.innerHeight) return Math.floor(Math.min(third, noticesFloor));
+        return Math.floor(Math.max(0, Math.min(third, window.innerHeight - rowBottom)));
       }
       function measureNotices() {
         if (!notices) return;
         const root = document.documentElement;
         if (!root || !root.style || typeof root.style.setProperty !== "function") return;
         const cap = noticesCap();
-        if (cap > 0) {
+        if (cap !== null) {
           if (root.style.getPropertyValue("--wb-notices-cap") !== cap + "px") root.style.setProperty("--wb-notices-cap", cap + "px");
         } else root.style.removeProperty("--wb-notices-cap");
         const height = phoneLayout() ? Math.ceil(notices.getBoundingClientRect().height) : 0;
@@ -274,7 +281,17 @@
         const watched = new ResizeObserver(() => requestAnimationFrame(measureNotices));
         [notices, document.querySelector(".app-header"), document.querySelector("[data-filter-row]")].forEach((element) => { if (element) watched.observe(element); });
       }
-      if (typeof window.addEventListener === "function") window.addEventListener("resize", measureNotices);
+      if (typeof window.addEventListener === "function") {
+        window.addEventListener("resize", measureNotices);
+        // The row moves as the page scrolls, until it is held at the top, and
+        // the room under it with it. Measured once a frame at most.
+        let measuring = false;
+        window.addEventListener("scroll", () => {
+          if (measuring || !phoneLayout()) return;
+          measuring = true;
+          requestAnimationFrame(() => { measuring = false; measureNotices(); });
+        }, { passive: true });
+      }
       // A notice that appears, or a report added to one, in a box already too
       // full to show it is scrolled into view inside the box — the box alone,
       // never the page — so what just happened is read whole rather than as a

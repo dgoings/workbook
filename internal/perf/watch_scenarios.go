@@ -136,6 +136,13 @@ type watcherWindowSpec struct {
 	Interval  time.Duration
 	Window    time.Duration
 	Timeout   time.Duration
+	// MinSynchronizations, when positive, keeps the window open past Window
+	// until the watcher has started that many synchronizations inside it,
+	// bounded by Timeout. The benchmark leaves it zero and observes a fixed
+	// window; a test that needs the steady window to contain a scheduled
+	// synchronization sets it, because on a loaded machine one synchronization
+	// can take longer than the whole fixed window.
+	MinSynchronizations int
 }
 
 type watcherDependencies struct {
@@ -340,6 +347,30 @@ func medianFloat(values []float64) float64 {
 // peak resident set for the whole process and only once it has exited, so those
 // fields cover the setup too; the Git process count and the repository byte
 // delta are the window-scoped ones. WatcherWindow records which is which.
+// waitForWindowSynchronizations waits until the watcher's Trace2 file records
+// at least want synchronizations after cursor, without advancing cursor.
+func waitForWindowSynchronizations(ctx context.Context, cursor *TraceCursor, want int, deadline time.Time) error {
+	for {
+		peek := *cursor
+		counts, err := peek.CountNew()
+		if err != nil {
+			return err
+		}
+		if counts.Commands[watcherFetchCommand] >= want {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("watcher started %d synchronizations in the window, want %d before the deadline",
+				counts.Commands[watcherFetchCommand], want)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
 func observeWatcherWindow(ctx context.Context, spec watcherWindowSpec) (WatcherWindow, error) {
 	if spec.Window <= 0 {
 		return WatcherWindow{}, fmt.Errorf("watcher observation window must be positive")
@@ -422,6 +453,12 @@ func observeWatcherWindow(ctx context.Context, spec watcherWindowSpec) (WatcherW
 	case <-ctx.Done():
 		watcher.stop()
 		return WatcherWindow{}, ctx.Err()
+	}
+	if spec.MinSynchronizations > 0 {
+		if err := waitForWindowSynchronizations(ctx, cursor, spec.MinSynchronizations, startedAt.Add(spec.Timeout)); err != nil {
+			watcher.stop()
+			return WatcherWindow{}, err
+		}
 	}
 	observed := time.Since(startedAt)
 

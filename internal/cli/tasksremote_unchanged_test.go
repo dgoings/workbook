@@ -77,6 +77,61 @@ var (
 	localRelicListing = "git for-each-ref --format=%(refname)%00%(objectname)%00%(symref) refs/workbook/relics/"
 )
 
+// The local listings this branch no longer repeats, which docs/reference.md
+// lists too. Every listing of origin's tracking task refs now names the
+// canonical task refs as well, taking the place of one canonical listing, and
+// a command reuses its own read of the configuration ledger where the release
+// before read it again: to classify its first ref listing, and to refresh its
+// configuration after a fetch, or without one.
+var (
+	canonicalTaskListing = "git for-each-ref --format=%(refname)%00%(objectname)%00%(symref) refs/workbook/tasks/"
+	trackingTaskListing  = "git for-each-ref --format=%(refname)%00%(objectname)%00%(symref) refs/workbook/remotes/origin/tasks/"
+	pairedTaskListing    = canonicalTaskListing + " refs/workbook/remotes/origin/tasks/"
+	configListing        = "git for-each-ref --format=%(refname)%00%(objectname)%00%(symref) refs/workbook/config"
+	configReadsReused    = map[string]int{
+		"setup --json":                        1,
+		"create Unconfigured --json":          1,
+		"next --claim --json":                 1,
+		"list --json":                         1,
+		"create Handed to the watcher --json": 2,
+	}
+)
+
+// withoutRepeatedListings applies the listings this branch no longer repeats
+// to one command's recorded section.
+func withoutRepeatedListings(t *testing.T, command string, section []string) []string {
+	t.Helper()
+	out := make([]string, 0, len(section))
+	tracking, canonical := 0, 0
+	configs := configReadsReused[command]
+	for _, line := range section {
+		switch line {
+		case trackingTaskListing:
+			tracking++
+			continue
+		case canonicalTaskListing:
+			canonical++
+			continue
+		case configListing:
+			if configs > 0 {
+				configs--
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	if tracking > canonical || configs > 0 {
+		t.Fatalf("%s: %s no longer holds the listings this branch stops repeating", command, unconfiguredSessionExpectation)
+	}
+	for range tracking {
+		out = append(out, pairedTaskListing)
+	}
+	for range canonical - tracking {
+		out = append(out, canonicalTaskListing)
+	}
+	return out
+}
+
 var (
 	objectIDPattern = regexp.MustCompile(`\b[0-9a-f]{64}\b|\b[0-9a-f]{40}\b`)
 	ulidPattern     = regexp.MustCompile(`[0-9A-HJKMNP-TV-Z]{26}`)
@@ -237,7 +292,8 @@ func sessionRefs(t *testing.T, repository string, replacements map[string]string
 
 // A project that never chose a tasks remote runs, for a scripted session in a
 // clone that happens to have a remote named tasks, the Git commands a build
-// from before the setting ran, apart from the reads listed above, and ends
+// from before the setting ran, apart from the reads listed above and the
+// listings it no longer repeats, and ends
 // with the same refs in the clone, on origin and on that remote, which is
 // never contacted.
 func TestTasksRemoteUnconfiguredSessionMatchesTheReleaseBeforeIt(t *testing.T) {
@@ -297,6 +353,7 @@ func withThisBranchsChecks(t *testing.T, report string) string {
 			if !replaced {
 				t.Fatalf("%s no longer lists the identity ref where this branch changes it", unconfiguredSessionExpectation)
 			}
+			section = withoutRepeatedListings(t, command, section)
 		}
 		if publishingCommands[command] {
 			section = append(section, publicationChecks...)

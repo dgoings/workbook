@@ -267,6 +267,77 @@ func (r *Repository) listOwnedTaskRefs(
 	return r.parseOwnedRefRecords(keys, prefix, contents, "")
 }
 
+// listCanonicalAndTrackingTaskRefs enumerates the canonical task namespace and
+// one tracking namespace in a single Git process. Each half is validated
+// exactly as listOwnedTaskRefs validates it, canonical first, so the results
+// and refusals are those of the two separate listings it replaces; only the
+// tracking half reports ignored names.
+//
+// One process is also one moment: both halves are read from the same ref
+// enumeration, which two listings in a row could not promise. It is not a
+// cache — every call asks Git.
+func (r *Repository) listCanonicalAndTrackingTaskRefs(
+	ctx context.Context,
+	config core.ProjectConfig,
+	trackingPrefix string,
+) ([]taskRefRecord, []taskRefRecord, []IgnoredRef, error) {
+	if !isTrackingTaskRefPrefix(trackingPrefix) {
+		return nil, nil, nil, core.Errorf(core.CategoryCorruptData, "unsupported Workbook task ref namespace %q", trackingPrefix)
+	}
+	keys, err := r.keySet(ctx, config)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	contents, err := r.Git(ctx, nil, "for-each-ref", "--format="+taskRefFormat, taskRefPrefix, trackingPrefix)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err := r.rememberObjectIDWidthFromOwnedRefOutput(contents); err != nil {
+		return nil, nil, nil, err
+	}
+	canonicalContents, trackingContents, err := splitTaskRefListing(contents, trackingPrefix)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	canonical, _, err := r.parseOwnedRefRecords(keys, taskRefPrefix, canonicalContents, "")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	tracking, ignored, err := r.parseOwnedRefRecords(keys, trackingPrefix, trackingContents, "")
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return canonical, tracking, ignored, nil
+}
+
+// splitTaskRefListing divides one for-each-ref listing of the canonical and a
+// tracking task namespace into the listing each namespace alone would have
+// produced. A record under neither prefix is refused in the words the
+// single-namespace parser uses for it.
+func splitTaskRefListing(contents []byte, trackingPrefix string) ([]byte, []byte, error) {
+	if len(contents) == 0 {
+		return nil, nil, nil
+	}
+	if contents[len(contents)-1] != '\n' {
+		return nil, nil, core.Errorf(core.CategoryCorruptData, "Git returned an unterminated task ref record")
+	}
+	var canonical, tracking []byte
+	for start := 0; start < len(contents); {
+		end := start + bytes.IndexByte(contents[start:], '\n') + 1
+		line := contents[start:end]
+		switch {
+		case bytes.HasPrefix(line, []byte(taskRefPrefix)):
+			canonical = append(canonical, line...)
+		case bytes.HasPrefix(line, []byte(trackingPrefix)):
+			tracking = append(tracking, line...)
+		default:
+			return nil, nil, core.Errorf(core.CategoryCorruptData, "Git returned a ref outside the task namespace")
+		}
+		start = end
+	}
+	return canonical, tracking, nil
+}
+
 func (r *Repository) taskRef(ctx context.Context, taskID string) (taskRefRecord, bool, error) {
 	config, err := r.LoadConfig()
 	if err != nil {
