@@ -2364,6 +2364,27 @@ repeats is written once, and again only when its message changes; the first
 round that succeeds after it writes `workbook: background sync is working
 again`. `workbook serve` runs the same loop and writes the same lines.
 
+A conflict the watcher meets with nobody present is held for the next command
+on that task, which is refused once, exit 8 with category `conflict`, and
+tells the watcher it reported it, so the identical command run again proceeds.
+When the watcher's reconciliation set the edit made here aside, the refusal
+says so: `the sync watcher set aside an edit made here because <reason>. The
+edit is kept at <parked ref>; `workbook serve` run from this checkout shows it
+on the task's page, where it can be copied or dismissed. Nothing was recorded;
+run the command again to proceed`. The watcher lets a held conflict go without
+reporting it once the task's tip moves past the one it was met on, or once the
+parked ref it names no longer holds the commit it parked. Dismissing the
+set-aside edit on the board deletes that ref, so the next command on the task
+is not refused for a conflict the person already dealt with: the command itself
+sees the ref is gone, whichever process dismissed the edit, and the watcher
+drops the conflict on its next round. The commit is compared as well as the
+name because a dismissed name is reused by the next edit parked on the task.
+A command's acknowledgement names the conflict it read, by tip, type and parked
+tip, and the watcher drops that conflict only while the task still holds it,
+so a conflict a round records on the task in between stays for the next
+command. A watcher from before this ignores the extra members and drops
+whatever the task holds.
+
 `workbook sync --status` reports whether a watcher is running, what it last did,
 any conflicts it is holding, and the refs its last synchronization skipped under
 `origin`'s task namespace. That last set is what the watcher observed rather
@@ -2422,7 +2443,13 @@ last-syncer-wins.
 
 Each conflict carries a `remote` member naming the remote it was met with
 when that is not `origin`, and its wording names that remote too; for a
-project that shares its tasks through `origin`, both are as they were.
+project that shares its tasks through `origin`, both are as they were. A
+conflict whose reconciliation parked the local tip also carries a `parkedRef`
+member naming that ref, such as `refs/workbook/reconciled/WB-01K…/0`, and a
+`parked` member naming the commit parked there. A conflict carries neither when
+nothing was parked: a tombstone conflict on a task whose ref stays where it was,
+and any conflict of a fetch whose ref transaction failed, which writes no
+parked ref at all.
 
 Before writing a replayed pack, a replay checks it against the operations the
 fetched history already records, by ID and by content. A pack whose operations

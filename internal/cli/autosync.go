@@ -189,7 +189,7 @@ func openTaskSession(ctx context.Context, cwd string, noSync, withWriter bool, s
 		session.report.Detail = "automatic synchronization is disabled"
 		return session, nil
 	}
-	session.probeWatcher()
+	session.probeWatcher(ctx)
 	return session, nil
 }
 
@@ -200,7 +200,7 @@ func openTaskSession(ctx context.Context, cwd string, noSync, withWriter bool, s
 // the ordinary case. With none running the whole probe is one os.ReadFile
 // returning ENOENT, which is what keeps an unwatched repository's behavior
 // indistinguishable from before watchers existed.
-func (session *taskSession) probeWatcher() {
+func (session *taskSession) probeWatcher(ctx context.Context) {
 	client, err := syncloop.Dial(session.repository.CommonGitDir, watcherProbeDeadline)
 	if err != nil {
 		return
@@ -215,7 +215,20 @@ func (session *taskSession) probeWatcher() {
 	// A watcher's conflicts are this command's conflicts. Carrying the whole
 	// set rather than only the target's matches the inline path, where a
 	// fetch's entire conflict list is reported.
+	//
+	// One whose set-aside edit is no longer parked was dealt with: dismissing
+	// the edit on the board deletes its parked ref and does nothing else. It
+	// is dropped and acknowledged here rather than left for the watcher's next
+	// tick to expire, so the command run straight after a dismissal is not
+	// refused for it.
 	for _, entry := range status.Conflicts {
+		if entry.ParkedRef != "" {
+			parked, err := session.repository.ParkedRefHolds(ctx, session.config, entry.TaskID, entry.ParkedRef, entry.Parked)
+			if err == nil && !parked {
+				session.acknowledge(entry.Conflict)
+				continue
+			}
+		}
 		session.conflicts = append(session.conflicts, entry.Conflict)
 	}
 }
@@ -231,6 +244,35 @@ func (session *taskSession) nudge(taskID string) error {
 	return client.Nudge(taskID)
 }
 
+// refuseConflict refuses a mutation of a task with a conflict, once: the
+// watcher is told the conflict reached a caller, so the identical retry
+// proceeds.
+//
+// A conflict the watcher held is one its background sync met with nobody
+// present, so the refusal says what happened to the edit made here rather
+// than reading like a conflict this command just met: it was set aside, where
+// it is kept and where to see it, and that running the command again
+// proceeds.
+func (session *taskSession) refuseConflict(conflict core.Conflict) error {
+	session.acknowledge(conflict)
+	if !session.deferred || conflict.ParkedRef == "" {
+		return core.ConflictError([]core.Conflict{conflict})
+	}
+	reason := core.ConflictDetail(conflict)
+	if conflict.Type == core.ConflictDescription {
+		remote := conflict.Remote
+		if remote == "" {
+			remote = core.DefaultTasksRemote
+		}
+		reason = "the description changed here and on " + remote
+	}
+	return core.Errorf(core.CategoryConflict,
+		"task %s: the sync watcher set aside an edit made here because %s. The edit is kept at %s; "+
+			"`workbook serve` run from this checkout shows it on the task's page, where it can be copied or dismissed. "+
+			"Nothing was recorded; run the command again to proceed",
+		conflict.TaskID, reason, conflict.ParkedRef)
+}
+
 // acknowledge tells the watcher a conflict reached a caller, so the identical
 // retry proceeds instead of meeting the same gate forever.
 func (session *taskSession) acknowledge(conflict core.Conflict) {
@@ -242,6 +284,15 @@ func (session *taskSession) acknowledge(conflict core.Conflict) {
 		return
 	}
 	defer client.Close()
+	// The entry read from the watcher is named exactly, so a conflict a round
+	// recorded on the task after this command read the set is not dropped
+	// with it, unreported.
+	for _, entry := range session.watcher.Conflicts {
+		if entry.TaskID == conflict.TaskID {
+			_ = client.AcknowledgeEntry(entry)
+			return
+		}
+	}
 	_ = client.Acknowledge(conflict.TaskID)
 }
 
@@ -737,8 +788,7 @@ func (session *taskSession) mutate(
 		return core.MutationResult{}, err
 	}
 	if conflict := session.conflictFor(ctx, target); conflict != nil {
-		session.acknowledge(*conflict)
-		return core.MutationResult{}, core.ConflictError([]core.Conflict{*conflict})
+		return core.MutationResult{}, session.refuseConflict(*conflict)
 	}
 	result, err := apply(ctx)
 	if err != nil {

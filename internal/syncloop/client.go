@@ -71,6 +71,15 @@ func (c *Client) Acknowledge(taskID string) error {
 	return err
 }
 
+// AcknowledgeEntry reports that one held conflict reached a caller. The watcher
+// drops it only while it is still the conflict the task holds, so a conflict a
+// round recorded after the caller read the set stays for the next command.
+func (c *Client) AcknowledgeEntry(entry ConflictEntry) error {
+	key := entry.Key()
+	_, err := c.exchange(request{Ack: &ackRequest{TaskID: entry.TaskID, Entry: &key}})
+	return err
+}
+
 func (c *Client) Close() error {
 	return c.conn.Close()
 }

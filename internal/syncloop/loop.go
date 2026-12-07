@@ -45,6 +45,7 @@ type Syncer interface {
 	PruneParkedRefs(context.Context, core.ProjectConfig) (int, error)
 	PruneParkedConfigRefs(context.Context) (int, error)
 	InspectTaskHead(context.Context, core.ProjectConfig, string) (gitstore.TaskHead, bool, error)
+	ParkedRefHolds(ctx context.Context, config core.ProjectConfig, taskID, name, commit string) (bool, error)
 	HasTasksRemote(context.Context) bool
 	PublicationWarnings() []core.Warning
 }
@@ -354,19 +355,35 @@ func (l *loop) announceIgnored(remote string, ignored []gitstore.IgnoredRef) {
 	}
 }
 
+// expireConflicts drops the conflicts nobody needs to be told about any more:
+// the task has moved past the tip the conflict was recorded against, or the
+// parked ref keeping the set-aside edit is gone. A dismissal on the board
+// deletes that ref and nothing else, so without the second rule the next CLI
+// command on the task would be refused for a conflict the person had already
+// dealt with. The rule reads the ref rather than taking a message from the
+// board, so it holds whichever process dismissed the edit, including a board
+// that is not this watcher; the command's own gate checks the same ref, so it
+// does not have to wait for this tick.
 func (l *loop) expireConflicts(ctx context.Context) {
-	recorded := l.conflicts.heads()
+	recorded := l.conflicts.list()
 	if len(recorded) == 0 {
 		return
 	}
-	moved := make([]string, 0, len(recorded))
-	for taskID, head := range recorded {
-		current, found, err := l.options.Repository.InspectTaskHead(ctx, l.options.Config, taskID)
+	moved := make([]ConflictEntry, 0, len(recorded))
+	for _, entry := range recorded {
+		current, found, err := l.options.Repository.InspectTaskHead(ctx, l.options.Config, entry.TaskID)
 		if err != nil {
 			continue
 		}
-		if !found || current.ObjectID != head {
-			moved = append(moved, taskID)
+		if !found || current.ObjectID != entry.Head {
+			moved = append(moved, entry)
+			continue
+		}
+		if entry.ParkedRef == "" {
+			continue
+		}
+		if parked, err := l.options.Repository.ParkedRefHolds(ctx, l.options.Config, entry.TaskID, entry.ParkedRef, entry.Parked); err == nil && !parked {
+			moved = append(moved, entry)
 		}
 	}
 	l.conflicts.expire(moved)
