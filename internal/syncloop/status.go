@@ -38,6 +38,12 @@ type Status struct {
 	LastSyncOK bool            `json:"lastSyncOk"`
 	LastError  string          `json:"lastSyncError,omitempty"`
 	Conflicts  []ConflictEntry `json:"conflicts"`
+	// Notices holds the comment-removed reports the watcher met (comment
+	// edits a removal on origin dropped) that no command on their task has
+	// delivered yet. They are kept apart from Conflicts because they gate
+	// nothing: a command on the task reports them and proceeds. A task can hold
+	// one of each, and neither hides the other.
+	Notices []ConflictEntry `json:"notices,omitempty"`
 	// IgnoredRefs names the refs under origin's task namespace the last
 	// synchronization skipped. It is the set that synchronization observed
 	// rather than an accumulating memory: the tracking mirror is pruned against
@@ -132,6 +138,47 @@ func (c *conflictSet) add(entry ConflictEntry) bool {
 	return true
 }
 
+// merge records a notice, folding its dropped edits into one the task already
+// holds so that two rounds that each dropped an edit report both, and reports
+// whether anything was new.
+func (c *conflictSet) merge(entry ConflictEntry) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	existing, found := c.entries[entry.TaskID]
+	if !found || existing.CommentRemoved == nil || entry.CommentRemoved == nil {
+		c.entries[entry.TaskID] = entry
+		return true
+	}
+	known := make(map[string]struct{}, len(existing.CommentRemoved.Edits))
+	for _, edit := range existing.CommentRemoved.Edits {
+		known[edit.OperationID] = struct{}{}
+	}
+	detail := *existing.CommentRemoved
+	detail.Edits = append([]core.DroppedCommentEdit(nil), existing.CommentRemoved.Edits...)
+	added := false
+	for _, edit := range entry.CommentRemoved.Edits {
+		if _, seen := known[edit.OperationID]; seen {
+			continue
+		}
+		detail.Edits = append(detail.Edits, edit)
+		added = true
+	}
+	if !added {
+		return false
+	}
+	// The newest parked ref is named: it is the one the newest edit is on,
+	// and each edit names its own commit.
+	detail.ParkedRef = entry.CommentRemoved.ParkedRef
+	existing.CommentRemoved = &detail
+	// The key moves with the notice, so an acknowledgement of the notice as a
+	// command read it before this merge leaves the merged one in place.
+	existing.Head = entry.Head
+	existing.ParkedRef = entry.ParkedRef
+	existing.Parked = entry.Parked
+	c.entries[entry.TaskID] = existing
+	return true
+}
+
 // acknowledge drops the entry a command just reported, reproducing the one-shot
 // semantics of the inline gate: the identical retry then proceeds.
 //
@@ -193,19 +240,35 @@ func (c *conflictSet) list() []ConflictEntry {
 // way. The prefix is the same one every time, because list sorts by task ID, so
 // the conflicts that are visible stay visible until they are acknowledged.
 func boundConflicts(entries []ConflictEntry) []ConflictEntry {
+	kept, _ := boundEntries(entries, maxConflictBytes)
+	return kept
+}
+
+// boundHeld bounds the conflicts and the notices together within
+// maxConflictBytes, conflicts first: they gate commands, so they are the ones
+// that must stay visible to be acknowledged.
+func boundHeld(conflicts, notices []ConflictEntry) ([]ConflictEntry, []ConflictEntry) {
+	conflicts, used := boundEntries(conflicts, maxConflictBytes)
+	notices, _ = boundEntries(notices, maxConflictBytes-used)
+	return conflicts, notices
+}
+
+// boundEntries returns the prefix of entries whose encoding fits budget, and
+// the bytes it takes.
+func boundEntries(entries []ConflictEntry, budget int) ([]ConflictEntry, int) {
 	total := 0
 	for index, entry := range entries {
 		encoded, err := json.Marshal(entry)
 		if err != nil {
-			return entries[:index]
+			return entries[:index], total
 		}
 		// The comma that joins this entry to the previous one.
-		total += len(encoded) + 1
-		if total > maxConflictBytes {
-			return entries[:index]
+		if total+len(encoded)+1 > budget {
+			return entries[:index], total
 		}
+		total += len(encoded) + 1
 	}
-	return entries
+	return entries, total
 }
 
 // boundIgnoredRefs drops the entries past maxIgnoredBytes, for the reason
@@ -253,6 +316,9 @@ type ackRequest struct {
 	// Entry names the held conflict the command reported. A watcher from
 	// before it existed ignores it and drops whatever the task holds.
 	Entry *ConflictKey `json:"entry,omitempty"`
+	// Notice acknowledges the task's held notice rather than its conflict. A
+	// watcher from before notices existed ignores it, and holds no notice.
+	Notice bool `json:"notice,omitempty"`
 }
 
 type response struct {

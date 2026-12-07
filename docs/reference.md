@@ -633,7 +633,7 @@ without parsing a message:
 | 5 | `validation` | The input is well-formed but not allowed, such as an unknown status or restoring an active task. It fails the same way on every retry. |
 | 6 | `stale-write` | The task ref moved between read and write, so the compare-and-swap was refused, or a bounded wait on the shared SQLite cache ran out while another process held or replaced it. Nothing was written. Retrying the identical command usually succeeds. |
 | 7 | `corrupt-data` | Stored data could not be read as Workbook wrote it. Read the message; repair or rebuild before continuing. |
-| 8 | `conflict` | Reconciliation stopped on a decision Workbook will not make. See [Reconciling divergent histories](#reconciling-divergent-histories). |
+| 8 | `conflict` | Reconciliation stopped on a decision Workbook will not make. See [Reconciling divergent histories](#reconciling-divergent-histories). A `comment-removed` entry in the `conflict` list never causes it. |
 | 9 | `newer-writer` | A newer Workbook wrote this history and this build cannot fold it. Nothing is damaged; upgrade Workbook. See [Mixed Workbook versions](architecture.md#mixed-workbook-versions). |
 | 10 | `assigned` | The task is assigned to somebody else, you have no assignment on it, and you did not pass `--force`. Nothing was recorded. Pick another task. See [Assignments](#assignments). |
 
@@ -662,7 +662,8 @@ moment; see [Simultaneous requests](#simultaneous-requests).
 Reporting a conflict and failing over one are separate things. `workbook next`
 exits `0` while listing conflicts in its envelope, because a caller asking which
 task to pick up next is not the caller who has to resolve them; a mutation that
-could not replay past one exits `8`.
+could not replay past one exits `8`. A `comment-removed` entry, a comment edit
+a removal dropped, is only ever reported: no command exits `8` because of it.
 
 ## User-global configuration
 
@@ -2483,7 +2484,9 @@ compaction, onto a teammate's checkpoint or of a remote's older generation onto
 this clone's checkpoint, which choose what to replay by which IDs the other
 history lacks.
 
-Exactly three situations stop a task's replay:
+Exactly three situations stop a task's replay. A comment edit dropped because
+`origin` removed the comment is reported in the same `conflict` list but stops
+nothing and exits nothing; see [A comment edit dropped by a removal](#a-comment-edit-dropped-by-a-removal).
 
 | Type | Situation | Reported detail |
 | --- | --- | --- |
@@ -2497,8 +2500,93 @@ did replay is ordinary history and is published like any other advance, so
 `sync` and `push` always agree about the same refs; only the operations from the
 conflict onward are dropped. Conflicts are reported in the result envelope's
 `conflict` list — a list, because one fetch can stop on several tasks — and the
-command exits `8`. Workbook never writes a conflict marker or an unresolved
+command exits `8`. A `comment-removed` entry in that list is the exception: it
+stopped nothing, and on its own it leaves the exit code alone. Workbook never writes a conflict marker or an unresolved
 value into a commit.
+
+### A comment edit dropped by a removal
+
+One more situation is reported, and it is a report rather than a stop. When
+this clone edited a comment that `origin` has since removed, the removal stands
+and the edit is dropped, on every clone and in either order of arrival: an edit
+does not bring a removed comment back. Nothing needs deciding before work goes
+on, so it never refuses or fails a command and never exits `8` by itself.
+Every other operation in the same pack, and every later local operation,
+replays and is published as usual; only the dropped edit is left out of the
+replayed pack, so its text is not written to shared history. Before this was
+reported the fetch counted the edit as `already applied upstream`, which read
+as if it had gone through.
+
+The command that discovers it lists a `comment-removed` entry in the result
+envelope's `conflict` list — the same list `workbook next` already carries with
+exit `0` — and exits as it would have without it: `0` for `sync` and `fetch`
+when nothing else is wrong, and a mutation records and publishes its own change
+as usual. The per-task fetch detail adds `<n> comment edit(s) dropped because
+origin removed the comment`. The entry carries the dropped text and where it is
+kept:
+
+```json
+{
+  "taskId": "WB-01K…",
+  "type": "comment-removed",
+  "commentRemoved": {
+    "parkedRef": "refs/workbook/reconciled/WB-01K…/0",
+    "edits": [
+      {"commentId": "01K7…", "operationId": "01K8…", "commit": "<parked commit>", "body": "the dropped text"}
+    ]
+  }
+}
+```
+
+In text, `sync`, `fetch` and the other commands that list conflicts print it
+with them, under a `Dropped edit:` label, with one `dropped:` line per edit
+(comment ID, commit, text) and a `kept in:` line naming the parked ref. A
+mutation prints it to standard error instead, beside its warnings, because it
+is about earlier work rather than about the change the command made:
+
+```text
+Dropped edit:	WB-01K…	comment-removed	origin removed comment 01K7…, so the local edit of it was dropped; its text is kept in refs/workbook/reconciled/WB-01K…/0
+	dropped:	01K7…	<parked commit>	the dropped text
+	kept in:	refs/workbook/reconciled/WB-01K…/0
+```
+
+A background sync (`workbook sync --watch`, `workbook serve`) that discovers it
+writes `workbook: comment edit dropped on <task>: …` to its standard error,
+lists it in `workbook sync --status`, and holds it for the next command on that
+task, which proceeds and reports it in its `conflict` list (or on standard
+error in text). That command acknowledges it, so it is delivered once. The
+watcher holds it apart from the conflicts that stop a replay: a task can have
+one of each and neither hides the other, a second drop on the task is added to
+the same report, and unlike a conflict it is not forgotten when the task moves
+on, only when a command on the task has delivered it or the watcher stops.
+Commands on other tasks do not carry it.
+
+Only the clone that made the edit can report it, and it does not when the same
+clone removed the comment afterwards too: nobody still wanted that text. If the
+edit reaches `origin` before the removal, nothing is dropped: the edit is
+shared history, the removal replays after it, and `workbook show` names who
+removed the comment.
+
+**Where the text is kept.** On the parked ref the report names, on this clone
+only; parked refs are never pushed. An edit of a comment the task no longer
+holds is never counted as carried by the task, so that parked ref holds an edit
+the task lacks and the three-per-task retention bound never retires it.
+`workbook serve` shows it on the task page as a set-aside `Comment edited`, with
+the other operations of the same command beside it, and a button to copy the
+text. Adding the same text as a new comment by the same person settles it, and
+dismissing it on the board deletes the ref. A manual `workbook compact` or
+`workbook compact --adopt <id> --discard-local` of the task, and `workbook
+reset`, also delete parked refs, writing them to their backup bundle first
+unless told `--no-backup` (which `reset` accepts only with
+`--discard-unpublished` while set-aside edits exist).
+Without the board, `git show <commit>:operation.json` prints the dropped pack.
+
+Workbook deliberately records the dropped text nowhere shared. A removal is a
+decision someone made about shared history; writing the edit beside it would
+publish words their author may not want published over that decision. Keeping
+the text on a local ref that is visible on the board and exempt from automatic
+pruning was the smallest change that keeps it recoverable and seen; the person
+who lost the edit decides whether it comes back, as a new comment.
 
 Resolution is a plain retry of the ordinary command against the now
 fast-forwarded ref. There is no reconcile command, no continue command, no
@@ -4272,10 +4360,21 @@ these holds, and in no other case:
   never counts, so an edit that restores a value `origin` held only earlier is
   shown.
 - A `comment.add` counts as carried when the task has a comment, added after
-  the histories parted, by the same actor with the same body. The same text
+  the histories parted, by the same actor with the same body. So does a
+  `comment.edit` of a comment the task no longer holds, since adding its text
+  as a new comment is the only way to bring it back; an edit set aside for
+  another reason, of a comment still there, is carried only by that comment
+  holding the text. The same text
   from another actor does not count. Once the task has been compacted since,
   nothing says which comments were added after the histories parted, and no
   comment counts as carried this way: it is shown until dismissed.
+
+A `comment.edit` of a comment the task no longer holds is never carried by a
+state, although applying it changes nothing there: a removal on `origin` dropped
+it (see [A comment edit dropped by a removal](#a-comment-edit-dropped-by-a-removal)),
+so it is shown until its text is copied back or it is dismissed, even when its
+reconciliation stopped on nothing. The exception is a comment this clone's own
+later operations removed too, whose edit is carried like any other.
 
 Dismissing is the way to clear anything else. Nothing new is recorded and no
 format changes: the answer is read from the parked refs, so it survives a

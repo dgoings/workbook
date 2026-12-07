@@ -70,6 +70,12 @@ type taskSession struct {
 	report    syncReport
 	fetched   *gitstore.SyncResult
 	conflicts []core.Conflict
+	// notices carries the comment-removed reports a watcher held, which are
+	// delivered only to a command on their own task (see deliverNotice).
+	notices []syncloop.ConflictEntry
+	// delivered is the notice deliverNotice added to conflicts, acknowledged
+	// to the watcher once the command has reported it.
+	delivered *syncloop.ConflictEntry
 	// defects carries what a fetch that still ran to completion reported about
 	// refs it could not validate. Publication follows such a fetch, so this is
 	// a warning the caller hears alongside a synchronized change rather than
@@ -231,6 +237,63 @@ func (session *taskSession) probeWatcher(ctx context.Context) {
 		}
 		session.conflicts = append(session.conflicts, entry.Conflict)
 	}
+	// A comment-removed report whose set-aside edit was dismissed is moot for
+	// the same reason, and is acknowledged rather than delivered.
+	for _, entry := range status.Notices {
+		if entry.ParkedRef != "" {
+			parked, err := session.repository.ParkedRefHolds(ctx, session.config, entry.TaskID, entry.ParkedRef, entry.Parked)
+			if err == nil && !parked {
+				session.acknowledgeNotice(entry)
+				continue
+			}
+		}
+		session.notices = append(session.notices, entry)
+	}
+}
+
+// deliverNotice adds the watcher's held comment-removed report for this
+// command's own task to the conflict list the command reports. It refuses
+// nothing: the report says an edit made here was dropped, and the command goes
+// on. ackNotice tells the watcher once the command has reported it.
+func (session *taskSession) deliverNotice(ctx context.Context, target string) {
+	if len(session.notices) == 0 || target == "" || session.delivered != nil {
+		return
+	}
+	taskID, err := session.resolveTaskID(ctx, target)
+	if err != nil {
+		return
+	}
+	for index := range session.notices {
+		if session.notices[index].TaskID == taskID {
+			notice := session.notices[index]
+			session.conflicts = append(session.conflicts, notice.Conflict)
+			session.delivered = &notice
+			return
+		}
+	}
+}
+
+// ackNotice acknowledges the notice deliverNotice delivered, so the next
+// command on the task does not report it again.
+func (session *taskSession) ackNotice() {
+	if session.delivered == nil {
+		return
+	}
+	session.acknowledgeNotice(*session.delivered)
+}
+
+// acknowledgeNotice tells the watcher one held notice is dealt with, naming the
+// entry read so that a drop a later round added to the task's notice stays.
+func (session *taskSession) acknowledgeNotice(entry syncloop.ConflictEntry) {
+	if !session.deferred {
+		return
+	}
+	client, err := syncloop.Dial(session.repository.CommonGitDir, watcherProbeDeadline)
+	if err != nil {
+		return
+	}
+	defer client.Close()
+	_ = client.AcknowledgeNotice(entry)
 }
 
 // nudge asks the watcher to publish, waiting for receipt rather than for
@@ -694,7 +757,8 @@ func (session *taskSession) conflictFor(ctx context.Context, target string) *cor
 		return nil
 	}
 	for index := range session.conflicts {
-		if session.conflicts[index].TaskID == taskID {
+		// A comment-removed report refuses nothing; see core.Conflict.StopsReplay.
+		if session.conflicts[index].TaskID == taskID && session.conflicts[index].StopsReplay() {
 			return &session.conflicts[index]
 		}
 	}
@@ -784,13 +848,16 @@ func (session *taskSession) mutate(
 	if err := session.refuseStuck(ctx, target); err != nil {
 		return core.MutationResult{}, err
 	}
+	session.deliverNotice(ctx, target)
 	if conflict := session.conflictFor(ctx, target); conflict != nil {
+		session.ackNotice()
 		return core.MutationResult{}, session.refuseConflict(*conflict)
 	}
 	result, err := apply(ctx)
 	if err != nil {
 		return core.MutationResult{}, err
 	}
+	session.ackNotice()
 	session.publish(ctx, result.Task.ID)
 	if err := session.publicationRefusal(); err != nil {
 		return core.MutationResult{}, err

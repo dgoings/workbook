@@ -80,6 +80,15 @@ func (c *Client) AcknowledgeEntry(entry ConflictEntry) error {
 	return err
 }
 
+// AcknowledgeNotice reports that one held comment-removed notice reached a
+// caller, so the watcher stops holding it. It leaves a conflict on the same
+// task alone, and, like AcknowledgeEntry, keeps a notice a later round grew.
+func (c *Client) AcknowledgeNotice(entry ConflictEntry) error {
+	key := entry.Key()
+	_, err := c.exchange(request{Ack: &ackRequest{TaskID: entry.TaskID, Notice: true, Entry: &key}})
+	return err
+}
+
 func (c *Client) Close() error {
 	return c.conn.Close()
 }

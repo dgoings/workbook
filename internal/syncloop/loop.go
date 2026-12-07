@@ -97,9 +97,13 @@ func Run(ctx context.Context, options Options) error {
 type loop struct {
 	options   Options
 	conflicts *conflictSet
-	snapshot  atomic.Pointer[Status]
-	nudges    chan struct{}
-	started   time.Time
+	// notices holds the comment-removed reports, which gate nothing and do
+	// not expire when the task moves: they are delivered to the next command
+	// on the task, which acknowledges them.
+	notices  *conflictSet
+	snapshot atomic.Pointer[Status]
+	nudges   chan struct{}
+	started  time.Time
 	// reported is the failure last written to Stderr, empty while the last
 	// synchronization succeeded. Only the synchronizing goroutine touches it.
 	reported string
@@ -131,6 +135,7 @@ func newLoop(options Options) (*loop, error) {
 	created := &loop{
 		options:   options,
 		conflicts: newConflictSet(),
+		notices:   newConflictSet(),
 		nudges:    make(chan struct{}, 1),
 		started:   options.Now(),
 	}
@@ -163,7 +168,7 @@ func (l *loop) run(ctx context.Context) error {
 		return err
 	}
 
-	attendant := &server{listener: listener, snapshot: &l.snapshot, conflicts: l.conflicts, nudges: l.nudges}
+	attendant := &server{listener: listener, snapshot: &l.snapshot, conflicts: l.conflicts, notices: l.notices, nudges: l.nudges}
 	go attendant.serve(ctx)
 
 	fmt.Fprintf(l.options.Stderr, "%s %s interval, socket %s\n", ReadyPrefix, l.options.Interval, path)
@@ -277,6 +282,7 @@ func (l *loop) syncOnce(ctx context.Context) {
 		failure = pruneErr
 	}
 	l.expireConflicts(ctx)
+	l.expireNotices(ctx)
 
 	if l.options.Projection != nil && changedRefs(result) {
 		if refreshErr := l.options.Projection.Refresh(ctx); refreshErr != nil && failure == nil {
@@ -320,6 +326,12 @@ func (l *loop) recordConflicts(ctx context.Context, conflicts []core.Conflict) {
 		entry := ConflictEntry{Conflict: conflict}
 		if head, found, err := l.options.Repository.InspectTaskHead(ctx, l.options.Config, conflict.TaskID); err == nil && found {
 			entry.Head = head.ObjectID
+		}
+		if !conflict.StopsReplay() {
+			if l.notices.merge(entry) {
+				fmt.Fprintf(l.options.Stderr, "workbook: comment edit dropped on %s: %s\n", conflict.TaskID, core.ConflictDetail(conflict))
+			}
+			continue
 		}
 		if l.conflicts.add(entry) {
 			fmt.Fprintf(l.options.Stderr, "workbook: conflict on %s: %s\n", conflict.TaskID, core.ConflictDetail(conflict))
@@ -387,6 +399,23 @@ func (l *loop) expireConflicts(ctx context.Context) {
 		}
 	}
 	l.conflicts.expire(moved)
+}
+
+// expireNotices drops the comment-removed notices whose set-aside edit is no
+// longer parked: somebody dismissed it on the board, or a compaction or reset
+// removed the ref. Unlike a conflict a notice does not expire when the task
+// moves on, because it reports earlier work rather than gating the next change.
+func (l *loop) expireNotices(ctx context.Context) {
+	var gone []ConflictEntry
+	for _, entry := range l.notices.list() {
+		if entry.ParkedRef == "" {
+			continue
+		}
+		if parked, err := l.options.Repository.ParkedRefHolds(ctx, l.options.Config, entry.TaskID, entry.ParkedRef, entry.Parked); err == nil && !parked {
+			gone = append(gone, entry)
+		}
+	}
+	l.notices.expire(gone)
 }
 
 func (l *loop) publish(ok bool, message string, ignored []gitstore.IgnoredRef) {

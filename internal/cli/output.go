@@ -331,8 +331,12 @@ func writeThreadMutationResult(
 	writeMutation(stdout, result.Task)
 	writeFieldChanges(stdout, changes)
 	writeSyncReport(stdout, sync)
-	writeConflicts(stdout, conflicts)
+	// A dropped comment edit is a report about this person's earlier work,
+	// not part of what the command did, so it goes to standard error beside
+	// the warnings; conflicts that stopped a replay stay where they were.
+	writeConflicts(stdout, core.StoppingConflicts(conflicts))
 	writeConfigConflicts(stdout, configConflicts)
+	writeConflicts(stderr, droppedEditReports(conflicts))
 	for _, warning := range result.Warnings {
 		fmt.Fprintf(stderr, "workbook: warning: %s\n", warning.Message)
 	}
@@ -390,11 +394,16 @@ func writeThreadMutationOutcome(
 }
 
 // writeConflicts renders the same list the JSON envelope carries. The three
-// values a description conflict reports are printed in full because retyping
-// the wanted text is the whole resolution.
+// values a description conflict reports, and the text of a comment edit a
+// removal dropped, are printed in full because retyping the wanted text is the
+// whole resolution.
 func writeConflicts(output io.Writer, conflicts []core.Conflict) {
 	for _, conflict := range conflicts {
-		fmt.Fprintf(output, "Conflict:\t%s\t%s\t%s\n", conflict.TaskID, conflict.Type, core.ConflictDetail(conflict))
+		label := "Conflict:"
+		if !conflict.StopsReplay() {
+			label = "Dropped edit:"
+		}
+		fmt.Fprintf(output, "%s\t%s\t%s\t%s\n", label, conflict.TaskID, conflict.Type, core.ConflictDetail(conflict))
 		switch {
 		case conflict.Description != nil:
 			fmt.Fprintf(output, "\tbase:\t%s\n", singleLine(conflict.Description.Base))
@@ -405,8 +414,26 @@ func writeConflicts(output io.Writer, conflicts []core.Conflict) {
 			fmt.Fprintf(output, "\tpath:\t%s\n", strings.Join(conflict.Dependency.Path, " → "))
 		case conflict.Tombstone != nil:
 			fmt.Fprintf(output, "\tblocked:\t%s\t%s\n", conflict.Tombstone.OperationID, conflict.Tombstone.Operation)
+		case conflict.CommentRemoved != nil:
+			// The dropped text is printed in full, for the reason a
+			// description conflict's is: retyping it is the whole recovery.
+			for _, edit := range conflict.CommentRemoved.Edits {
+				fmt.Fprintf(output, "\tdropped:\t%s\t%s\t%s\n", edit.CommentID, edit.Commit, singleLine(edit.Body))
+			}
+			fmt.Fprintf(output, "\tkept in:\t%s\n", conflict.CommentRemoved.ParkedRef)
 		}
 	}
+}
+
+// droppedEditReports returns the comment-removed reports in a conflict list.
+func droppedEditReports(conflicts []core.Conflict) []core.Conflict {
+	var reports []core.Conflict
+	for _, conflict := range conflicts {
+		if !conflict.StopsReplay() {
+			reports = append(reports, conflict)
+		}
+	}
+	return reports
 }
 
 // singleLine renders untrusted task text for one text-mode line. It shares

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -426,6 +427,101 @@ func TestAcknowledgementRemovesOneConflict(t *testing.T) {
 	entries := readStatus(t, directory).Conflicts
 	if len(entries) != 1 || entries[0].TaskID != other {
 		t.Fatalf("conflicts after acknowledging %s = %#v, want only %s", reported, entries, other)
+	}
+}
+
+// A comment-removed report is held apart from the conflicts: a stopping
+// conflict on the same task neither hides it nor is hidden by it, it survives
+// the task moving on, a second drop on the task is folded into it, an
+// acknowledgement of the notice as it was before that drop leaves it, the
+// current one's acknowledgement leaves the conflict in place, and a notice
+// whose set-aside edit was dismissed expires.
+func TestWatcherKeepsADroppedEditReportBesideAConflict(t *testing.T) {
+	const taskID = "WB-01K0M6B8A4FTT8C39MXXYTW7D1"
+	dropped := func(index int, operation, body string) core.Conflict {
+		parked := fmt.Sprintf("refs/workbook/reconciled/%s/%d", taskID, index)
+		return core.Conflict{TaskID: taskID, Type: core.ConflictCommentRemoved, CommentRemoved: &core.CommentRemovedConflict{
+			ParkedRef: parked,
+			Edits:     []core.DroppedCommentEdit{{CommentID: "C", OperationID: operation, Body: body}},
+		}, ParkedRef: parked, Parked: fmt.Sprintf("parked-%d", index)}
+	}
+	acknowledgeNotice := func(directory string, entry ConflictEntry) {
+		t.Helper()
+		client, err := Dial(directory, probeDeadline)
+		if err != nil {
+			t.Fatalf("Dial() error = %v", err)
+		}
+		defer client.Close()
+		if err := client.AcknowledgeNotice(entry); err != nil {
+			t.Fatalf("AcknowledgeNotice() error = %v", err)
+		}
+	}
+	syncer := &fakeSyncer{
+		origin: true,
+		heads:  map[string]string{taskID: "head-1"},
+		conflicts: []core.Conflict{
+			dropped(0, "O1", "first text"),
+			{TaskID: taskID, Type: core.ConflictDescription, Description: &core.DescriptionConflict{}},
+		},
+	}
+	directory, output := startWatcher(t, syncer, func(options *Options) {
+		options.Interval = time.Hour
+		options.Quiet = 10 * time.Millisecond
+	})
+	waitForOutput(t, output, ReadyPrefix)
+	waitForOutput(t, output, "comment edit dropped on "+taskID)
+	waitForOutput(t, output, "conflict on "+taskID)
+
+	status := readStatus(t, directory)
+	if len(status.Conflicts) != 1 || status.Conflicts[0].Type != core.ConflictDescription {
+		t.Fatalf("conflicts = %#v, want the description conflict", status.Conflicts)
+	}
+	if len(status.Notices) != 1 || status.Notices[0].Type != core.ConflictCommentRemoved {
+		t.Fatalf("notices = %#v, want the dropped edit", status.Notices)
+	}
+
+	before := status.Notices[0]
+	syncer.setConflicts([]core.Conflict{dropped(1, "O2", "second text")})
+	syncer.setHead(taskID, "head-2")
+	nudge(t, directory)
+	waitForSyncs(t, syncer, 2)
+	status = readStatus(t, directory)
+	if len(status.Conflicts) != 0 {
+		t.Fatalf("conflicts after the head moved = %#v, want none", status.Conflicts)
+	}
+	if len(status.Notices) != 1 || len(status.Notices[0].CommentRemoved.Edits) != 2 {
+		t.Fatalf("notices after a second drop = %#v, want both edits in one report", status.Notices)
+	}
+
+	acknowledgeNotice(directory, before)
+	if status = readStatus(t, directory); len(status.Notices) != 1 {
+		t.Fatalf("notices after acknowledging the earlier notice = %#v, want the merged one kept", status.Notices)
+	}
+
+	syncer.setConflicts([]core.Conflict{{TaskID: taskID, Type: core.ConflictTombstone, Tombstone: &core.TombstoneConflict{}}})
+	nudge(t, directory)
+	waitForSyncs(t, syncer, 3)
+	status = readStatus(t, directory)
+	acknowledgeNotice(directory, status.Notices[0])
+	status = readStatus(t, directory)
+	if len(status.Notices) != 0 || len(status.Conflicts) != 1 || status.Conflicts[0].Type != core.ConflictTombstone {
+		t.Fatalf("after acknowledging the notice: conflicts %#v, notices %#v", status.Conflicts, status.Notices)
+	}
+
+	// A new drop whose set-aside edit is then dismissed expires on the next
+	// round, though the task has not moved.
+	syncer.setConflicts([]core.Conflict{dropped(2, "O3", "third text")})
+	nudge(t, directory)
+	waitForSyncs(t, syncer, 4)
+	if status = readStatus(t, directory); len(status.Notices) != 1 {
+		t.Fatalf("notices = %#v, want the third drop", status.Notices)
+	}
+	syncer.setConflicts(nil)
+	syncer.dismiss(fmt.Sprintf("refs/workbook/reconciled/%s/2", taskID))
+	nudge(t, directory)
+	waitForSyncs(t, syncer, 5)
+	if status = readStatus(t, directory); len(status.Notices) != 0 {
+		t.Fatalf("notices after the set-aside edit was dismissed = %#v, want none", status.Notices)
 	}
 }
 

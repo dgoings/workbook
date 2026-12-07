@@ -377,12 +377,37 @@ Recording who removed and edited in the checkpoint itself would need a format
 change, and is left for a later release.
 
 Two clones racing an edit and a removal of the same comment converge on the
-removal in either order. If the removal reaches `origin` first, the edit
-replays onto a task whose comment is gone, changes nothing, and so records no
-commit; the clone that made it keeps its pre-replay tip parked under
-`refs/workbook/reconciled/` for a while, as every reconciliation does. If the
-edit reaches `origin` first, the removal replays after it and both stay in
-history.
+removal in either order. If the removal reaches `origin` first, the replay
+leaves the edit out of the pack it writes: the fold would drop it anyway, and
+the rest of the pack replays under its own operation IDs, recording a commit
+only if something else in it changed the task. The clone that made the edit
+keeps its pre-replay tip, edit included, parked under
+`refs/workbook/reconciled/`, as every reconciliation does. If the edit reaches
+`origin` first, the removal replays after it and both stay in history.
+
+```text
+bob's clone (local)          origin after alice's sync     bob's clone after sync
+L1 comment.edit C "rev"      R1 comment.remove C           R1 comment.remove C
+   field.set title "new"                                   R2 field.set title "new"   (same op ID; edit left out)
+                                                           refs/workbook/reconciled/T/0 → L1 (still holds "rev")
+```
+
+The first order loses an intent, so it is reported rather than counted as
+already applied: the fetch that drops the edit lists a `comment-removed` entry
+in its conflict list, carrying the dropped text and the parked ref. It is a
+report, not a stop: replay goes on, no command is refused or fails because of
+it, and a watcher holds it apart from its conflicts and delivers it once to
+the next command on the task. An edit whose own clone later removed the
+comment too is not reported. The text is kept only on that clone's parked
+ref. Keeping it there rather than somewhere shared is deliberate, and the
+smallest change that keeps it both recoverable and visible: the set-aside
+reader never counts an edit of a comment the task no longer holds as carried,
+so that parked ref is exempt from the retention bound and the board shows the
+edit until it is copied back or dismissed (or a manual compact or reset bundles
+and deletes the ref). Leaving an operation out of a replayed pack changes no
+format: a replay already skips whole packs whose effect origin holds. Writing
+the text into shared history would publish words their author never chose to
+publish over a removal somebody else chose to make.
 
 The SQLite projection is unchanged. The operation rows it already keeps for
 `show --history` are what the derivation reads, so an existing cache serves it
