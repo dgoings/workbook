@@ -36,7 +36,27 @@
       // Whether the reader has picked a column on this page, and the column
       // this phone remembered when the page opened.
       let phoneColumnPicked = false;
-      const openingRemembered = rememberedPhoneColumn();
+      // A status is remembered by its name, and a status can be renamed: the
+      // server lists every name a rename retired with the live status it now
+      // resolves to, so a phone that was looking at a column since renamed
+      // comes back to that column, and remembers it by its new name.
+      const statusRenames = (() => {
+        try {
+          const parsed = JSON.parse(boardView.dataset.statusRenames || "{}");
+          return parsed && typeof parsed === "object" ? parsed : {};
+        } catch (_) {
+          return {};
+        }
+      })();
+      const openingRemembered = renamedPhoneColumn(rememberedPhoneColumn());
+      function renamedPhoneColumn(key) {
+        if (!key || key.indexOf("status:") !== 0) return key;
+        const status = key.slice("status:".length);
+        if (!Object.prototype.hasOwnProperty.call(statusRenames, status)) return key;
+        const renamed = "status:" + statusRenames[status];
+        rememberPhoneColumn(renamed);
+        return renamed;
+      }
       function rememberedPhoneColumn() {
         try {
           return window.localStorage ? window.localStorage.getItem(phoneColumnKey) : null;

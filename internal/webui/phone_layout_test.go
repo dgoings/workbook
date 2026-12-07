@@ -321,24 +321,28 @@ const phoneReturnScript = phoneHelpers + `
 `
 
 // The board opens where the phone was last looking: a phone that tapped
-// Doing and comes back finds Doing. A remembered column the project no longer
-// has falls back to the column `workbook next` draws from, and so does a
-// phone whose browser will not keep anything at all — which still switches
-// columns, it only forgets.
+// Doing and comes back finds Doing, and finds it still when the status has
+// since been renamed. A remembered column the project no longer has falls back
+// to the column `workbook next` draws from, and so does a phone whose browser
+// will not keep anything at all — which still switches columns, it only
+// forgets.
 func TestBrowserPhoneBoardReturnsToTheLastColumnViewed(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name       string
 		beforeLoad string
 		setup      string
+		aliases    []core.StatusAlias
 		want       string
 	}{
+		{name: "renamed", beforeLoad: rememberPhoneColumn("status:active"), aliases: []core.StatusAlias{{From: "active", To: "doing"}}, want: "doing"},
+		{name: "renamed twice", beforeLoad: rememberPhoneColumn("status:started"), aliases: []core.StatusAlias{{From: "started", To: "active"}, {From: "active", To: "doing"}}, want: "doing"},
 		{name: "remembered", setup: phoneHelpers + `(async () => {
   await waitFor(() => document.querySelector('[data-status-tab="doing"]'), "the row");
   await tap(document.querySelector('[data-status-tab="doing"]'));
 })()`, want: "doing"},
-		{name: "gone", beforeLoad: rememberPhoneColumn(phoneProjectName, "status:ready"), want: "queued"},
-		{name: "deleted column not shown", beforeLoad: rememberPhoneColumn(phoneProjectName, "deleted"), want: "queued"},
+		{name: "gone", beforeLoad: rememberPhoneColumn("status:ready"), want: "queued"},
+		{name: "deleted column not shown", beforeLoad: rememberPhoneColumn("deleted"), want: "queued"},
 		{name: "no storage", beforeLoad: `Object.defineProperty(window, "localStorage", { configurable: true, get() { throw new DOMException("The operation is insecure.", "SecurityError"); } });`, setup: phoneHelpers + `(async () => {
   await waitFor(() => document.querySelector('[data-status-tab="doing"]'), "the row");
   await tap(document.querySelector('[data-status-tab="doing"]'));
@@ -348,7 +352,9 @@ func TestBrowserPhoneBoardReturnsToTheLastColumnViewed(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			var reading phoneReturnReading
-			openInBrowser(t, newPhoneBoard().handler(t), browserPage{
+			board := newPhoneBoard()
+			board.aliases = test.aliases
+			openInBrowser(t, board.handler(t), browserPage{
 				Width: 390, Height: 844, Phone: true, Path: "/",
 				BeforeLoad: phoneWatch + test.beforeLoad, Setup: test.setup, Reload: test.setup != "",
 				Script: phoneReturnScript,

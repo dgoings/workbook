@@ -169,13 +169,20 @@ const phoneFirstFrameScript = phoneHelpers + `
 // `workbook next` draws from first.
 func TestBrowserPhoneBoardChoosesTheRememberedColumnBeforeItsCards(t *testing.T) {
 	t.Parallel()
-	for _, size := range []struct{ width, height int }{{360, 740}, {430, 932}} {
-		t.Run(fmt.Sprintf("%dx%d", size.width, size.height), func(t *testing.T) {
+	// The last size remembers the column by a name it had before a rename,
+	// which is the same column from the first frame too.
+	for _, size := range []struct {
+		width, height int
+		remembered    string
+	}{{360, 740, "archived"}, {430, 932, "archived"}, {390, 844, "shelved"}} {
+		t.Run(fmt.Sprintf("%dx%d-%s", size.width, size.height, size.remembered), func(t *testing.T) {
 			t.Parallel()
 			var reading phoneFirstFrameReading
-			openInBrowser(t, newPhoneBoardWith(sevenPhoneStatuses).handler(t), browserPage{
+			board := newPhoneBoardWith(sevenPhoneStatuses)
+			board.aliases = []core.StatusAlias{{From: "shelved", To: "archived"}}
+			openInBrowser(t, board.handler(t), browserPage{
 				Width: size.width, Height: size.height, Phone: true, Path: "/",
-				BeforeLoad: phoneWatch + rememberPhoneColumn(phoneProjectName, "status:archived") + phoneFirstFrameWatch,
+				BeforeLoad: phoneWatch + rememberPhoneColumn("status:"+size.remembered) + phoneFirstFrameWatch,
 				Script:     phoneFirstFrameScript,
 			}, &reading)
 			if len(reading.Cards) == 0 {
@@ -220,29 +227,36 @@ func (serve *projectSwitch) ServeHTTP(writer http.ResponseWriter, request *http.
 	serve.first.ServeHTTP(writer, request)
 }
 
-// A column remembered on one project's board is that project's: the next
-// project served at the same address opens on its own `next` column, and the
-// first project's column is still kept for it. The same project served again
-// — renamed nothing, keyed the same — opens where it was left, which is what
-// shows the switch itself is not what forgot it.
+// A column remembered on one project's board is that project's, and a
+// project is the ID its setup minted: the next project served at the same
+// address opens on its own `next` column, even one with the same derived key
+// and the default name, and the first project's column is still kept for it.
+// The same project served again opens where it was left, renamed or not,
+// which is what shows the switch itself is not what forgot it.
 func TestBrowserPhoneBoardKeepsAColumnPerProject(t *testing.T) {
 	t.Parallel()
+	const another = "01J0000000000000000000PRJ2"
 	for _, test := range []struct {
-		name, project, key string
-		want               string
+		name, project, key, projectID string
+		want                          string
 	}{
-		{name: "another project", project: "Borealis", key: "BX", want: "queued"},
-		{name: "another name", project: "Borealis", want: "queued"},
-		{name: "another key", project: phoneProjectName, key: "BX", want: "queued"},
-		{name: "the same project", project: phoneProjectName, want: "doing"},
+		{name: "another project", project: "Borealis", key: "BX", projectID: another, want: "queued"},
+		{name: "another project with the same key and name", project: phoneProjectName, projectID: another, want: "queued"},
+		{name: "another project, both unnamed", project: "", projectID: another, want: "queued"},
+		{name: "the same project", project: phoneProjectName, projectID: phoneProjectID, want: "doing"},
+		{name: "the same project renamed", project: "Borealis", projectID: phoneProjectID, want: "doing"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
+			first := newPhoneBoard()
 			second := newPhoneBoard()
-			second.project, second.key = test.project, test.key
-			serve := &projectSwitch{first: newPhoneBoard().handler(t), second: second.handler(t)}
+			second.project, second.key, second.projectID = test.project, test.key, test.projectID
+			if test.project == "" {
+				first.project = ""
+			}
+			serve := &projectSwitch{first: first.handler(t), second: second.handler(t)}
 			var reading phoneRestoreReading
-			firstKey := phoneColumnStorageKey(core.KeySet{}, phoneProjectName)
+			firstKey := phoneColumnStorageKey(phoneProjectID, core.KeySet{}, first.project)
 			openInBrowser(t, serve, browserPage{
 				Width: 390, Height: 844, Phone: true, Path: "/",
 				BeforeLoad: phoneWatch + "window.__keptKey = " + strconv.Quote(firstKey) + ";",
