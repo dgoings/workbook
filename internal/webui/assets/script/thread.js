@@ -259,14 +259,26 @@
             // Read once: a refusal that followed a resend has just read the
             // board to look for the change, and that read is the re-base.
             const rebase = held || await refreshedTaskHead(panel.taskID);
+            // A busy cache refuses with the same category and nobody changed
+            // the task (see cacheWasBusy) — unless the refresh that follows
+            // finds a version other than the one the change was sent against,
+            // which is a change whatever the refusal said, as on the form.
+            const named = (values && values.expectedHead) || (sent && sent.head) || "";
+            const busy = cacheWasBusy(error) && (!rebase.boardRead || !named || rebase.head === named);
             if (rebase.head) panel.adoptHead(rebase.head);
             if (!panel.owns()) {
-              reportDetachedThreadFailure(panel.taskID, describe, error);
+              // A busy refusal of a task that did change meanwhile is reported
+              // as the change it turned out to be.
+              reportDetachedThreadFailure(panel.taskID, describe, busy || !cacheWasBusy(error) ? error : { category: "stale-write" });
               return null;
             }
             const current = projectTasks(latestTasks).find((candidate) => candidate.id === panel.taskID);
             if (current) panel.follow(current);
-            panel.report((refusal && refusal(error)) || (rebase.boardRead
+            panel.report((refusal && refusal(error)) || (busy
+              ? (rebase.boardRead
+                ? "The board was busy, so " + describe + " was not saved. Nobody else changed the task; try again."
+                : "The board was busy and could not be refreshed, so " + describe + " was not saved. Try again once the board is current.")
+              : rebase.boardRead
               ? "That task changed elsewhere, so " + describe + " was not saved. This list now shows the version the server holds; try again."
               : "That task changed elsewhere and the board could not be refreshed, so " + describe + " was not saved. Try again once the board is current."));
             return null;
@@ -346,7 +358,9 @@
         showNotice("error",
           "On task " + nameTask(taskID) + ", " + describe + " was not saved. The request was still open " +
             "when you left the task, and anything it carried is gone. " +
-            (error && error.category === "stale-write"
+            (cacheWasBusy(error)
+              ? "The board was busy, so the change was refused; nobody else changed the task."
+              : error && error.category === "stale-write"
               ? "The task changed elsewhere, so the change was refused."
               : (error instanceof Error ? error.message : "The change failed.")),
           open);
