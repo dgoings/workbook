@@ -1068,3 +1068,38 @@ func TestRecordDeletesFullValidationCommitSetThroughATaskIndex(t *testing.T) {
 	}
 	t.Fatalf("DELETE query plan = %#v, want a search using %s", plan, validatedCommitsByTaskIndex)
 }
+
+// A build of the validation cache killed part-way leaves its temporary
+// database behind. Builds are serialised by the initialization lock, so the
+// next build, holding that lock, knows any temporary file it finds is
+// abandoned and removes it.
+func TestOpenCacheBuildRemovesAbandonedTemporaryDatabases(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	commonGitDir := t.TempDir()
+	dir := filepath.Join(commonGitDir, "workbook")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	leftovers := []string{
+		"." + cacheFilename + "-123.tmp",
+		"." + cacheFilename + "-123.tmp-wal",
+		"." + cacheFilename + "-123.tmp-shm",
+		"." + cacheFilename + "-456.tmp-journal",
+	}
+	for _, name := range leftovers {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cache, err := OpenCache(ctx, commonGitDir, testConfig())
+	if err != nil {
+		t.Fatalf("OpenCache() error = %v", err)
+	}
+	defer cache.Close()
+	for _, name := range leftovers {
+		if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("abandoned %s still present after the build: %v", name, err)
+		}
+	}
+}

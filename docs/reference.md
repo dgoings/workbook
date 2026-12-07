@@ -1622,6 +1622,12 @@ reads may repair the affected row; `workbook rebuild` recreates the projection
 from the canonical Git refs when recovery is needed and reports its task count
 and cache path.
 
+A `workbook rebuild` (or any automatic rebuild) that is killed part-way leaves
+its temporary `.cache.sqlite-*.tmp` database beside the cache. The next
+Workbook command that opens the cache removes it, and never removes one a
+rebuild still running in another process is filling (see
+[SQLite projection](architecture.md#sqlite-projection)).
+
 ## Explicit task sharing
 
 `workbook fetch` downloads `refs/workbook/tasks/*` from `origin` into

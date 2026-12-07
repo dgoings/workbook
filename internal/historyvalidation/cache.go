@@ -722,7 +722,32 @@ func openUsableDatabase(ctx context.Context, path, projectID string) (*sql.DB, b
 	return nil, false, nil
 }
 
+// removeAbandonedTemporaryDatabases removes the temporary databases earlier
+// builds left behind. Only the holder of the initialization lock builds, so
+// with that lock held every temporary file is one whose build was killed.
+func removeAbandonedTemporaryDatabases(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	prefix := "." + cacheFilename + "-"
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		for _, suffix := range []string{".tmp", ".tmp-journal", ".tmp-wal", ".tmp-shm"} {
+			if strings.HasSuffix(name, suffix) {
+				_ = os.Remove(filepath.Join(dir, name))
+				break
+			}
+		}
+	}
+}
+
+// rebuildDatabase must be called with the initialization lock held.
 func rebuildDatabase(ctx context.Context, path, projectID string) (*sql.DB, error) {
+	removeAbandonedTemporaryDatabases(filepath.Dir(path))
 	temporary, err := os.CreateTemp(filepath.Dir(path), "."+cacheFilename+"-*.tmp")
 	if err != nil {
 		return nil, cacheError("create temporary validation cache", err)
