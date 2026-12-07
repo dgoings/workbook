@@ -457,11 +457,11 @@ func TestBrowserPlacesFocusAfterSidebarWritesOnTheTaskPage(t *testing.T) {
 			want:  "Add dependency",
 		},
 		{
-			name: "a refused link keeps Attach", refuse: true,
+			name: "a refused link keeps Add", refuse: true,
 			stage: `document.querySelector("#attachment-url").value = "https://example.test/three";`,
 			focus: `document.querySelector("[data-attachment-add-link]")`,
 			done:  `said()`,
-			want:  "Attach link",
+			want:  "Add link",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -559,5 +559,71 @@ func TestBrowserPlacesFocusAfterSidebarWritesOnTheNewTaskForm(t *testing.T) {
 			t.Parallel()
 			runSidebarFocusCase(t, test)
 		})
+	}
+}
+
+// A create whose dependency and assignment both failed lands on the new
+// task's page with a failed row in each list, and the caret goes to the
+// dependency's Retry: the relationships come first in the sidebar, so theirs
+// is the first Retry a reader reaches, and the assignment failure must not
+// take the caret past it.
+func TestBrowserFocusesTheDependencyRetryWhenADependencyAndAnAssignmentFailAtCreate(t *testing.T) {
+	t.Parallel()
+	board := newFocusBoard(false, false)
+	board.refuseLinks = true
+	var result struct {
+		Focus      string
+		Dependency bool
+		Later      bool
+	}
+	openInBrowser(t, board.handler(t), browserPage{
+		Width: 1280, Height: 900,
+		Path: "/tasks/new",
+		Setup: `
+(async () => {
+` + sidebarFocusHelpers + `
+  await waitFor(() => sidebar() && document.querySelector("#dependency-input") && document.querySelector("#assignment-to"), "the New Task form");
+  document.querySelector("#task-title").value = "A task whose links were refused";
+  await stageDependency("depends-on", "` + focusBlockedTitle + `");
+  await stageAssignment("sam@example.com/impl-9");
+  document.querySelector("form.task-layout").requestSubmit();
+})()`,
+		Script: `
+(async () => {
+` + sidebarFocusHelpers + `
+  // The board's reads of the task list, counted as they are answered, so the
+  // check after them waits on the polls themselves rather than on a clock.
+  let polls = 0;
+  const realFetch = window.fetch;
+  window.fetch = async (url, options = {}) => {
+    const response = await realFetch(url, options);
+    if ((options.method || "GET") === "GET" && /^\/api\/tasks(\?|$)/.test(String(url))) polls++;
+    return response;
+  };
+  const retry = () => document.querySelector("[data-relationship-row][data-relationship-draft] .relationship-retry");
+  await waitFor(() => location.pathname === "/tasks/` + focusCreatedID + `" && retry() &&
+    document.querySelector('[data-task-panel="assignments"] [data-assignment-draft]'),
+    "the created task's page with its failed rows");
+  // The caret is placed a microtask after the page is drawn. Waiting for it
+  // to reach the Retry, and reporting where it is if it never does, rather
+  // than reading it after a fixed pause.
+  try {
+    await waitFor(() => document.activeElement === retry(), "the caret to reach the dependency's Retry");
+  } catch (_) {
+    return { focus: describeFocus(), dependency: false, later: false };
+  }
+  const focus = describeFocus();
+  // Two more of the board's polls answered and a frame drawn after them.
+  const seen = polls;
+  await waitFor(() => polls >= seen + 2, "two more polls");
+  await frames();
+  return { focus, dependency: true, later: document.activeElement === retry() };
+})()`,
+	}, &result)
+	if !result.Dependency {
+		t.Errorf("the caret is on %q, want the failed dependency's Retry", result.Focus)
+	}
+	if !result.Later {
+		t.Errorf("two polls later, the caret has left the failed dependency's Retry")
 	}
 }

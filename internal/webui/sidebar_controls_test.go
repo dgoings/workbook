@@ -126,13 +126,14 @@ setTimeout(() => {
   if (pendingRemoves.length !== 1) throw new Error("a chosen file drew " + pendingRemoves.length + " remove buttons");
   assertRemoveButton(pendingRemoves[0], "Remove notes.txt");
 
-  // The add buttons read one word and are named for what they add.
+  // The add buttons read one word and are named for what they add, the same
+  // on a task's page as on the New Task form, where the link's is Add link.
   const add = findElement(sidebar(), (element) => hasDataKey(element, "relationshipAdd"));
   if (!add || add.textContent !== "Add" || add.getAttribute("aria-label") !== "Add dependency") {
     throw new Error("the dependency picker's button reads " + JSON.stringify(add && add.textContent) + " named " + JSON.stringify(add && add.getAttribute("aria-label")));
   }
   const attach = findElement(sidebar(), (element) => hasDataKey(element, "attachmentAddLink"));
-  if (!attach || attach.textContent !== "Attach" || attach.getAttribute("aria-label") !== "Attach link" || attach.type !== "submit") {
+  if (!attach || attach.textContent !== "Add" || attach.getAttribute("aria-label") !== "Add link" || attach.type !== "submit") {
     throw new Error("the link form's button reads " + JSON.stringify(attach && attach.textContent) + " named " + JSON.stringify(attach && attach.getAttribute("aria-label")));
   }
 }, 0);

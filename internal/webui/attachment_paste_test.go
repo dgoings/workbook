@@ -410,3 +410,45 @@ setTimeout(async () => {
 		t.Fatalf("execute the paste after leaving the form: %v\n%s", err, output)
 	}
 }
+
+// A paste or a drop finishing its upload leaves the caret where the reader
+// has it. Clearing the file controls once a file is sent hands the caret back
+// to the chooser only when it was on the file controls or had fallen to the
+// page; a reader who pasted a screenshot while typing a link is still typing
+// the link when the upload lands.
+func TestHandlerClientLeavesTheCaretInAnotherFieldWhenAPastedUploadLands(t *testing.T) {
+	t.Parallel()
+	node := requireNode(t)
+	task := threadPageTask()
+	answered := task
+	answered.Head = "head-2"
+	program := threadPageProgram(t, []core.Task{task}, `
+`+fileHarness+`
+`+pasteHarness+`
+const answered = `+string(mustJSON(t, answered))+`;
+setTimeout(async () => {
+  const boardFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options = {}) => {
+    if ((options.method || "GET") === "GET") return boardFetch(url, options);
+    fetchCalls.push({ url, options });
+    return { ok: true, json: async () => ({ format: "workbook.task-mutation", version: 1, task: answered }) };
+  };
+  const link = findElement(main, (element) => element.id === "attachment-url");
+  link.value = "https://example.test/half-typ";
+  link.focus();
+
+  await pasteOn(link, clipboardTransfer([screenshot(3, "png")]));
+  if (fetchCalls.filter((call) => call.options.method === "POST").length !== 1) {
+    throw new Error("the pasted file was not uploaded; panel says " + JSON.stringify(panelStatusText("attachments")));
+  }
+  if (document.activeElement !== link) {
+    throw new Error("the upload took the caret from the link box to " +
+      JSON.stringify(document.activeElement && (document.activeElement.id || document.activeElement.tagName)));
+  }
+  if (link.value !== "https://example.test/half-typ") throw new Error("the link box lost what was typed in it");
+}, 0);
+`)
+	if output, err := nodeCommand(node, program).CombinedOutput(); err != nil {
+		t.Fatalf("execute a pasted upload landing while the caret is elsewhere: %v\n%s", err, output)
+	}
+}
