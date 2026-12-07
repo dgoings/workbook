@@ -113,6 +113,10 @@ func main() {
 		batch("git: init", 100, p, func(i int) { must(root, git, "init", "-q", filepath.Join(root, fmt.Sprintf("i%d-%d", p, i))) })
 	}
 
+	if mode == "gitonly" {
+		return
+	}
+
 	for _, p := range []int{1, n} {
 		dir := filepath.Join(root, fmt.Sprintf("files%d", p))
 		check(os.MkdirAll(dir, 0o755))

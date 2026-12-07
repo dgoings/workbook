@@ -9,71 +9,34 @@ permissions:
   contents: read
 
 jobs:
-  micro:
-    name: Micro on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15, macos-26]
+  gits:
+    name: Git builds on macos-15
+    runs-on: macos-15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: "1.26.5"
-      - name: Machine
+      - name: Compare git builds
         shell: bash
         run: |
-          set -x
-          uname -a
-          if [ "$RUNNER_OS" = macOS ]; then
-            sysctl hw.ncpu hw.perflevel0.logicalcpu hw.perflevel1.logicalcpu hw.memsize machdep.cpu.brand_string kern.hv_vmm_present || true
-            spctl --status || true
-            DevToolsSecurity -status || true
-            sudo mdutil -s -a || true
-          else
-            nproc; lscpu; free -h
-          fi
-          df -h . "${TMPDIR:-/tmp}"
-          which -a git; git --version
-          git config --list --show-origin | grep -v extraheader || true
-          go env GOMAXPROCS GOCACHE GOFLAGS
-      - name: Build the measuring tool
-        run: go build -o "$RUNNER_TEMP/measure" .measure/main.go
-      - name: Baseline
-        run: '"$RUNNER_TEMP/measure" all'
-      - name: Cold build of the CLI (CPU bound)
-        shell: bash
-        run: |
-          export GOCACHE="$RUNNER_TEMP/cold-gocache" CGO_ENABLED=0
-          TIMEFORMAT='COLDBUILD real %R user %U sys %S'
-          time go build -buildvcs=false -trimpath -o /dev/null ./cmd/workbook
-      - name: Variant - Gatekeeper and Spotlight off
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          sudo spctl --master-disable || true
-          sudo spctl --global-disable || true
-          sudo mdutil -a -i off || true
-          spctl --status || true
-          "$RUNNER_TEMP/measure" variant
-      - name: Variant - TMPDIR on a RAM disk
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          device=$(hdiutil attach -nomount ram://4194304 | tr -d '[:space:]')
-          diskutil erasevolume APFS ramdisk "$device"
-          TMPDIR=/Volumes/ramdisk "$RUNNER_TEMP/measure" variant
+          go build -o "$RUNNER_TEMP/measure" .measure/main.go
+          clt=/Library/Developer/CommandLineTools/usr/bin
+          xcode="$(xcode-select -p)/usr/bin"
+          for round in 1 2; do
+            for dir in /opt/homebrew/bin "$xcode" "$clt"; do
+              [ -x "$dir/git" ] || { echo "absent: $dir/git"; continue; }
+              echo "GITBUILD round $round $dir/git $("$dir/git" --version)"
+              otool -L "$(python3 -c 'import os,sys;print(os.path.realpath(sys.argv[1]))' "$dir/git")"
+              PATH="$dir:$PATH" "$RUNNER_TEMP/measure" gitonly
+            done
+          done
 
-  suite:
-    name: Suite on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
+  count:
+    name: Count git processes on ubuntu-24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,33 +47,20 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
-      - run: go vet ./...
-      - name: Test, timed and sampled
+      - name: Test with git tracing
         shell: bash
-        env:
-          WORKBOOK_TEST_REQUIRE_CAPABILITIES: "1"
         run: |
-          mkdir -p "$RUNNER_TEMP/measured"
-          out="$RUNNER_TEMP/measured"
-          if [ "$RUNNER_OS" = macOS ]; then
-            ps -Ao time=,comm= > "$out/ps-before.txt"
-            top -l 0 -s 20 -n 20 -o cpu -stats pid,command,cpu,time,state > "$out/top.txt" &
-          else
-            ps -Ao time=,comm= > "$out/ps-before.txt"
-            top -b -d 20 -w 160 > "$out/top.txt" &
-          fi
-          sampler=$!
-          TIMEFORMAT='SUITE real %R user %U sys %S'
-          set -o pipefail
-          status=0
-          { time go test ./... -json -timeout 45m > "$out/test.json" ; } 2> "$out/time.txt" || status=$?
-          kill "$sampler" || true
-          ps -Ao time=,comm= > "$out/ps-after.txt"
-          cat "$out/time.txt"
-          go run ./scripts/skipreport < "$out/test.json" | grep -E '^(ok|FAIL|--- FAIL)' || true
-          exit "$status"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
-        with:
-          name: measured-${{ matrix.os }}
-          path: ${{ runner.temp }}/measured
+          mkdir -p "$RUNNER_TEMP/trace"
+          GIT_TRACE2_EVENT="$RUNNER_TEMP/trace" go test ./... -json -timeout 45m > "$RUNNER_TEMP/test.json" || true
+          echo "GITCOUNT processes $(find "$RUNNER_TEMP/trace" -type f | wc -l)"
+          find "$RUNNER_TEMP/trace" -type f -print0 | xargs -0 cat | python3 -I -c '
+          import sys,json,collections
+          total=0.0; n=0; names=collections.Counter()
+          for line in sys.stdin:
+              if "\"event\":\"atexit\"" in line:
+                  total+=json.loads(line)["t_abs"]; n+=1
+              elif "\"event\":\"cmd_name\"" in line:
+                  names[json.loads(line)["name"]]+=1
+          print("GITCOUNT atexit", n, "summed git wall seconds", round(total))
+          print("GITCOUNT top", names.most_common(20))
+          '
