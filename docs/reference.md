@@ -398,7 +398,8 @@ workbook update WB-01K0M6B8 --clear-due
 
 `--due` takes a date as `YYYY-MM-DD`, `today`, `tomorrow`, or `+Nd` for N days
 from today, where N is decimal digits from 0 to 36500 and leading zeros are
-allowed (`+07d` is `+7d`). The relative forms are worked out against this
+allowed (`+07d` is `+7d`). `today`, `tomorrow` and the `d` are accepted in either
+case (`Today`, `+7D`). The relative forms are worked out against this
 machine's local date when the command runs, and only the date they come to is
 recorded: the confirmation prints it, and the task holds `2026-12-04`, never
 `+3d`. A migration that sets `WORKBOOK_NOW` to record a project's past resolves
@@ -2165,11 +2166,13 @@ What is guaranteed and what is not:
   may have moved back there since. So a board, and a
   command handed to a watcher, learns of a move within one interval of the
   synchronization that fetches it, or at once when another command here fetched
-  it first; a save handed over before then is refused by the watcher, which
-  logs the refusal once. A hosted board shows the warning in its own words,
-  without the server's paths, and the board's background synchronization logs
-  the refusal once. Restart it from a folder set up for the new place. A new
-  `workbook serve` refuses to start.
+  it first. A save handed over before then, in the first seconds after the old
+  place was marked, gets no warning: it is kept in this checkout, the round it
+  starts is refused by the watcher, which logs the refusal once and publishes
+  nothing there, and saves made after that round carry the warning. A hosted
+  board shows the warning in its own words, without the server's paths, and the
+  board's background synchronization logs the refusal once. Restart it from a
+  folder set up for the new place. A new `workbook serve` refuses to start.
 - A checkout on any earlier generation of the settings is refused and told the
   place the tasks are now. Its refusal follows the markers from its own tasks
   remote, through this checkout's remote of each name when it has one and at
@@ -2190,7 +2193,10 @@ What is guaranteed and what is not:
   settings name, at the place the tasks are, or at any place those markers lead
   to names the place the settings name as where the tasks went. Otherwise it is
   told to pull and run setup, and the message adds that whoever changed the
-  settings runs `workbook move-tasks` first. The checks read each of those
+  settings runs `workbook move-tasks` first. A second change to a remote the
+  tasks have been to before, committed before its move has run, is one of
+  those: nothing tells it from stale settings, so `workbook setup` repeats the
+  refusal until `workbook move-tasks` has run. The checks read each of those
   places once, and only on the way to a refusal.
 
 ### Setup and the refusals
@@ -3172,9 +3178,10 @@ it is not. Workbook does not read bundles back, delete them or rotate them.
 A reset stopped part way, before or during its bundle, after the refs went at a
 checkout, or partway through the deletions at a remote, is finished by running
 it again once. Each run writes a bundle of what is left, if anything is. A run
-killed while writing its bundle can leave a `<bundle>.tmp` file beside where
-the bundle was going. That file is not a backup, the next run does not read it,
-and it can be deleted.
+killed while writing its bundle can leave a `<bundle>.tmp` or
+`<bundle>.tmp.lock` file beside where the bundle was going. Neither is a backup
+and neither is read: a run asked for the same `--backup` file removes Git's
+leftover lock and writes over them, and both can be deleted.
 
 ### The reset's JSON result
 

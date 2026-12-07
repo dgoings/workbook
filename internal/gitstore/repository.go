@@ -116,6 +116,9 @@ type Repository struct {
 	// resetStepHook, set only by tests, runs after each step of a reset; an
 	// error from it stops the reset there, as an interruption would.
 	resetStepHook func(step string) error
+	// resetBatchSize, set only by tests, replaces how many refs one of a
+	// reset's deleting pushes names, so a handful of tasks make several.
+	resetBatchSize int
 	// leasedPushHook, set only by tests, runs after a move's backup of the
 	// copies a leased push replaces and before that push, standing in for a
 	// teammate who publishes in between.

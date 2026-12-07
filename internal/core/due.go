@@ -70,12 +70,14 @@ func shortDueValue(value string) string {
 //
 // It accepts an ISO date (2026-12-01), `today`, `tomorrow`, and `+Nd` for N
 // days after today, N in decimal digits from 0 to maxRelativeDueDays. The
-// relative forms are resolved here, once, against the writer's date — the
+// words and the `d` are read in either case.
+//
+// The relative forms are resolved here, once, against the writer's date — the
 // calendar day of today in today's own location, so a caller passes an instant
-// in the writer's zone — so the operation that is
-// recorded only ever holds an absolute date: a history that stored `+3d` would
-// mean a different day to every reader who replayed it. Anything else is a
-// validation error that lists the forms.
+// in the writer's zone — so the operation that is recorded only ever holds an
+// absolute date: a history that stored `+3d` would mean a different day to
+// every reader who replayed it. Anything else is a validation error that lists
+// the forms.
 func ResolveDueDate(input string, today time.Time) (string, error) {
 	value := strings.TrimSpace(input)
 	base := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)
