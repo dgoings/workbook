@@ -238,3 +238,25 @@ func appendTrace(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 }
+
+// A command that exits on its own while a descendant it started still holds
+// the output it inherited is measured by its own exit. The output used to go
+// through pipes, which os/exec waits for as well as for the command, so such
+// a run waited out the whole commandWaitDelay and was then recorded as failed
+// with "WaitDelay expired before I/O complete", exit code -1, though the
+// command had succeeded. The descendant is reaped with the group afterwards.
+func TestMeasureCommandOutputDoesNotWaitForADescendantHoldingItsOutput(t *testing.T) {
+	t.Parallel()
+	got := MeasureCommandOutput(context.Background(), CommandSpec{
+		Binary:    "/bin/sh",
+		Args:      []string{"-c", "/bin/sleep 60 & printf done; printf warned >&2"},
+		Directory: t.TempDir(),
+		Timeout:   30 * time.Second, // hang guard, not a measurement
+	})
+	if got.Sample.ExitCode != 0 || got.Sample.TimedOut || got.Sample.Error != "" {
+		t.Fatalf("sample = %#v, want the command's own clean exit", got.Sample)
+	}
+	if string(got.Stdout) != "done" || string(got.Stderr) != "warned" {
+		t.Fatalf("streams = %q, %q", got.Stdout, got.Stderr)
+	}
+}

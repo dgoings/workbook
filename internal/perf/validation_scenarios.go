@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -281,10 +280,18 @@ func runValidationSetupCommand(ctx context.Context, spec CommandSpec) CommandMea
 	return measurement
 }
 
+// runCommandOutput runs command with its output captured in files; see
+// outputCapture for why not pipes.
 func runCommandOutput(command *exec.Cmd) ([]byte, []byte, error) {
-	var stdout, stderr strings.Builder
-	command.Stdout = &stdout
-	command.Stderr = &stderr
-	err := command.Run()
-	return []byte(stdout.String()), []byte(stderr.String()), err
+	capture, err := captureOutput(command, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer capture.close()
+	err = command.Run()
+	stdout, stderr, readErr := capture.read()
+	if err == nil {
+		err = readErr
+	}
+	return stdout, stderr, err
 }
