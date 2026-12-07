@@ -220,10 +220,10 @@ type VocabularyState struct {
 // misses the memo and is read. The enumeration is what notices the move, so
 // skipping the decode cannot make this answer stale.
 //
-// What it read also seeds the key memo (keySet) when that is empty, so the
-// command that opened with this read does not enumerate the ledger again to
-// classify its first ref listing. It is kept only when nothing dropped the key
-// memo while the read ran (keysGeneration):
+// What it read also seeds the key memo (keySet) when that is empty, and is kept
+// for ReloadVocabularyState, so the command that opened with this read does not
+// enumerate the ledger again to classify its first ref listing. Both are kept
+// only when nothing dropped the key memo while the read ran (keysGeneration):
 // a read that raced this process's own move of the ledger, or a long-lived
 // caller's discovery that the ledger moved elsewhere, is answered to its
 // caller and remembered by nobody.
@@ -242,8 +242,33 @@ func (r *Repository) LoadVocabularyState(ctx context.Context, config core.Projec
 			r.keys, r.keysFounding, r.keysLoaded = state.Keys, config.Key, true
 			r.keysHead = state.Head
 		}
+		r.lastState, r.lastStateKnown = state, true
+		r.lastStateFounding, r.lastStateGeneration = config.Key, generation
 	}
 	return state, nil
+}
+
+// ReloadVocabularyState answers what LoadVocabularyState would, without
+// enumerating the ledger again when this handle's last read of it is still
+// about the ledger in front of it: nothing in this process has moved it,
+// fetched it, or dropped the key memo since that read began.
+//
+// It is for a one-shot command refreshing its configuration after the fetch it
+// ran, which is what refreshConfiguration is: the fetch reads the ledger after
+// its configuration stage, so the read it leaves behind is the refreshed one,
+// and a command that did not fetch is still looking at the ledger it opened
+// with. Another process's change in between is the same race a second read a
+// moment later would also lose. A long-lived caller, which must notice
+// another process's change between two requests, uses LoadVocabularyState.
+func (r *Repository) ReloadVocabularyState(ctx context.Context, config core.ProjectConfig) (VocabularyState, error) {
+	r.metadataMu.RLock()
+	state, current := r.lastState, r.lastStateKnown &&
+		r.lastStateFounding == config.Key && r.lastStateGeneration == r.keysGeneration
+	r.metadataMu.RUnlock()
+	if current {
+		return state, nil
+	}
+	return r.LoadVocabularyState(ctx, config)
 }
 
 // readVocabularyState is LoadVocabularyState's read, with nothing remembered
@@ -474,6 +499,7 @@ func (r *Repository) forgetKeySetLocked() {
 	r.keys, r.keysFounding, r.keysLoaded = core.KeySet{}, "", false
 	r.keysHead = ""
 	r.keysGeneration++
+	r.lastState, r.lastStateKnown = VocabularyState{}, false
 }
 
 // WriteConfigOperation records one batch of configuration changes as the

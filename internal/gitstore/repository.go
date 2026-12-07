@@ -152,8 +152,16 @@ type Repository struct {
 	// every time a long-lived caller saw the ledger elsewhere than the memo
 	// says (forgetKeySetLocked). A read of the ledger that began before a drop
 	// may describe the ledger before that move, so what it read is installed
-	// as the memo only when the count has not changed since the read began. See LoadVocabularyState.
+	// as the memo, or kept as lastState, only when the count has not changed
+	// since the read began. See LoadVocabularyState.
 	keysGeneration uint64
+	// lastState is the configuration LoadVocabularyState last read, for the
+	// founding key lastStateFounding, kept while keysGeneration is still
+	// lastStateGeneration. ReloadVocabularyState answers from it.
+	lastState           VocabularyState
+	lastStateKnown      bool
+	lastStateFounding   string
+	lastStateGeneration uint64
 	// stateHead and stateConfig memoize the last checkpoint
 	// LoadVocabularyState decoded, keyed by the commit it came from and by the
 	// founding key it was decoded for: three of its four sections are a
