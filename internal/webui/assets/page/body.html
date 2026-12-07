@@ -219,23 +219,26 @@
            data-status-tab rather than data-status: the script reads the
            project's statuses off every [data-status] in the board, and these
            buttons are not columns. -->
-      <nav class="status-tabs" data-status-tabs aria-label="Columns">{{ range .Board.Columns }}<button type="button" class="status-tab" data-status-tab="{{ .Status }}" aria-pressed="{{ if eq .Status $.OpeningStatus }}true{{ else }}false{{ end }}"><span class="status-tab__label">{{ shown .Label }}</span> <span class="status-tab__count" data-status-tab-count>{{ len .Tasks }}</span></button>{{ end }}</nav>
       <!-- A phone that was last looking at another column opens on it from the
            first frame it draws, not on the column above and then on its own a
            moment later, which on a slow connection is long enough to see: the
            page's main script is at its very end, and runs only once every card
-           has arrived. So this runs here, after the row and before any column
-           or card, and does the one thing that cannot wait — it reads the
-           column this phone remembers for this project, presses that column's
-           button, slides the row to it, and adds a rule that shows that column
-           in place of the one the server marked, under the same phone width
-           query. Everything else, the check that the column still exists
+           has arrived. So the script right after the row runs before any
+           column or card, and does the one thing that cannot wait — it reads
+           the column this phone remembers for this project, presses that
+           column's button, slides the row to it, and adds a rule that shows
+           that column in place of the one the server marked, under the same
+           phone query. Everything else, the check that the column still exists
            included, is phone.js's, which takes over with the rest of the
            script, moves data-phone-current to the column shown and removes
            this rule (data-phone-opening). A remembered column this row does not
            offer is left to phone.js. It is an inline script for the reason the
            main one is: the board's policy allows the page's own inline scripts
-           and nothing else, and this is one of them. -->
+           and nothing else, and this is one of them. Nothing stands between
+           the row and the script, this comment included, so no frame can be
+           painted with the row drawn and the script not yet run
+           (TestHandlerPutsThePhoneOpeningScriptRightAfterTheRow). -->
+      <nav class="status-tabs" data-status-tabs aria-label="Columns">{{ range .Board.Columns }}<button type="button" class="status-tab" data-status-tab="{{ .Status }}" aria-pressed="{{ if eq .Status $.OpeningStatus }}true{{ else }}false{{ end }}"><span class="status-tab__label">{{ shown .Label }}</span> <span class="status-tab__count" data-status-tab-count>{{ len .Tasks }}</span></button>{{ end }}</nav>
       <script>
         (() => {
           const view = document.querySelector("[data-board-view]");
