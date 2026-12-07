@@ -3,9 +3,6 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -27,38 +24,13 @@ import (
 // answers it for the generation that now does, using documents this build
 // really wrote and a binary really compiled from the source that predates them.
 //
-// The old build is compiled out of a `git archive` of a revision whose
-// SupportedFormatGeneration is still zero, which is what the assertion in
-// generationZeroSource checks rather than assumes. Once this work is on the
-// default branch there is no such revision among the candidates and the test
-// skips saying so — it is evidence for the change that introduces the
-// generation, and it retires itself when that change lands.
+// The old build is compiled out of the last commit whose
+// SupportedFormatGeneration is zero, named below rather than looked for on a
+// branch: every branch has long since left that generation behind.
 
-// generationZeroSource extracts a source tree that folds generation zero into
-// directory, and returns its path — or an empty string when no candidate
-// revision qualifies.
-func generationZeroSource(root, directory string) (string, error) {
-	for _, revision := range []string{"main", "origin/main"} {
-		if exec.Command("git", "-C", root, "rev-parse", "--verify", "--quiet", revision+"^{commit}").Run() != nil {
-			continue
-		}
-		source := filepath.Join(directory, "src-"+strings.ReplaceAll(revision, "/", "-"))
-		if err := extractRevision(root, revision, source); err != nil {
-			return "", err
-		}
-		operations, err := os.ReadFile(filepath.Join(source, "internal", "core", "operation.go"))
-		if err != nil {
-			return "", fmt.Errorf("read %s operation.go: %v", revision, err)
-		}
-		if strings.Contains(string(operations), "const SupportedFormatGeneration = 0") {
-			return source, nil
-		}
-		if err := os.RemoveAll(source); err != nil {
-			return "", err
-		}
-	}
-	return "", nil
-}
+// lastGenerationZeroRevision is the parent of the commit that added assignment
+// operations and raised the generation to 1.
+const lastGenerationZeroRevision = "eb3d94384bed373e84c97a8f9aece9cf7340700b"
 
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
@@ -67,26 +39,6 @@ func repositoryRoot(t *testing.T) string {
 		t.Fatal("cannot determine test file path")
 	}
 	return filepath.Clean(filepath.Join(filepath.Dir(filename), "..", ".."))
-}
-
-// buildGenerationZeroBinary compiles the older build, or reports that there is
-// nothing left to compile it from. The tests that run it share one build, and
-// one search for a revision to build; see sharedBinary.
-func buildGenerationZeroBinary(t *testing.T) string {
-	t.Helper()
-	root := repositoryRoot(t)
-	binary := sharedBinary(t, "generation-zero-revision", func(directory string) (string, error) {
-		source, err := generationZeroSource(root, directory)
-		if err != nil || source == "" {
-			return "", err
-		}
-		defer os.RemoveAll(source)
-		return goBuildWorkbook(source, directory, "workbook-generation-zero", "-trimpath", "-buildvcs=false")
-	})
-	if binary == "" {
-		t.Skip("no revision in this checkout still folds generation zero; the assignment bump is on the default branch")
-	}
-	return binary
 }
 
 // assignThroughTheService records an assignment in a repository the CLI made.
@@ -156,8 +108,11 @@ func TestThisBuildValidatesAnAssignmentHistory(t *testing.T) {
 }
 
 func TestAGenerationZeroBuildTreatsAnAssignedTaskAsANewerWritersWork(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles a generation-zero build; skipped in -short mode")
+	}
 	t.Parallel()
-	binary := buildGenerationZeroBinary(t)
+	binary := namedGenerationBinary(t, lastGenerationZeroRevision, 0)
 	repository := initializedRepository(t)
 	assigned := cliCreateTask(t, repository, "Assigned task")
 	untouched := cliCreateTask(t, repository, "Ordinary task")
@@ -253,8 +208,11 @@ func TestAGenerationZeroBuildTreatsAnAssignedTaskAsANewerWritersWork(t *testing.
 // unrelated work publishes, its local commit survives, and running again
 // changes nothing rather than compounding.
 func TestAGenerationZeroBuildStillSynchronizesAProjectWithAssignments(t *testing.T) {
+	if testing.Short() {
+		t.Skip("compiles a generation-zero build; skipped in -short mode")
+	}
 	t.Parallel()
-	binary := buildGenerationZeroBinary(t)
+	binary := namedGenerationBinary(t, lastGenerationZeroRevision, 0)
 	upgraded, old := cliSyncRepositories(t)
 
 	assigned := cliCreateTask(t, upgraded, "Assigned upstream")
