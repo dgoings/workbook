@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -99,6 +100,13 @@ func TestMain(m *testing.M) {
 	// to what the product does; no test depends on the deadline expiring (a
 	// dead socket is refused at dial time, not by timeout).
 	watcherProbeDeadline = 2 * time.Second
+
+	// Every request these tests make is to a board they started on this
+	// machine, so none of them may go through a proxy. Go exempts loopback
+	// addresses from HTTP_PROXY by itself but not 0.0.0.0 or [::], which are
+	// what a test of the wide bind dials. The clients here all share
+	// http.DefaultTransport, so turning its proxy off covers each of them.
+	http.DefaultTransport.(*http.Transport).Proxy = nil
 
 	home, err := os.MkdirTemp("", "workbook-cli-home")
 	if err != nil {
