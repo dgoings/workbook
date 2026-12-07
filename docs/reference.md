@@ -6424,8 +6424,10 @@ its JSON envelope's `warnings` or on standard error: a merge made reading the
 old place only when it still stands once the tasks are copied.
 A relic change that cannot be replayed is a
 [relic conflict](#a-relic-conflict): its local tip is parked under
-`refs/workbook/reconciled-relics/<relic>/<n>`, the run finishes and is
-verified, and it exits 8 with the conflict's detail. A run that also set a
+`refs/workbook/reconciled-relics/<relic>/<n>`, the run finishes without being
+verified, and it exits 8. It lists each conflict as a sync does, in the result
+envelope's `relicConflict` with `--json` and otherwise as a `Relic conflict:`
+line holding its detail. A run that also set a
 task's edit aside exits 8 with that refusal, which names each relic conflict
 after the set-aside tasks, one detail apiece. `--clean-up` then
 deletes nothing, and its `Cleaned up:` line names

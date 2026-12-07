@@ -193,6 +193,60 @@ func TestMoveTasksNamesTheRelicItCouldNotCopyAndWhy(t *testing.T) {
 	}
 }
 
+// A relic conflict met by a synchronization the same step replaced is still
+// reported. Here a teammate's late task edit makes each copy step synchronize a
+// second time, which meets no conflict, so only the first one met it: the
+// teammate's change to a relic the new place had deleted.
+func TestMoveTasksReportsARelicConflictFromAReplacedSync(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fixture := newMoveFixture(t, testrepo.FormatSHA1)
+	relicID := moveRelics(t, fixture)[0]
+	ref := relicRef(relicID)
+	syncGit(t, fixture.first.Root, "fetch", "--quiet", fixture.origin, ref+":"+ref)
+	teammate := relicServiceFor(fixture.second, fixture.stale, 200000)
+	syncGit(t, fixture.second.Root, "fetch", "--quiet", fixture.origin, ref+":"+ref)
+	if _, err := teammate.Update(ctx, relicID, []core.RelicEdit{{Kind: core.RelicEditTitle, Title: "The teammate's title"}}); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := fixture.first.MoveTasks(ctx, fixture.config, MoveTasksOptions{}); err != nil || !result.Verified {
+		t.Fatalf("MoveTasks() = %+v, %v", result, err)
+	}
+	if _, err := relicServiceFor(fixture.first, fixture.config, 100000).Delete(ctx, relicID); err != nil {
+		t.Fatal(err)
+	}
+	syncClean(t, fixture.first, fixture.config)
+
+	straggle := func(task string) {
+		t.Helper()
+		updateSyncTask(t, fixture.second, fixture.stale, task, "Edited late")
+		syncGit(t, fixture.second.Root, "push", "--quiet", fixture.origin, taskRef(task)+":"+taskRef(task))
+	}
+	syncGit(t, fixture.second.Root, "push", "--quiet", fixture.origin, ref+":"+ref)
+	straggle(fixture.ids[0])
+	fixture.first.moveStepHook = func(at string) error {
+		if at == "reread" {
+			straggle(fixture.ids[1])
+		}
+		return nil
+	}
+	result, err := fixture.first.MoveTasks(ctx, fixture.config, MoveTasksOptions{})
+	if core.CategoryOf(err) != core.CategoryConflict {
+		t.Fatalf("MoveTasks() = (%+v, %v), want the relic conflict reported", result, err)
+	}
+	if result.Verified || !result.Finished || result.RelicsAside != 1 {
+		t.Fatalf("MoveTasks() = %+v, want it finished, unverified, with one relic aside", result)
+	}
+	if len(result.RelicConflicts) == 0 {
+		t.Fatalf("MoveTasks() = %+v, want it to list the conflict", result)
+	}
+	for _, conflict := range result.RelicConflicts {
+		if conflict.RelicID != relicID || conflict.Type != core.RelicConflictTombstone {
+			t.Fatalf("RelicConflicts = %+v, want tombstone conflicts of %s", result.RelicConflicts, relicID)
+		}
+	}
+}
+
 // requireRelicMoveVerifiesFromAFreshClone runs the move's verification, of a
 // move from one place to the other, in a fresh clone of origin that also knows
 // tasks. Only a checkout holding nothing parked shows that the destination

@@ -266,7 +266,8 @@ func runMoveTasks(ctx context.Context, args []string, cwd string, stdout, stderr
 		}
 	}
 	if *jsonMode {
-		writeResultWithWarnings(stdout, "move-tasks", summary, moveWarnings(result))
+		writeSyncPhaseResultWithConfig(stdout, "move-tasks", summary, nil, nil, result.RelicConflicts,
+			moveWarnings(result), true, nil)
 		return err
 	}
 	writeRelicWarnings(stderr, moveWarnings(result))
@@ -333,6 +334,7 @@ func runMoveTasks(ctx context.Context, args []string, cwd string, stdout, stderr
 		}
 	}
 	fmt.Fprintf(stdout, "Next:\tcommit .workbook/config.json and push it, if that is not done yet; everyone else pulls it and runs workbook setup\n")
+	writeRelicConflicts(stdout, result.RelicConflicts)
 	return err
 }
 

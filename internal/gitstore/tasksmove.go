@@ -98,6 +98,12 @@ type MoveTasksResult struct {
 	// checkout's save onto the old place's. Callers lift it to the result
 	// envelope beside TaskWarnings.
 	RelicWarnings []core.Warning `json:"-"`
+	// RelicConflicts is every relic conflict the run met, reading the old
+	// place or synchronizing with the new one, including those of a
+	// synchronization a later one replaced in Copy or Recopy: what its refusal
+	// counts. Callers lift it to the result envelope as for a
+	// synchronization's.
+	RelicConflicts []core.RelicConflict `json:"-"`
 	// readWarnings is what the relic stage reading the old place warned of,
 	// kept until the run knows whether each still stands (standingReadWarnings).
 	readWarnings []relicWarnedAt
@@ -400,12 +406,12 @@ func (r *Repository) moveTasks(ctx context.Context, config core.ProjectConfig, o
 	}
 	// A relic whose local changes could not be replayed, onto the old place's
 	// history or the new place's, had its local tip parked in this checkout.
-	// The run is verified, and it reports them as a sync does, so a person
-	// looks at them before --clean-up runs. A run that also set task edits
-	// aside names them in that refusal, which is all a command prints.
-	for _, run := range []SyncRunResult{result.Copy, result.Recopy} {
-		relicConflicts = append(relicConflicts, run.Fetch.RelicConflicts...)
-	}
+	// The run reports them as a sync does, so a person looks at them before
+	// --clean-up runs. A run that also set task edits aside names them in
+	// that refusal too. Those of the synchronizations were collected as each
+	// ran (syncDestination); the read steps' go before them.
+	relicConflicts = append(relicConflicts, result.RelicConflicts...)
+	result.RelicConflicts = relicConflicts
 	// Verified only when nothing is set aside: an edit kept in this checkout,
 	// a task's or a relic's, is one the new place does not hold.
 	result.Verified = result.Aside == 0 && len(result.SetAside) == 0 &&
@@ -700,8 +706,9 @@ func (r *Repository) moveCopy(
 // nothing over it; the synchronization runs again, which reads the place
 // afresh, backs up what it holds now and leases on that, up to three times.
 // A tip that keeps changing is left for the verification to report. Each
-// attempt's description-merged and relic warnings are added to result's,
-// since a merge an attempt landed is not made again by the next.
+// attempt's description-merged and relic warnings and its relic conflicts are
+// added to result's, since a merge an attempt landed, or a conflict it parked,
+// is not met again by the next.
 func (r *Repository) syncDestination(
 	ctx context.Context,
 	config core.ProjectConfig,
@@ -713,6 +720,7 @@ func (r *Repository) syncDestination(
 		run, err := r.Sync(ctx, config)
 		result.TaskWarnings = append(result.TaskWarnings, run.Fetch.TaskWarnings...)
 		result.addRelicWarnings(run.Fetch.RelicWarnings)
+		result.RelicConflicts = append(result.RelicConflicts, run.Fetch.RelicConflicts...)
 		if !r.takeStaleLease() || attempt == 2 {
 			return run, err
 		}
