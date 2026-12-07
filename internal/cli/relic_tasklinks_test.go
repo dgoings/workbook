@@ -267,10 +267,10 @@ func TestTaskRelicLinksWarnsWhenTheReaderIsNotAStore(t *testing.T) {
 	}
 }
 
-// A show in a repository with no relics starts the Git processes 0.7.0, the
-// last release before relics, started for the same show: the one listing of
-// the relic refs that says there are none takes the place of a second
-// inspection of the task's ref.
+// A show in a repository with no relics starts no more Git processes than
+// 0.7.0, the last release before relics, started for the same show: the one
+// listing of the relic refs that says there are none takes the place of a
+// second inspection of the task's ref.
 func TestShowInARepositoryWithNoRelicsCostsWhatItDidBeforeRelics(t *testing.T) {
 	repository := initializedRepository(t)
 	task := decodeMutationTask(t, mustRun(t, repository, "create", "Measure the show", "--json"), "create")
@@ -286,9 +286,11 @@ func TestShowInARepositoryWithNoRelicsCostsWhatItDidBeforeRelics(t *testing.T) {
 	if code != 0 || stderr != "" {
 		t.Fatalf("show = (%d, %q, %q)", code, stdout, stderr)
 	}
-	// What 0.7.0 runs: the open, the project and its config, the actor, and
-	// the task's ref, read twice; here the second read of the task's ref is
-	// the relic listing.
+	// What 0.7.0 runs, less the second read of the config ledger for the
+	// project's keys, which the patch line took out (the opening read is
+	// reused): the open, the project and its config, the actor, the task's
+	// ref, and where 0.7.0 read the task's ref a second time, the relic
+	// listing.
 	want := []string{
 		"rev-parse --show-toplevel",
 		"for-each-ref --format=%(refname)%00%(objectname)%00%(symref)",
@@ -296,7 +298,6 @@ func TestShowInARepositoryWithNoRelicsCostsWhatItDidBeforeRelics(t *testing.T) {
 		"for-each-ref --format=%(refname)%00%(objectname)%00%(symref)",
 		"cat-file --batch",
 		"config --get",
-		"for-each-ref --format=%(refname)%00%(objectname)%00%(symref)",
 		"for-each-ref --format=%(refname)%00%(objectname)%00%(symref)",
 		"for-each-ref --format=%(refname)%00%(objectname)%00%(symref)",
 	}

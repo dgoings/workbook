@@ -305,11 +305,11 @@ func TestBrowserTaskPageWithoutRelicsIsUnchanged(t *testing.T) {
 			path := "/tasks/" + phoneTaskID
 			without := newPhoneBoard().options(t)
 			relicListFake().apply(&without)
-			var before string
+			var before desktopLayout
 			openInBrowser(t, NewHandler(without), browserPage{Width: size.width, Height: size.height, Path: path, Script: desktopLayoutScript}, &before)
 
 			options, reads := taskRelicsFake(t, nil, nil)
-			var after string
+			var after desktopLayout
 			openInBrowser(t, NewHandler(options), browserPage{Width: size.width, Height: size.height, Path: path,
 				Setup: `new Promise((resolve, reject) => {
   const deadline = Date.now() + 15000;
@@ -326,8 +326,8 @@ func TestBrowserTaskPageWithoutRelicsIsUnchanged(t *testing.T) {
 			if reads.Load() != 1 {
 				t.Errorf("the relics were read %d times", reads.Load())
 			}
-			if before != after {
-				t.Errorf("the task page changed; first difference:\n%s", firstLineDifference(before, after))
+			if before.Layout != after.Layout {
+				t.Errorf("the task page changed; first difference:\n%s", firstLineDifference(before.Layout, after.Layout))
 			}
 		})
 	}
