@@ -457,11 +457,11 @@ func TestBrowserPlacesFocusAfterSidebarWritesOnTheTaskPage(t *testing.T) {
 			want:  "Add dependency",
 		},
 		{
-			name: "a refused link keeps Attach", refuse: true,
+			name: "a refused link keeps Add", refuse: true,
 			stage: `document.querySelector("#attachment-url").value = "https://example.test/three";`,
 			focus: `document.querySelector("[data-attachment-add-link]")`,
 			done:  `said()`,
-			want:  "Attach link",
+			want:  "Add link",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

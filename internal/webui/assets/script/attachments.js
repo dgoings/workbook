@@ -211,7 +211,12 @@
           drawPending();
           // The choice hides the chooser the reader is on, so the caret moves
           // to the Add file that took its place rather than to the page body.
-          addFile.focus();
+          // The chooser is disabled while a write is in flight, but a picker
+          // opened before the write began can still answer during it, and Add
+          // file is disabled then too: the × of the file just chosen is the
+          // control that can take the caret.
+          const next = addFile.disabled ? findPendingRemove(pending.length - 1) : addFile;
+          if (next) next.focus();
         });
         drawPending();
         // A drop target nobody knows about is a chooser. Said once, in the group
@@ -228,7 +233,7 @@
         // The browser must not vet this field, because a URL it refuses is a URL
         // nobody is told about: constraint validation cancels the submit, and
         // this page's only way to say anything is the panel's own line. Left on,
-        // typing "not a url" and pressing Attach did nothing at all — no request,
+        // typing "not a url" and pressing Add did nothing at all — no request,
         // no message. The refusal is said out loud instead, in the words core
         // uses, and http-or-https is core's rule either way.
         linkGroup.noValidate = true;
@@ -249,7 +254,7 @@
         // The button that attaches sits on the URL's line, as every other add
         // control in the sidebar sits beside the box it takes, and the
         // optional label has the full width of the line under them. The order
-        // in the document is the order on screen, so Tab goes URL, Attach,
+        // in the document is the order on screen, so Tab goes URL, Add,
         // label; Enter in either box submits the form, so a reader who fills
         // in the label never has to go back up for the button. It reads one
         // word and is named for what it does.
@@ -282,17 +287,24 @@
         });
         return {
           region, file, url, caption, addFile, addLink,
-          // Called once the chosen files are sent or staged. That hides the
-          // Add file the reader pressed, so a caret on it — or one already
-          // dropped to the body — goes back to the chooser. A caret somewhere
-          // else entirely, as it is after a drop or a paste, is left alone.
-          clearFile() {
+          // Called once a run of files has been sent or staged, or has stopped
+          // at one that was refused, with the files it took. Those leave the
+          // chosen list and nothing else does: a file chosen and not yet added
+          // is still chosen after a dropped or pasted one is sent beside it.
+          //
+          // The caret follows a reader who was on the file controls, or whose
+          // caret a disabled Add file dropped to the page: to Add file while
+          // anything is still chosen — the refused file, ready to try again —
+          // and to the chooser once nothing is. A caret somewhere else
+          // entirely, as it is after a drop or a paste, is left alone.
+          clearFile(taken = []) {
             const caret = document.activeElement;
             const ours = !caret || caret === document.body || fileGroup.contains(caret);
             file.value = "";
-            pending = [];
+            pending = pending.filter((held) => !taken.includes(held));
             drawPending();
-            if (ours) file.focus();
+            const next = pending.length ? addFile : file;
+            if (ours && !next.disabled) next.focus();
           },
           clearLink() { url.value = ""; caption.value = ""; }
         };
@@ -797,8 +809,8 @@
         // form cannot.
         const adder = attachmentAdder({
           fileAction: "Add file",
-          linkAction: "Attach",
-          linkName: "Attach link",
+          linkAction: "Add",
+          linkName: "Add link",
           report: (message) => panel.report(message),
           acceptFiles: (files) => acceptFiles(files),
           acceptLink: (destination, label) => attachLink(destination, label)
@@ -890,6 +902,10 @@
           drawn = signature;
           panel.resetControls();
           const rows = attachments.map(attachmentRow);
+          // The chooser with the buttons: a file chosen while a write is in
+          // flight could not be added until it ends, and a dropped or pasted
+          // one is refused then, so choosing is put away with them.
+          panel.claim(adder.file);
           panel.claim(adder.addFile);
           panel.claim(adder.addLink);
           // Nothing attached is the heading and the controls: no count of
@@ -909,10 +925,15 @@
         // identical refusals.
         async function acceptFiles(files) {
           if (panel.busy) return;
+          // The files attached so far. A run that stops takes only these out of
+          // the chosen list, so the one that stopped it is still there to add
+          // again, and the caret goes back to the file controls for it.
+          const sent = [];
           for (const chosen of files) {
             const refusal = attachmentFileRefusal(chosen, attachedFileBytes(attachments));
             if (refusal) {
               panel.report(refusal);
+              adder.clearFile(sent);
               return;
             }
             panel.setBusy(true);
@@ -922,6 +943,7 @@
             } catch (error) {
               panel.setBusy(false);
               if (panel.owns()) panel.report(error instanceof Error ? error.message : "The file could not be read.");
+              adder.clearFile(sent);
               return;
             }
             panel.setBusy(false);
@@ -939,9 +961,13 @@
               // nobody cannot tell them apart, as with a comment.
               attachmentAdded((attachment) => attachment.kind === "file" && attachment.name === chosen.name.trim() &&
                 attachment.size === chosen.size && (!assignIdentity || attachment.author === assignIdentity)));
-            if (!answer) return;
+            if (!answer) {
+              adder.clearFile(sent);
+              return;
+            }
+            sent.push(chosen);
           }
-          adder.clearFile();
+          adder.clearFile(sent);
         }
         async function attachLink(destination, label) {
           if (panel.busy) return;
@@ -1090,7 +1116,7 @@
               error: ""
             });
           }
-          adder.clearFile();
+          adder.clearFile(files);
           render();
         }
         function acceptLink(destination, label) {
@@ -1166,6 +1192,7 @@
         function render() {
           panel.resetControls();
           const rows = draftState.items.map(draftRow);
+          panel.claim(adder.file);
           panel.claim(adder.addFile);
           panel.claim(adder.addLink);
           // An empty list says nothing, as the task page's does.
