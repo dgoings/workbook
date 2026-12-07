@@ -2431,6 +2431,13 @@ as `corrupt-data`, exit 7, naming the task, the operation ID and both commits,
 and nothing is changed, so neither value is taken silently. `workbook
 move-tasks` makes the same comparison when it carries and when it verifies.
 
+Two cases compare by ID alone, because there is no content to compare: an
+operation a [compaction](#task-archive-compaction) checkpoint summarizes, which the
+checkpoint lists by ID only, and the replays a synchronization makes across a
+compaction, onto a teammate's checkpoint or of a remote's older generation onto
+this clone's checkpoint, which choose what to replay by which IDs the other
+history lacks.
+
 Exactly three situations stop a task's replay:
 
 | Type | Situation | Reported detail |
