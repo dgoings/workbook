@@ -35,7 +35,9 @@ type dueCardReading struct {
 
 const dueCardScript = phoneHelpers + `
 (async () => {
-  await waitFor(() => document.querySelector(".task-card .task-card__due"), "a card's due line");
+  // The server draws every line plain; the page's script marks them. Waiting
+  // only for a line would read the cards before that script has run.
+  await waitFor(() => document.querySelector('.task-card .task-card__due:not([data-due=""])'), "a card's due line to be marked");
   await settle();
   const lines = [];
   for (const line of document.querySelectorAll(".task-card__due")) {

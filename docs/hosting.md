@@ -736,6 +736,148 @@ were:
 
 Run the command again. Prefer the board, or your own clone, for edits.
 
+## A bare repository you host yourself
+
+This section is for a team whose tasks live in a bare Git repository it runs
+itself: on a server reached over SSH, on a shared disk, or behind
+`git daemon`. GitHub and other hosting services run their own maintenance and
+none of this applies to them.
+
+### What to configure
+
+Check the Git version on the server, the one that receives pushes
+(`git --version` as the user that owns the repository).
+
+- **Git 2.54.0 or 2.54.1: upgrade to 2.55.0 or later.** If you cannot, turn off
+  background maintenance in the repository:
+
+  ```sh
+  git -C /srv/git/tasks.git config maintenance.autoDetach false
+  git -C /srv/git/tasks.git config gc.autoDetach false
+  ```
+
+  Each push then waits while the automatic maintenance it starts finishes,
+  instead of leaving it running in the background.
+- **Any version:** do not set `gc.pruneExpire` to `now`, and do not run
+  `git gc --prune=now`, `git prune` or `git prune --expire=now` on the
+  repository while anybody can push to it. Leave automatic maintenance on
+  otherwise.
+- **Optional, any version:** `git -C /srv/git/tasks.git config
+  receive.unpackLimit 1` stores every push as a pack instead of loose objects.
+  Git keeps a pack it is receiving with a `.keep` file until the push has moved
+  its refs, so this protects a push from a prune with no grace period. It costs
+  one small pack per push, which the next automatic maintenance folds together.
+
+### Why: a task ref on a missing commit
+
+Two ways for Git on the server to delete a commit a task ref still names are
+known. Workbook cannot cause it on its own: Git refuses a push whose ref would
+name an object the repository lacks.
+
+**Git 2.54's automatic maintenance.** Since Git 2.54, every push the server
+receives starts `git maintenance run --auto` in the background, using the
+geometric strategy: `git repack -d -l --cruft --write-midx` (cruft packs and a
+multi-pack-index), or `git repack -d -l --geometric=2 --write-midx`. Only one
+maintenance run is meant to work at a time, under `objects/maintenance.lock`,
+but in Git 2.54.0 and 2.54.1 the process that goes to the background no longer
+holds that lock: the parent removes it as it exits. So when pushes arrive close
+together, each starts a repack while others are still running, and several
+`repack -d` runs delete packs in the same repository at once. Git 2.55.0 fixed
+this ("`git maintenance` that goes background did not use the lockfile to
+prevent multiple maintenance processes from running at the same time").
+
+Several clones, boards and sync watchers pushing small changes often is
+exactly the load that makes this likely. Measured on Linux, with each Git built
+from source and the repository at its defaults, twelve processes each pushing
+200 single-commit changes to their own task refs at once:
+
+| Git on the server | Remotes left with a ref on a missing commit |
+| --- | --- |
+| 2.54.0 | 4 of 4 runs, each with 1 to 3 refs on a missing commit, and other refs built on a lost commit missing it below their tip |
+| 2.54.0, `maintenance.autoDetach` and `gc.autoDetach` false | 0 of 3 |
+| 2.56.1 (the fix), with 2.54's repack threshold `maintenance.geometric-repack.auto=100` | 0 of 3 |
+| 2.47.3 (gc strategy) | 0 of 3 |
+
+The broken remotes held cruft packs and a multi-pack-index, as the damaged
+remote that first showed this did. Floods driven by Workbook itself (two
+worktrees of one repository, a sync watcher and a second clone, 180 to 600
+tasks each) push less often; in 12 such runs on Git 2.54.0 none broke, but at
+Git's default thresholds they ran up to three repacks at once, the condition
+the measured damage needs. Which interleaving
+of the concurrent repacks deletes the commit is not pinned down; the
+measurements show that removing the concurrency removes the damage.
+
+Workbook's own pushes also start no automatic maintenance in the clone they
+run from, as its fetches already did, so a watcher and commands pushing from
+one repository do not set off the same race there. Your own Git commands still
+run maintenance as configured.
+
+**A prune with no grace period.** A push stores its objects first and moves its
+refs afterwards. In between, the new commit is in the repository but no ref
+reaches it yet, so it looks unreachable. A prune with no grace period that runs
+in that moment deletes it, and the ref then moves onto a commit the repository
+no longer holds:
+
+```text
+push stores commit C (loose)   ->   prune --expire=now deletes C   ->   push moves refs/workbook/tasks/WB-… to C
+```
+
+Workbook pushes a few objects at a time, far below Git's default
+`receive.unpackLimit` of 100, so its pushes arrive as loose objects, which are
+the ones a prune deletes. Git's default grace period of two weeks keeps such a
+commit. `TestRemotePruneDuringPushLeavesTaskRefOnMissingCommit` in
+`internal/gitstore` reproduces this every time by running the prune from a
+`reference-transaction` hook, which Git runs in exactly that moment. This is
+one way the damage can happen; it is not what damaged the remote that first
+showed it, whose layout fits Git 2.54's maintenance instead.
+
+### How to tell it has happened
+
+Every clone's `workbook sync` and `workbook fetch` fail (exit `1`) with:
+
+```text
+fatal: git upload-pack: not our ref <commit>
+fatal: remote error: upload-pack: not our ref <commit>
+```
+
+`workbook push` fails for any task it has to publish, even one the remote has
+never seen, with `[remote rejected] (missing necessary objects)`: Git checks
+every ref before it accepts a push. A push with nothing to publish succeeds.
+
+On the server, `git fsck` names every broken ref and commit:
+
+```sh
+git -C /srv/git/tasks.git fsck --connectivity-only
+# error: refs/workbook/tasks/WB-…: invalid sha1 pointer <commit>
+# broken link from commit <a> to commit <commit>
+```
+
+### How to repair it
+
+A lost commit is usually the last change pushed to that task, though Git 2.54's
+maintenance can also lose one further back in its history. Any clone that
+fetched or wrote the task since that change holds it. Find one:
+`git cat-file -e <commit>` succeeds in it. Then, from that clone, for each
+broken ref:
+
+```sh
+git push origin --delete refs/workbook/tasks/WB-…
+workbook sync
+```
+
+Use the remote that holds the tasks if it is not `origin`. The deletion needs
+no objects, so Git accepts it, and the sync then publishes the task again from
+the clone's own copy, with every commit the remote lacks. Pushing the commit to
+any other ref does not work: the remote still lists the broken ref, so the
+clone assumes the remote has the commit, sends nothing, and the remote rejects
+the push with `missing necessary objects`. Other clones need nothing; their
+next sync fetches the task again.
+
+If no clone holds the commit, the change it recorded is lost. Delete the ref
+the same way from the clone with the newest copy of the task and run
+`workbook sync` there; the task comes back as that clone last saw it. If two
+refs are broken, repair each the same way before syncing.
+
 ## Updating and retiring
 
 To update Workbook, install the new version and restart the service with

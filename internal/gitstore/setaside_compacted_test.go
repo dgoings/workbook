@@ -314,3 +314,81 @@ func TestCompactionDropsTheRecordOfAnOverride(t *testing.T) {
 		t.Fatalf("parked refs after compaction = %v, want none", names)
 	}
 }
+
+// The record of an override sits under the parked namespace, and every reader
+// added for parked refs treats it on purpose: the conflict the sync reports,
+// which a watcher holds, names the parked ref and never the record, and it
+// stops holding once the edit is dismissed; reset names only the parked ref as
+// set-aside work, though it bundles and deletes both; and a record left
+// without its parked ref keeps a new parked ref from reusing its name.
+func TestTheRecordOfAnOverrideIsNeverTakenForAParkedEdit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first, second, config := syncRepositories(t)
+	task := sharedSyncTask(t, first, second, config, "Recorded")
+	setSyncTaskDescription(t, first, config, task.ID, "Base text")
+	if result, err := first.Sync(ctx, config); err != nil {
+		t.Fatalf("first Sync() error = %v; result = %#v", err, result)
+	}
+	if result, err := second.Sync(ctx, config); err != nil {
+		t.Fatalf("second Sync() error = %v; result = %#v", err, result)
+	}
+	compactLocally(t, first, config, task.ID)
+	setSyncTaskDescription(t, first, config, task.ID, "Our text")
+	local := refValue(t, first, taskRefPrefix+task.ID)
+	setSyncTaskDescription(t, second, config, task.ID, "Their text")
+	if result, err := second.Sync(ctx, config); err != nil {
+		t.Fatalf("second Sync() error = %v; result = %#v", err, result)
+	}
+	result, err := first.Sync(ctx, config)
+	if core.CategoryOf(err) != core.CategoryConflict || len(result.Fetch.Conflicts) != 1 {
+		t.Fatalf("first Sync() = %v, %#v; want the one description conflict", err, result.Fetch.Conflicts)
+	}
+	parked := reconciledRefPrefix + task.ID + "/0"
+	conflict := result.Fetch.Conflicts[0]
+	if conflict.ParkedRef != parked || conflict.Parked != local {
+		t.Fatalf("conflict names %s at %s, want %s at the pre-sync tip %s", conflict.ParkedRef, conflict.Parked, parked, local)
+	}
+	if holds, err := first.ParkedRefHolds(ctx, config, task.ID, conflict.ParkedRef, conflict.Parked); err != nil || !holds {
+		t.Fatalf("ParkedRefHolds(the conflict's ref) = %v, %v; want true", holds, err)
+	}
+	record := overriddenRefName(parked)
+	if holds, err := first.ParkedRefHolds(ctx, config, task.ID, record, refValue(t, first, record)); err != nil || holds {
+		t.Fatalf("ParkedRefHolds(the record) = %v, %v; want false, it is no parked ref", holds, err)
+	}
+
+	plan, err := first.PlanLocalReset(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(plan.SetAside, parked) || slices.Contains(plan.SetAside, record) {
+		t.Fatalf("reset's set-aside work = %v, want %s and not its record", plan.SetAside, parked)
+	}
+	bundled := false
+	for _, ref := range plan.Refs {
+		bundled = bundled || ref.Ref == record
+	}
+	if !bundled {
+		t.Fatalf("reset's refs = %#v, want the record among those it bundles and deletes", plan.Refs)
+	}
+
+	if err := first.DismissSetAside(ctx, config, task.ID, parked, local); err != nil {
+		t.Fatal(err)
+	}
+	if holds, err := first.ParkedRefHolds(ctx, config, task.ID, conflict.ParkedRef, conflict.Parked); err != nil || holds {
+		t.Fatalf("ParkedRefHolds after dismissal = %v, %v; want false", holds, err)
+	}
+
+	// A record whose parked ref went by hand still takes its index.
+	syncGit(t, first.Root, "update-ref", reconciledRefPrefix+task.ID+"/3"+overriddenRefSuffix, local)
+	next, err := first.nextParkedRefIndexes(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next[task.ID] != 4 {
+		t.Fatalf("next parked index = %d, want 4, past the orphaned record", next[task.ID])
+	}
+	if edits, err := setAsideEditsOf(first, config, taskHeads(t, first)); err != nil || len(edits) != 0 {
+		t.Fatalf("set-aside edits with an orphaned record = %#v, %v; want none", edits, err)
+	}
+}

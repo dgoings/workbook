@@ -533,6 +533,11 @@ func runSyncStatus(repository *gitstore.Repository, stdout io.Writer, jsonMode b
 			for _, entry := range status.Conflicts {
 				result.Conflicts = append(result.Conflicts, entry.Conflict)
 			}
+			// The comment-removed reports it holds for the next command on
+			// their task are listed too, by their type.
+			for _, entry := range status.Notices {
+				result.Conflicts = append(result.Conflicts, entry.Conflict)
+			}
 		}
 	}
 
@@ -1676,9 +1681,10 @@ func runNextClaim(
 		// local operations could not be replayed is left exactly where the fetch
 		// put it rather than being claimed on top of a history that dropped
 		// them.
+		session.deliverNotice(ctx, task.ID)
 		if conflict := session.conflictFor(ctx, task.ID); conflict != nil {
-			session.acknowledge(*conflict)
-			return core.MutationResult{}, core.ConflictError([]core.Conflict{*conflict})
+			session.ackNotice()
+			return core.MutationResult{}, session.refuseConflict(*conflict)
 		}
 		return session.service.UpdateMutation(ctx, task.ID, core.UpdateInput{
 			Assignments: []core.AssignmentChange{{OnlyIfUnheld: true}},
@@ -2156,7 +2162,8 @@ func runServeWithEnvironment(
 		// it. A value rather than a reader: `serve` is bound to one worktree for
 		// its whole life, and a checkout that moved out from under it has taken
 		// every other answer with it.
-		RepoName: filepath.Base(repository.Root),
+		RepoName:  filepath.Base(repository.Root),
+		ProjectID: service.Config.ProjectID,
 		List: func(requestContext context.Context) ([]core.Task, error) {
 			reader, err := current(requestContext)
 			if err != nil {
@@ -2677,7 +2684,7 @@ func (p *boardPublisher) publish(
 		// own log while the page said nothing, so this checkout's copy of the
 		// remote's identity ref, which the watcher keeps current, is read
 		// again first: a local read, never a network one (CheckRemoteNotMoved).
-		if movedErr := p.repository.CheckRemoteNotMoved(ctx, true); movedErr != nil {
+		if movedErr := p.repository.CheckRemoteNotMoved(ctx); movedErr != nil {
 			result.Warnings = append(result.Warnings, publicationWarning(movedErr))
 			return result, nil
 		}
@@ -2731,7 +2738,7 @@ func (p *boardPublisher) publishConfig(ctx context.Context) []core.Warning {
 		return nil
 	}
 	if !p.inline.Load() {
-		if movedErr := p.repository.CheckRemoteNotMoved(ctx, true); movedErr != nil {
+		if movedErr := p.repository.CheckRemoteNotMoved(ctx); movedErr != nil {
 			return []core.Warning{publicationWarning(movedErr)}
 		}
 		if p.handOff("") {

@@ -173,10 +173,19 @@ func (r *Repository) writeRefsBundle(ctx context.Context, path string, manifest 
 	}()
 
 	temporary := path + ".tmp"
+	// Git writes the bundle through its own lock file beside the name it is
+	// given, and a Git that is killed leaves it behind, where it would refuse
+	// every later run asked for this path. The name is Workbook's own
+	// temporary, so a lock on it is only ever that leftover.
+	lock := temporary + ".lock"
+	if err := os.Remove(lock); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return core.Wrap(core.CategoryOperational, "cannot remove the lock an interrupted backup left at "+lock, err)
+	}
 	published := false
 	defer func() {
 		if !published {
 			_ = os.Remove(temporary)
+			_ = os.Remove(lock)
 		}
 	}()
 

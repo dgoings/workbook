@@ -590,55 +590,71 @@ setTimeout(() => {
 // and a body at the ceiling core allows. None of them may build an element
 // outside the whitelist, and none of them may take more than a moment.
 //
-// The time bound is a smoke test for a catastrophic blowup and nothing more,
-// and it is worth being exact about what it does not do. It does not tell a
-// linear scan from a quadratic one: deleting the memo that makes the delimiter
-// search linear leaves this whole corpus at 146ms against 145ms with it, and
-// the test passes either way, because V8's native indexOf walks 16 KiB fast
-// enough to hide the difference at the only size a comment can be. What it
-// catches is the failure that actually ends a page — a scan that goes
-// exponential, or one that never returns — and it catches it in the surface a
-// reader would meet it in rather than in a microbenchmark. The memo stays
-// because it is correct and cheap, not because this number proves it.
+// The bound is on growth, not on a clock. Each input is drawn at its full size
+// and at a quarter of its repetitions, in the same rounds, and drawing it may
+// not grow much faster than its length. A wall-clock budget for the whole
+// corpus measured the machine rather than the renderer, and failed beside a
+// loaded CI run. Measuring processor time and comparing the input with
+// itself makes the verdict the same on an idle laptop and a saturated runner.
+// It catches a delimiter scan that goes quadratic in script, as well as one
+// that goes exponential or never returns. It does not tell the memo in
+// closerAt from none: V8's native indexOf walks 16 KiB fast enough to hide
+// that difference at the only size a comment can be, so the memo stays
+// because it is correct and cheap, not because this test proves it.
 func TestHandlerClientBoundsHostileMarkdown(t *testing.T) {
 	t.Parallel()
 	node := requireNode(t)
+	// Each input is built from a count of repetitions, so the same input can be
+	// drawn at a quarter of its size: see the scaling bound below.
+	repeat := func(unit string) func(int) string {
+		return func(count int) string { return strings.Repeat(unit, count) }
+	}
 	hostile := []struct {
-		name   string
-		source string
+		name  string
+		build func(int) string
+		count int
 	}{
-		{"nine thousand openers", strings.Repeat("*", 9000)},
-		{"nine thousand underscores", strings.Repeat("_", 9000)},
-		{"four thousand unclosed brackets", strings.Repeat("[", 4000) + strings.Repeat("]", 4000)},
-		{"brackets that never take a target", strings.Repeat("[a]", 4000)},
-		{"three thousand backticks", strings.Repeat("`", 3000)},
-		{"alternating openers", strings.Repeat("**a", 3000)},
-		{"a fifty thousand deep quote", strings.Repeat(">", 50000) + " deep"},
-		{"ten thousand quote lines", strings.Repeat(">\n", 10000)},
-		{"one very long token", strings.Repeat("z", 900)},
-		{"a paragraph of long tokens", strings.Repeat(strings.Repeat("z", 900)+" ", 18)},
-		{"nested emphasis", strings.Repeat("*a*", 3000)},
-		{"a right to left override", "‮" + strings.Repeat("gnp.txt", 40) + "‬"},
-		{"forged chrome", strings.Repeat("Save\nDelete\nApprove\n", 400)},
-		{"the managed marker, many times", strings.Repeat("<!-- workbook:begin -->\n", 400)},
-		{"interleaved fences", strings.Repeat("```\ncode\n~~~\n", 800)},
-		{"list markers all the way down", strings.Repeat("- - - - item\n", 800)},
-		{"a full sized body", strings.Repeat("# h\n\n> q\n\n- i\n\n`c` **b** [l](https://e.test/x)\n\n", 300)},
-		{"sixteen kibibytes of one line", strings.Repeat("a*b_c`d[e](f)", 1260)},
+		{"nine thousand openers", repeat("*"), 9000},
+		{"nine thousand underscores", repeat("_"), 9000},
+		{"four thousand unclosed brackets", func(n int) string { return strings.Repeat("[", n) + strings.Repeat("]", n) }, 4000},
+		{"brackets that never take a target", repeat("[a]"), 4000},
+		{"three thousand backticks", repeat("`"), 3000},
+		{"alternating openers", repeat("**a"), 3000},
+		{"a fifty thousand deep quote", func(n int) string { return strings.Repeat(">", n) + " deep" }, 50000},
+		{"ten thousand quote lines", repeat(">\n"), 10000},
+		{"one very long token", repeat("z"), 900},
+		{"a paragraph of long tokens", repeat(strings.Repeat("z", 900) + " "), 18},
+		{"nested emphasis", repeat("*a*"), 3000},
+		{"a right to left override", func(n int) string { return "\u202e" + strings.Repeat("gnp.txt", n) + "\u202c" }, 40},
+		{"forged chrome", repeat("Save\nDelete\nApprove\n"), 400},
+		{"the managed marker, many times", repeat("<!-- workbook:begin -->\n"), 400},
+		{"interleaved fences", repeat("```\ncode\n~~~\n"), 800},
+		{"list markers all the way down", repeat("- - - - item\n"), 800},
+		{"a full sized body", repeat("# h\n\n> q\n\n- i\n\n`c` **b** [l](https://e.test/x)\n\n"), 300},
+		{"sixteen kibibytes of one line", repeat("a*b_c`d[e](f)"), 1260},
+	}
+	// Core's own ceiling on a comment body. An input past it is not one this
+	// page can be handed, and a test that used one would be proving something
+	// about a body that cannot exist.
+	ceiling := func(source string) string {
+		if len(source) > 16384 {
+			return source[:16384]
+		}
+		return source
 	}
 	sources := make([]string, 0, len(hostile))
+	quarters := make([]string, 0, len(hostile))
 	names := make([]string, 0, len(hostile))
 	for _, one := range hostile {
-		if len(one.source) > 16384 {
-			// Core's own ceiling on a comment body. An input past it is not one
-			// this page can be handed, and a test that used one would be proving
-			// something about a body that cannot exist.
-			one.source = one.source[:16384]
-		}
-		sources = append(sources, one.source)
+		sources = append(sources, ceiling(one.build(one.count)))
+		quarters = append(quarters, ceiling(one.build(one.count/4)))
 		names = append(names, one.name)
 	}
 	encodedSources, err := json.Marshal(sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodedQuarters, err := json.Marshal(quarters)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -651,9 +667,19 @@ func TestHandlerClientBoundsHostileMarkdown(t *testing.T) {
 	task.Attachments = markdownAttachments()
 	program := threadPageProgram(t, []core.Task{task}, markdownHelpers+
 		"\nconst hostileSources = "+string(encodedSources)+";\n"+
+		"const hostileQuarters = "+string(encodedQuarters)+";\n"+
 		"const hostileNames = "+string(encodedNames)+";\n"+`
+// The processor time one draw takes, in milliseconds. Not wall time: a draw on
+// a loaded runner waits for a core, and that wait is what failed the old
+// budget (2185ms against 2000ms) with nothing wrong. Processor time does not
+// count it.
+const drawTime = (source) => {
+  const started = process.cpuUsage();
+  drawDescription(source);
+  const used = process.cpuUsage(started);
+  return (used.user + used.system) / 1000;
+};
 setTimeout(() => {
-  const started = Date.now();
   hostileSources.forEach((source, at) => {
     const pane = drawDescription(source);
     // Something was drawn. A renderer that quietly gave up on hard input would
@@ -667,8 +693,24 @@ setTimeout(() => {
       throw new Error(hostileNames[at] + " lost the text it was given");
     }
   });
-  const elapsed = Date.now() - started;
-  if (elapsed > 2000) throw new Error("the hostile inputs took " + elapsed + "ms to draw");
+  hostileSources.forEach((source, at) => {
+    let fullBest = Infinity;
+    let quarterBest = Infinity;
+    for (let round = 0; round < 7; round += 1) {
+      quarterBest = Math.min(quarterBest, drawTime(hostileQuarters[at]));
+      fullBest = Math.min(fullBest, drawTime(source));
+    }
+    // Four times the input is about four times the work for a linear
+    // renderer. The bound allows six, plus 8ms for what timer resolution and
+    // a collection landing in one round can add to a draw of a millisecond:
+    // the correct renderer stays under it with room to spare even beside a
+    // full test run, and a delimiter scan that goes quadratic in script puts
+    // the unclosed brackets at sixteen times, 41ms against 2.6ms.
+    if (fullBest > 6 * quarterBest + 8) {
+      throw new Error(hostileNames[at] + " took " + fullBest.toFixed(2) + "ms of processor time to draw, against " +
+        quarterBest.toFixed(2) + "ms for a quarter of it: drawing it grows faster than its length");
+    }
+  });
   // The deepest nesting any of them can ask for is bounded, so the tree has a
   // floor no input can push through — which is what a stack overflow would be.
   const deep = drawDescription(">".repeat(50000) + " deep");

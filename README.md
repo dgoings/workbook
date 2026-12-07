@@ -222,7 +222,7 @@ pulling it. The tasks move back the same way, with `workbook config unset
 tasks-remote` and `workbook move-tasks`. Add `--clean-up` to remove the copies the move leaves at
 the old place, keeping only the marker that points to the new one. See [Keep the tasks in their own repository](docs/hosting.md#keep-the-tasks-in-their-own-repository).
 
-The board works on a phone. On a screen that narrow it shows one column at a
+The board works on a phone, held upright or sideways. It shows one column at a
 time, under a row of the columns' names and counts, and a task's page takes
 every change by touch: status, priority, due date, labels, assignment and comments. To
 reach a hosted board from a phone, open its address in the phone's browser and

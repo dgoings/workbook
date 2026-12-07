@@ -25,6 +25,35 @@
         text(button, "×");
         return button;
       }
+      // Makes parent's children exactly nodes, in order, moving only what is
+      // out of place. A child already where it belongs is never taken out of
+      // the document, so a control inside it keeps its focus, its caret and
+      // any composition an input method has open in it, which taking it out
+      // and putting it back, as replaceChildren does, would end.
+      //
+      // The child holding the caret is never moved at all, even when the
+      // order around it changes — two open edit rows trading places, say —
+      // because moving either one of a pair is enough to put them in order
+      // and only one of the two choices leaves the reader's box alone. The
+      // rest are placed before and after it.
+      function placeChildren(parent, nodes) {
+        const keep = new Set(nodes);
+        [...parent.children].forEach((child) => { if (!keep.has(child)) child.remove(); });
+        const caret = document.activeElement;
+        const pinned = caret ? nodes.find((node) => node.parentElement === parent && node.contains(caret)) : null;
+        const at = pinned ? nodes.indexOf(pinned) : nodes.length;
+        // Everything before the pinned child, from the first position on.
+        for (let index = 0; index < at; index++) {
+          const here = parent.children[index];
+          if (here !== nodes[index]) parent.insertBefore(nodes[index], here || null);
+        }
+        // Everything after it, each straight after the one before.
+        for (let index = at + 1; index < nodes.length; index++) {
+          const previous = Array.prototype.indexOf.call(parent.children, nodes[index - 1]);
+          const here = parent.children[previous + 1];
+          if (here !== nodes[index]) parent.insertBefore(nodes[index], here || null);
+        }
+      }
       // Where the caret goes once a sidebar write has been drawn. Each list is
       // rebuilt from what the write answered, and a button disabled while the
       // write is in flight lets go of the caret, so the control a keyboard
@@ -1063,23 +1092,14 @@
           panel.setCount(comments.length === 1 ? "1 comment" : comments.length + " comments");
           text(panel.empty, "Nothing has been said about this task yet.");
           panel.empty.hidden = rows.length > 0;
-          // Putting the rows back moves an open edit row out of the document
-          // and in again, and a browser blurs whatever is focused inside a
-          // node that leaves it. A redraw while somebody types — the task
-          // answer landing, a teammate's comment arriving — would then drop
-          // their next keystrokes, so the box they were typing in gets its
-          // focus and caret back.
-          const active = document.activeElement;
-          const typing = active && active.dataset && "commentEditor" in active.dataset && panel.list.contains(active)
-            ? { box: active, start: active.selectionStart, end: active.selectionEnd, direction: active.selectionDirection }
-            : null;
-          panel.list.replaceChildren(...rows);
-          if (typing && panel.list.contains(typing.box) && document.activeElement !== typing.box) {
-            typing.box.focus({ preventScroll: true });
-            if (typeof typing.start === "number" && typeof typing.box.setSelectionRange === "function") {
-              typing.box.setSelectionRange(typing.start, typing.end, typing.direction);
-            }
-          }
+          // An open edit row stays where it is in the document rather than
+          // being taken out and put back: a browser blurs whatever is focused
+          // inside a node that leaves the page, and a blur ends an input
+          // method's composition, committing the half-typed word. A redraw
+          // while somebody types — the task answer landing, a teammate's
+          // comment arriving — leaves their box, its focus, caret and any
+          // composition in it alone.
+          placeChildren(panel.list, rows);
         }
         form.addEventListener("submit", async (event) => {
           event.preventDefault();

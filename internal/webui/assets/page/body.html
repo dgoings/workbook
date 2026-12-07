@@ -200,7 +200,7 @@
          reason: which key that is belongs to the server, and a client
          re-deriving it from the list could disagree about where the task it
          just created went. -->
-    <div class="board-view" data-board-view data-priorities="{{ .Priorities }}" data-default-priority="{{ .DefaultPriority }}" data-project-name="{{ .ProjectName }}" data-default-project-name="{{ .DefaultProjectName }}" data-title-suffix="{{ .TitleSuffix }}" data-default-status="{{ .DefaultStatus }}" data-opening-status="{{ .OpeningStatus }}" data-phone-column-key="{{ .PhoneColumnKey }}" data-vocabulary-head="{{ .VocabularyHead }}" data-vocabulary-shape="{{ .VocabularyShape }}" data-attachment-limit="{{ .AttachmentFileLimit }}" data-attachment-total-limit="{{ .AttachmentTotalLimit }}" data-attachment-name-limit="{{ .AttachmentNameLimit }}" data-attachment-label-limit="{{ .AttachmentLabelLimit }}" data-attachment-url-limit="{{ .AttachmentURLLimit }}" data-due-soon-days="{{ .DueSoonDays }}" data-inline-media="{{ .InlineImageMediaTypes }}" data-assign-identity="{{ .AssignIdentity }}" data-keys="{{ .Keys }}" data-current-key="{{ .CurrentKey }}">
+    <div class="board-view" data-board-view data-priorities="{{ .Priorities }}" data-default-priority="{{ .DefaultPriority }}" data-project-name="{{ .ProjectName }}" data-default-project-name="{{ .DefaultProjectName }}" data-title-suffix="{{ .TitleSuffix }}" data-default-status="{{ .DefaultStatus }}" data-opening-status="{{ .OpeningStatus }}" data-phone-column-key="{{ .PhoneColumnKey }}" data-status-renames="{{ .StatusRenames }}" data-vocabulary-head="{{ .VocabularyHead }}" data-vocabulary-shape="{{ .VocabularyShape }}" data-attachment-limit="{{ .AttachmentFileLimit }}" data-attachment-total-limit="{{ .AttachmentTotalLimit }}" data-attachment-name-limit="{{ .AttachmentNameLimit }}" data-attachment-label-limit="{{ .AttachmentLabelLimit }}" data-attachment-url-limit="{{ .AttachmentURLLimit }}" data-due-soon-days="{{ .DueSoonDays }}" data-inline-media="{{ .InlineImageMediaTypes }}" data-assign-identity="{{ .AssignIdentity }}" data-keys="{{ .Keys }}" data-current-key="{{ .CurrentKey }}">
       <p class="stale" data-stale role="status">Task refresh failed. Showing the last successful board.</p>
       <!-- The row of statuses a phone-sized screen switches columns with. That
            screen shows one column at a time, and this row is how a reader gets
@@ -219,28 +219,31 @@
            data-status-tab rather than data-status: the script reads the
            project's statuses off every [data-status] in the board, and these
            buttons are not columns. -->
-      <nav class="status-tabs" data-status-tabs aria-label="Columns">{{ range .Board.Columns }}<button type="button" class="status-tab" data-status-tab="{{ .Status }}" aria-pressed="{{ if eq .Status $.OpeningStatus }}true{{ else }}false{{ end }}"><span class="status-tab__label">{{ shown .Label }}</span> <span class="status-tab__count" data-status-tab-count>{{ len .Tasks }}</span></button>{{ end }}</nav>
       <!-- A phone that was last looking at another column opens on it from the
            first frame it draws, not on the column above and then on its own a
            moment later, which on a slow connection is long enough to see: the
            page's main script is at its very end, and runs only once every card
-           has arrived. So this runs here, after the row and before any column
-           or card, and does the one thing that cannot wait — it reads the
-           column this phone remembers for this project, presses that column's
-           button, slides the row to it, and adds a rule that shows that column
-           in place of the one the server marked, under the same phone width
-           query. Everything else, the check that the column still exists
+           has arrived. So the script right after the row runs before any
+           column or card, and does the one thing that cannot wait — it reads
+           the column this phone remembers for this project, presses that
+           column's button, slides the row to it, and adds a rule that shows
+           that column in place of the one the server marked, under the same
+           phone query. Everything else, the check that the column still exists
            included, is phone.js's, which takes over with the rest of the
            script, moves data-phone-current to the column shown and removes
            this rule (data-phone-opening). A remembered column this row does not
            offer is left to phone.js. It is an inline script for the reason the
            main one is: the board's policy allows the page's own inline scripts
-           and nothing else, and this is one of them. -->
+           and nothing else, and this is one of them. Nothing stands between
+           the row and the script, this comment included, so no frame can be
+           painted with the row drawn and the script not yet run
+           (TestHandlerPutsThePhoneOpeningScriptRightAfterTheRow). -->
+      <nav class="status-tabs" data-status-tabs aria-label="Columns">{{ range .Board.Columns }}<button type="button" class="status-tab" data-status-tab="{{ .Status }}" aria-pressed="{{ if eq .Status $.OpeningStatus }}true{{ else }}false{{ end }}"><span class="status-tab__label">{{ shown .Label }}</span> <span class="status-tab__count" data-status-tab-count>{{ len .Tasks }}</span></button>{{ end }}</nav>
       <script>
         (() => {
           const view = document.querySelector("[data-board-view]");
           const row = view && view.querySelector("[data-status-tabs]");
-          if (!row || !window.matchMedia || !window.matchMedia("(max-width: 560px)").matches) return;
+          if (!row || !window.matchMedia || !window.matchMedia("(max-width: 560px), (pointer: coarse) and (max-height: 500px)").matches) return;
           if (!window.CSS || typeof window.CSS.escape !== "function") return;
           let remembered = null;
           try {
@@ -249,7 +252,13 @@
             return;
           }
           if (!remembered || remembered.indexOf("status:") !== 0) return;
-          const status = remembered.slice("status:".length);
+          let status = remembered.slice("status:".length);
+          try {
+            const renames = JSON.parse(view.dataset.statusRenames || "{}");
+            if (renames && Object.prototype.hasOwnProperty.call(renames, status)) status = renames[status];
+          } catch (_) {
+            // An unreadable list is no renames: phone.js decides once it runs.
+          }
           const buttons = [...row.querySelectorAll("[data-status-tab]")];
           const chosen = buttons.find((button) => button.dataset.statusTab === status);
           if (!chosen) return;
@@ -257,7 +266,7 @@
           const column = "[data-phone-column=\"" + window.CSS.escape(status) + "\"]";
           const rule = document.createElement("style");
           rule.setAttribute("data-phone-opening", "");
-          rule.textContent = "@media (max-width: 560px) { .column[data-phone-current]:not(" + column + ") { display: none; } .column" + column + " { display: grid; } }";
+          rule.textContent = "@media (max-width: 560px), (pointer: coarse) and (max-height: 500px) { .column[data-phone-current]:not(" + column + ") { display: none; } .column" + column + " { display: grid; } }";
           document.head.append(rule);
           row.scrollLeft = Math.max(0, chosen.offsetLeft - (row.clientWidth - chosen.offsetWidth) / 2);
         })();

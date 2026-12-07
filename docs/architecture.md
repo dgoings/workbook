@@ -377,12 +377,37 @@ Recording who removed and edited in the checkpoint itself would need a format
 change, and is left for a later release.
 
 Two clones racing an edit and a removal of the same comment converge on the
-removal in either order. If the removal reaches `origin` first, the edit
-replays onto a task whose comment is gone, changes nothing, and so records no
-commit; the clone that made it keeps its pre-replay tip parked under
-`refs/workbook/reconciled/` for a while, as every reconciliation does. If the
-edit reaches `origin` first, the removal replays after it and both stay in
-history.
+removal in either order. If the removal reaches `origin` first, the replay
+leaves the edit out of the pack it writes: the fold would drop it anyway, and
+the rest of the pack replays under its own operation IDs, recording a commit
+only if something else in it changed the task. The clone that made the edit
+keeps its pre-replay tip, edit included, parked under
+`refs/workbook/reconciled/`, as every reconciliation does. If the edit reaches
+`origin` first, the removal replays after it and both stay in history.
+
+```text
+bob's clone (local)          origin after alice's sync     bob's clone after sync
+L1 comment.edit C "rev"      R1 comment.remove C           R1 comment.remove C
+   field.set title "new"                                   R2 field.set title "new"   (same op ID; edit left out)
+                                                           refs/workbook/reconciled/T/0 → L1 (still holds "rev")
+```
+
+The first order loses an intent, so it is reported rather than counted as
+already applied: the fetch that drops the edit lists a `comment-removed` entry
+in its conflict list, carrying the dropped text and the parked ref. It is a
+report, not a stop: replay goes on, no command is refused or fails because of
+it, and a watcher holds it apart from its conflicts and delivers it once to
+the next command on the task. An edit whose own clone later removed the
+comment too is not reported. The text is kept only on that clone's parked
+ref. Keeping it there rather than somewhere shared is deliberate, and the
+smallest change that keeps it both recoverable and visible: the set-aside
+reader never counts an edit of a comment the task no longer holds as carried,
+so that parked ref is exempt from the retention bound and the board shows the
+edit until it is copied back or dismissed (or a manual compact or reset bundles
+and deletes the ref). Leaving an operation out of a replayed pack changes no
+format: a replay already skips whole packs whose effect origin holds. Writing
+the text into shared history would publish words their author never chose to
+publish over a removal somebody else chose to make.
 
 The SQLite projection is unchanged. The operation rows it already keeps for
 `show --history` are what the derivation reads, so an existing cache serves it
@@ -911,6 +936,17 @@ history without that record, is settled. The record is local bookkeeping, not
 a format: a commit ID under a name every parked-ref enumeration skips, which
 goes wherever its parked ref goes.
 
+A sync watcher, including the one a board runs, keeps in memory each conflict
+its rounds meet until the next command on the task reports it. The conflict
+names its parked ref and the commit parked there, and the held entry lasts only
+while that ref holds that commit (names are reused once dismissed): a
+dismissal on the board deletes the ref and nothing else, and both the command
+and the watcher read the ref rather than waiting for a message from whoever
+dismissed it. That was chosen over having the board clear the watcher's memory
+because a board need not be the watcher (an outside `workbook sync --watch`
+keeps ownership), and because the ref is already the record the board's own
+set-aside listing trusts.
+
 Exclusive claims are different. When `--remote-required` is used, a claim succeeds only after the remote accepts a fast-forward update based on the task ref that was fetched. If another agent claimed the task first, Workbook refetches and reports that the claim failed instead of merging two exclusive claims. Offline claims, if supported, must be visibly tentative.
 
 Workbook does not rely on Git hooks for correctness. The optional managed
@@ -962,6 +998,27 @@ another Workbook version, or for another project. A cache written before due
 dates, which has no column for one, is such a cache: the first command run by
 this build replaces it, with no step for anyone to take. With
 `--json`, the normal result envelope contains `taskCount` and `cachePath`.
+
+A rebuild's temporary database is `.cache.sqlite-<random>.tmp` beside the
+cache, with a `.cache.sqlite-<random>.lock` file that the rebuild holds locked
+(`flock(2)`; an exclusive open on Windows) until it has installed or discarded
+the database. A rebuild killed part-way, by SIGKILL or a power cut, runs no
+cleanup of its own, so every open of the cache removes the temporary files
+whose lock nobody holds, together with their SQLite journals. The operating
+system releases the lock when its holder dies, so a rebuild still running in
+another process, such as the sync watcher or `workbook serve`, keeps its files.
+Within one process, a rebuild's files are also skipped by name, whatever the
+lock says: on Linux NFS `flock(2)` is emulated with per-process locks, so a
+second open in the same process (a long-running `workbook serve` or watcher)
+would otherwise be granted the lock of its own running rebuild. Between
+processes the lock works on NFS as elsewhere. Where the file system refuses
+locks altogether, a rebuild builds without one, as before, and its file is
+then treated as a lock-less one below.
+A temporary database with no lock file beside it was left by an earlier
+release, which wrote none; it is removed once none of its files has changed for
+an hour, since that release may still be running. The history validation cache
+(`validation.sqlite`) is built only under its initialization lock, so its next
+build removes any `.validation.sqlite-*.tmp` file it finds.
 
 An `operations` table alongside the task tables materializes each task's recorded
 operations for `workbook show --history`, `--compare`, and web
@@ -1126,7 +1183,10 @@ operation identity: an operation already recorded on the history it would be
 replayed onto is skipped whatever its commit, and only a missing one is
 written, once. Identity is checked by content as well as ID: a pack that
 reuses a recorded ID for a different change is refused as corrupt, naming both
-commits, because skipping it would take one value silently. Every publication
+commits, because skipping it would take one value silently. An operation a
+compaction checkpoint summarizes is the exception, matched by ID alone: the
+checkpoint lists only the IDs it replaces, and the content is gone with the
+commits it replaced. Every publication
 also refuses a history that records an operation ID twice, wherever it came
 from. The mark is one commit on the old
 place's identity ref:

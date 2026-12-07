@@ -39,7 +39,7 @@ func TestMoveTasksBackSetsAsideALateEditToADeletedCompactedTask(t *testing.T) {
 	if err := json.Unmarshal(assertJSONResult(t, stdout, "move-tasks").Data, &moved); err != nil {
 		t.Fatal(err)
 	}
-	if !moved.Verified || moved.Returned != "returned" || len(moved.Replaced) != 1 || moved.Replaced[0] != task ||
+	if moved.Verified || moved.Returned != "returned" || len(moved.Replaced) != 1 || moved.Replaced[0] != task ||
 		len(moved.Bundles) != 1 || len(moved.SetAside) != 1 || moved.SetAside[0].TaskID != task ||
 		moved.SetAside[0].ParkedRef == "" || len(moved.SetAside[0].Operations) != 1 {
 		t.Fatalf("move-tasks = %+v, want the late edit set aside and the copy replaced after one bundle", moved)

@@ -1068,3 +1068,80 @@ func TestRecordDeletesFullValidationCommitSetThroughATaskIndex(t *testing.T) {
 	}
 	t.Fatalf("DELETE query plan = %#v, want a search using %s", plan, validatedCommitsByTaskIndex)
 }
+
+// A build of the validation cache killed part-way leaves its temporary
+// database behind. Builds are serialised by the initialization lock, so the
+// next build, holding that lock, knows any temporary file it finds is
+// abandoned and removes it.
+func TestOpenCacheBuildRemovesAbandonedTemporaryDatabases(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	commonGitDir := t.TempDir()
+	dir := filepath.Join(commonGitDir, "workbook")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	leftovers := []string{
+		"." + cacheFilename + "-123.tmp",
+		"." + cacheFilename + "-123.tmp-wal",
+		"." + cacheFilename + "-123.tmp-shm",
+		"." + cacheFilename + "-456.tmp-journal",
+	}
+	for _, name := range leftovers {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cache, err := OpenCache(ctx, commonGitDir, testConfig())
+	if err != nil {
+		t.Fatalf("OpenCache() error = %v", err)
+	}
+	defer cache.Close()
+	for _, name := range leftovers {
+		if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("abandoned %s still present after the build: %v", name, err)
+		}
+	}
+}
+
+// A usable validation cache is never rebuilt, so its leftovers are removed by
+// any later open, unless a build holds the initialization lock, in which case
+// they may be that build's own files and wait for a later open.
+func TestOpenCacheRemovesLeftoversOnlyWhileNoBuildRuns(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	commonGitDir := t.TempDir()
+	first, err := OpenCache(ctx, commonGitDir, testConfig())
+	if err != nil {
+		t.Fatalf("OpenCache() error = %v", err)
+	}
+	_ = first.Close()
+	dir := filepath.Join(commonGitDir, "workbook")
+	leftover := filepath.Join(dir, "."+cacheFilename+"-789.tmp")
+	if err := os.WriteFile(leftover, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	lock, err := acquireInitializationLock(ctx, filepath.Join(dir, initializationLockFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	during, err := OpenCache(ctx, commonGitDir, testConfig())
+	if err != nil {
+		t.Fatalf("OpenCache(build running) error = %v", err)
+	}
+	_ = during.Close()
+	if _, err := os.Stat(leftover); err != nil {
+		t.Fatalf("open removed %s while a build held the lock: %v", leftover, err)
+	}
+	releaseInitializationLock(lock)
+
+	after, err := OpenCache(ctx, commonGitDir, testConfig())
+	if err != nil {
+		t.Fatalf("OpenCache() error = %v", err)
+	}
+	defer after.Close()
+	if _, err := os.Stat(leftover); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("leftover %s still present after an idle open: %v", leftover, err)
+	}
+}

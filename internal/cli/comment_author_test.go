@@ -329,7 +329,8 @@ func TestANonAuthorEditInHistoryProjectsTheSameEverywhere(t *testing.T) {
 // Two clones race an edit and a removal of the same comment, in both orders.
 // Whichever reaches origin first, both clones end on the same head with the
 // comment removed and the thread naming who removed it — a removal is not
-// undone by an edit — and neither person's command was refused.
+// undone by an edit — and neither person's command was refused. The editor's
+// sync reports the dropped edit when the removal arrived first.
 func TestTwoClonesRacingAnEditAndARemovalConverge(t *testing.T) {
 	t.Parallel()
 	for _, order := range []string{"removal first", "edit first"} {
@@ -344,6 +345,8 @@ func TestTwoClonesRacingAnEditAndARemovalConverge(t *testing.T) {
 			mustRunAs(t, second, commentAlice, "update", task.ID, "--remove-comment", ids[0])
 			if order == "removal first" {
 				syncClone(t, second)
+				// The editor's sync drops the edit and reports it, exiting 0;
+				// see TestADroppedCommentEditIsReportedInBothDeliveryOrders.
 				syncClone(t, first)
 				syncClone(t, second)
 			} else {

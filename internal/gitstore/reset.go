@@ -231,7 +231,13 @@ func (r *Repository) PlanLocalReset(ctx context.Context, remote string) (LocalRe
 	}
 	plan.Refs = refs
 	for _, ref := range refs {
-		if ref.Damaged == "" && (strings.HasPrefix(ref.Ref, reconciledRefPrefix) || strings.HasPrefix(ref.Ref, parkedConfigRefPrefix)) {
+		// A parked ref's side ref (overriddenRefSuffix) holds no work of its
+		// own, only where a replay overrode the parked tip's description, and
+		// never exists without that parked ref, which is listed. It is
+		// bundled and deleted with every other ref, and not named as
+		// set-aside work.
+		if ref.Damaged == "" && (strings.HasPrefix(ref.Ref, reconciledRefPrefix) || strings.HasPrefix(ref.Ref, parkedConfigRefPrefix)) &&
+			!strings.HasSuffix(ref.Ref, overriddenRefSuffix) {
 			plan.SetAside = append(plan.SetAside, ref.Ref)
 		}
 	}

@@ -862,7 +862,12 @@ func (r *Repository) fetch(
 			state.Outcomes[outcome.TaskID] = outcome.Result
 		}
 		if outcome.Conflict != nil {
-			result.Conflicts = append(result.Conflicts, *outcome.Conflict)
+			conflict := *outcome.Conflict
+			if outcome.Update != nil && outcome.Update.ParkedRef != "" {
+				conflict.ParkedRef = outcome.Update.ParkedRef
+				conflict.Parked = outcome.Update.ParkedHead
+			}
+			result.Conflicts = append(result.Conflicts, conflict)
 		}
 		if outcome.Withhold {
 			state.Withheld[outcome.TaskID] = struct{}{}
@@ -901,12 +906,40 @@ func (r *Repository) fetch(
 			ParkedHead: outcome.Parked,
 		})
 		plannedOutcomes[outcome.TaskID] = reconciledSyncOutcome(outcome)
+		// A dropped comment edit is listed ahead of a conflict that stopped
+		// the same task, in the order replay met them.
+		if outcome.Dropped != nil {
+			dropped := *outcome.Dropped
+			dropped.ParkedRef = outcome.ParkedRef
+			dropped.Parked = outcome.Parked
+			result.Conflicts = append(result.Conflicts, dropped)
+		}
 		if outcome.Conflict != nil {
-			result.Conflicts = append(result.Conflicts, *outcome.Conflict)
+			conflict := *outcome.Conflict
+			conflict.ParkedRef = outcome.ParkedRef
+			conflict.Parked = outcome.Parked
+			result.Conflicts = append(result.Conflicts, conflict)
 		}
 	}
 
 	if err := r.updateCanonicalRefsFromValidated(ctx, config, canonicalRefs, updates); err != nil {
+		// The conflicts name the parked refs this transaction would have
+		// created. It created none, so a conflict must not point anyone, or a
+		// watcher deciding whether the edit is still parked, at a ref that was
+		// never written.
+		//
+		// A comment-removed report goes altogether: no ref moved, so the edit
+		// it describes was not dropped and is still on the task's own ref.
+		kept := result.Conflicts[:0]
+		for _, conflict := range result.Conflicts {
+			if !conflict.StopsReplay() {
+				continue
+			}
+			conflict.ParkedRef = ""
+			conflict.Parked = ""
+			kept = append(kept, conflict)
+		}
+		result.Conflicts = kept
 		result.Tasks = sortedSyncOutcomes(state.Outcomes)
 		result, err = failedSyncPhase(result, "fetch failed before completion", err)
 		return state, result, err
@@ -955,8 +988,10 @@ func (r *Repository) fetch(
 				"upgrade workbook to replay the local changes onto them",
 			newerReconciled)
 	}
-	if len(result.Conflicts) > 0 {
-		return state, result, core.ConflictError(result.Conflicts)
+	// A comment-removed report stays in the list but is not a failure: the
+	// replay it describes completed (see core.Conflict.StopsReplay).
+	if stopping := core.StoppingConflicts(result.Conflicts); len(stopping) > 0 {
+		return state, result, core.ConflictError(stopping)
 	}
 	// The configuration stage's failure is reported last, after every task has
 	// been fetched, replayed and recorded. That ordering is the decision: the
@@ -977,10 +1012,15 @@ func reconciledSyncOutcome(outcome reconcileOutcome) SyncTaskResult {
 			Detail: core.ConflictDetail(*outcome.Conflict),
 		}
 	}
+	detail := fmt.Sprintf("replayed %d local operation(s); %d already applied upstream", outcome.Replayed, outcome.Skipped)
+	if outcome.Dropped != nil {
+		detail += fmt.Sprintf("; %d comment edit(s) dropped because %s removed the comment",
+			len(outcome.Dropped.CommentRemoved.Edits), core.ConflictRemoteName(outcome.Dropped.Remote))
+	}
 	return SyncTaskResult{
 		TaskID: outcome.TaskID,
 		Status: SyncReconciled,
-		Detail: fmt.Sprintf("replayed %d local operation(s); %d already applied upstream", outcome.Replayed, outcome.Skipped),
+		Detail: detail,
 	}
 }
 
