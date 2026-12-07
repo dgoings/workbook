@@ -2035,7 +2035,8 @@ the command's help say the same. Then:
 Carrying is by operation identity. A task the new place holds at the old
 place's commit is `identical`; one whose every operation it holds under other
 commits, because it was edited there after the copy or because an edit was
-carried onto its history, is `carried`. An operation the new place lacks is
+carried onto its history, is `carried`; one whose operations it holds except
+those set aside in this checkout is counted in `aside`. An operation the new place lacks is
 applied once on top of its history by the ordinary replay, which skips every
 pack that history already records, so a rerun never writes an operation twice.
 One that conflicts with the new place's history is set aside instead: the old
@@ -2082,7 +2083,7 @@ a time. Two runs at the same moment can leave two places live until
 `workbook move-tasks` is run again.
 
 ```json
-{"format":"workbook.result","version":1,"command":"move-tasks","data":{"from":{"remote":"origin","url":"git@github.com:team/code.git"},"to":{"remote":"tasks","url":"git@github.com:team/tasks.git"},"remote":"added","marked":"already","tasks":42,"identical":41,"carried":1,"stragglers":{"operations":1,"tasks":["WB-01M…"],"actors":["sam@example.com"]},"config":"unchanged","copy":{…},"recopy":{…},"verified":true}}
+{"format":"workbook.result","version":1,"command":"move-tasks","data":{"from":{"remote":"origin","url":"git@github.com:team/code.git"},"to":{"remote":"tasks","url":"git@github.com:team/tasks.git"},"remote":"added","marked":"already","tasks":42,"identical":41,"carried":1,"aside":0,"stragglers":{"operations":1,"tasks":["WB-01M…"],"actors":["sam@example.com"]},"config":"unchanged","copy":{…},"recopy":{…},"verified":true}}
 ```
 
 `remote` is `added` or `kept`, as setup reports it. `returned`, present only
@@ -2102,8 +2103,11 @@ when this run took the old place's configuration ledger, or `not-carried` when
 it holds changes this checkout's ledger has diverged from, which a move does not
 combine; make those changes again with `workbook config set`. `copy` and
 `recopy` are the two synchronizations, in the shape `workbook sync --json`
-reports, and `verified` says step 7 passed. A run that stops reports only its
-error; the old place keeps every ref it had, and nothing is deleted anywhere.
+reports, and `verified` says step 7 passed with nothing set aside: a run that
+set edits aside, or finds some set aside by an earlier run, reports `false`,
+since the new place lacks them, and its text `Tasks:` line counts those tasks
+as lacking the edits set aside rather than as holding every operation. A run
+that stops reports only its error; the old place keeps every ref it had, and nothing is deleted anywhere.
 
 What is guaranteed and what is not:
 

@@ -34,9 +34,12 @@ type MoveTasksResult struct {
 	// Carried counts the rest: the new place holds every one of their
 	// operations, under other commits, because it was edited there after the
 	// copy or because an edit published to the old place was carried onto
-	// its history. Every task ref is one or the other, or the run fails.
+	// its history. Aside counts those whose operations the new place holds
+	// except some kept set aside in this checkout (SetAside), which it lacks.
+	// Every task ref is one of the three, or the run fails.
 	Identical int `json:"identical"`
 	Carried   int `json:"carried"`
+	Aside     int `json:"aside"`
 	// Stragglers reports the operations this run found at the old place that
 	// the new place lacked and carried across, and who made them. It is
 	// absent when there were none.
@@ -56,8 +59,14 @@ type MoveTasksResult struct {
 	Copy   SyncRunResult `json:"copy"`
 	Recopy SyncRunResult `json:"recopy"`
 	// Verified is set once the new place has been shown to hold every
-	// operation the old place does, or to have it set aside here.
+	// operation the old place does, and this run set nothing aside. A run
+	// that set edits aside, or found some set aside here, finishes without
+	// it: Finished is set, SetAside names them, and Aside counts the tasks
+	// the new place lacks them for.
 	Verified bool `json:"verified"`
+	// Finished is set once the run has done every step, whether or not it
+	// set edits aside. A run that stops partway leaves it unset.
+	Finished bool `json:"-"`
 	// Replaced names the tasks whose older copy at the new place this run
 	// replaced with the checkpoint they were compacted to, by a leased
 	// non-fast-forward push, and Bundles the backups of those copies it wrote
@@ -331,7 +340,7 @@ func (r *Repository) moveTasks(ctx context.Context, config core.ProjectConfig, o
 	if err := r.verifyMovedTasks(ctx, config, from, to.Name, &result); err != nil {
 		return result, err
 	}
-	result.Verified = true
+	result.Finished = true
 	result.Stragglers = carried.report()
 	for _, item := range r.takeMoveSetAside() {
 		result.SetAside = append(result.SetAside, MoveSetAside{
@@ -343,6 +352,9 @@ func (r *Repository) moveTasks(ctx context.Context, config core.ProjectConfig, o
 			})
 		}
 	}
+	// Verified only when nothing is set aside: an edit kept in this checkout
+	// is one the new place does not hold.
+	result.Verified = result.Aside == 0 && len(result.SetAside) == 0
 	if len(carried.conflicts) > 0 {
 		return result, setAsideRefusal(from, to.Name, carried.conflicts)
 	}
@@ -1320,7 +1332,7 @@ func (r *Repository) verifyMovedTasks(ctx context.Context, config core.ProjectCo
 	}
 	sort.Strings(names)
 	result.Tasks = len(source)
-	result.Identical, result.Carried = 0, 0
+	result.Identical, result.Carried, result.Aside = 0, 0, 0
 
 	var differing []string
 	var missing []string
@@ -1382,11 +1394,16 @@ func (r *Repository) verifyMovedTasks(ctx context.Context, config core.ProjectCo
 				return err
 			}
 			var lacking []string
+			setAside := false
 			for _, commit := range theirs {
 				if _, err := held.match(name, commit.ObjectID, commit.Operation); err != nil {
 					return wrapKeepingCategory(fmt.Sprintf("%s and %s disagree about task %s", from, to, name), err)
 				}
-				if account.covers(commit) || aside.covers(commit) {
+				if account.covers(commit) {
+					continue
+				}
+				if aside.covers(commit) {
+					setAside = true
 					continue
 				}
 				for _, operation := range commit.Operation.Operations {
@@ -1395,6 +1412,10 @@ func (r *Repository) verifyMovedTasks(ctx context.Context, config core.ProjectCo
 			}
 			if len(lacking) > 0 {
 				missing = append(missing, fmt.Sprintf("%s (lacks operation(s) %s)", name, strings.Join(lacking, ", ")))
+				continue
+			}
+			if setAside {
+				result.Aside++
 				continue
 			}
 			result.Carried++
