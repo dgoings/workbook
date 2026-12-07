@@ -2891,7 +2891,12 @@ Compaction makes the old history unreachable. It does not delete it.
 
 - **Locally**, the space comes back when `git gc` prunes unreachable objects.
   By default Git prunes only objects older than two weeks (`gc.pruneExpire`);
-  `git gc --prune=now` prunes them at once. The run removes the task's reflog
+  `git gc --prune=now` prunes them at once; run that only while no Workbook
+  command, board or sync watcher is working in the clone, since a prune with
+  no grace period can delete what a write in progress has just stored. Never
+  run it on a shared remote (see
+  [A bare repository you host yourself](hosting.md#a-bare-repository-you-host-yourself)).
+  The run removes the task's reflog
   entries and parked refs, and the remote-tracking ref moves once the push
   lands, so nothing Workbook keeps holds the old history. A backup bundle is a
   separate file and holds nothing in the repository; once Git prunes the

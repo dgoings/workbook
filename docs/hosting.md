@@ -735,6 +735,95 @@ were:
 
 Run the command again. Prefer the board, or your own clone, for edits.
 
+## A bare repository you host yourself
+
+This section is for a team whose tasks live in a bare Git repository it runs
+itself: on a server reached over SSH, on a shared disk, or behind
+`git daemon`. GitHub and other hosting services run their own maintenance and
+none of this applies to them.
+
+### What to configure
+
+Git's defaults are safe; the one thing to avoid is pruning with no grace
+period. On the server, in the bare repository (or in the global configuration
+of the user that owns it, which the repository also reads):
+
+```sh
+git -C /srv/git/tasks.git config receive.unpackLimit 1
+git -C /srv/git/tasks.git config --get gc.pruneExpire   # must print nothing, or a period such as 2.weeks.ago
+```
+
+- Do not set `gc.pruneExpire` to `now`, and do not run `git gc --prune=now`,
+  `git prune` or `git prune --expire=now` on the repository while anybody can
+  push to it. Leave automatic `git gc` on: with its default grace period of two
+  weeks it is harmless.
+- `receive.unpackLimit 1` makes Git store every push as a pack rather than as
+  loose objects. Git keeps a pack it is receiving with a `.keep` file until the
+  push has moved its refs, and nothing prunes a kept pack, so it protects a
+  push even from a prune that ignores the advice above. It costs one small pack
+  per push, which the next automatic `git gc` folds together.
+
+### Why: a task ref on a missing commit
+
+A push stores its objects first and moves its refs afterwards. In between, the
+new commit is in the repository but no ref reaches it yet, so it looks
+unreachable. A prune that runs in that moment with no grace period deletes it,
+and the ref then moves onto a commit the repository no longer holds:
+
+```text
+push stores commit C (loose)   ->   prune --expire=now deletes C   ->   push moves refs/workbook/tasks/WB-… to C
+```
+
+Workbook pushes a few objects at a time, far below Git's default
+`receive.unpackLimit` of 100, so its pushes arrive as loose objects, which are
+the ones a prune deletes. Workbook cannot cause this on its own: Git refuses a
+push whose ref would name an object the repository lacks. A busy repository, such
+as one with several clones, a board and a sync watcher pushing at once, makes
+the moment more likely to be hit, but the cause is the prune.
+`TestRemotePruneDuringPushLeavesTaskRefOnMissingCommit` in
+`internal/gitstore` reproduces it every time by running the prune from a
+`reference-transaction` hook, which Git runs in exactly that moment.
+
+### How to tell it has happened
+
+Every clone's `workbook sync`, `fetch` and `push` fails (exit `1`) with:
+
+```text
+fatal: git upload-pack: not our ref <commit>
+fatal: remote error: upload-pack: not our ref <commit>
+```
+
+and on the server, listing the task refs names the broken one:
+
+```sh
+git -C /srv/git/tasks.git for-each-ref --format='%(objecttype)' refs/workbook/
+# fatal: missing object <commit> for refs/workbook/tasks/WB-…
+```
+
+### How to repair it
+
+The lost commit is the last change pushed to that task, and the clone that
+pushed it still holds it. Find that clone: `git cat-file -e <commit>` succeeds
+in it. Then, from that clone:
+
+```sh
+git push origin --delete refs/workbook/tasks/WB-…
+workbook sync
+```
+
+Use the remote that holds the tasks if it is not `origin`. The deletion needs
+no objects, so Git accepts it, and the sync then publishes the task again from
+the clone's own copy, with every commit the remote lacks. Pushing the commit to
+any other ref does not work: the remote still lists the broken ref, so the
+clone assumes the remote has the commit, sends nothing, and the remote rejects
+the push with `missing necessary objects`. Other clones need nothing; their
+next sync fetches the task again.
+
+If no clone holds the commit, the change it recorded is lost. Delete the ref
+the same way from the clone with the newest copy of the task and run
+`workbook sync` there; the task comes back as that clone last saw it. If two
+refs are broken, repair each the same way before syncing.
+
 ## Updating and retiring
 
 To update Workbook, install the new version and restart the service with
