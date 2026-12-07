@@ -226,15 +226,15 @@ on an 18-core dev laptop. Because the machine stays saturated, size a new
 test's timeout as a hang guard in the tens of seconds rather than a
 stopwatch tuned against a quiet machine, and do not expect a package's own
 serial list to buy a quiet machine across packages — it orders only that
-package's tests against each other, not against the other five packages
+package's tests against each other, not against the other six packages
 running at the same time.
 
 `internal/cli`, `internal/gitstore`, `internal/projection`, `internal/webui`,
-`scripts`, and `internal/perf` run their tests in parallel. `go test
+`scripts`, `internal/perf`, and `internal/release` run their tests in parallel. `go test
 ./internal/cli/` needs no flags and no slicing: it finishes in about two
 minutes on an 18-core dev laptop when run alone. `go test
 ./internal/gitstore/` finishes in about a minute, the same way. A new test in
-any of the six packages starts with `t.Parallel()` as its first statement.
+any of the seven packages starts with `t.Parallel()` as its first statement.
 One that must stay serial — because it calls `t.Setenv` or otherwise touches
 process-wide state — is listed instead, with its reason, in the comment block
 at the top of that package's `main_test.go`. `internal/perf`'s list also

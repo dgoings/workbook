@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/dgoings/workbook/internal/cli"
@@ -62,6 +63,7 @@ func TestVersionCommandReportsInjectedBuildMetadataAsJSON(t *testing.T) {
 }
 
 func TestVersionCommandReportsDevelopmentDefaultsAsJSON(t *testing.T) {
+	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	code := cli.Run(context.Background(), []string{"version", "--json"}, t.TempDir(), strings.NewReader(""), &stdout, &stderr)
 	if code != 0 {
@@ -86,6 +88,7 @@ func TestVersionCommandReportsDevelopmentDefaultsAsJSON(t *testing.T) {
 }
 
 func TestRenderFormulaUsesImmutablePlatformArchives(t *testing.T) {
+	t.Parallel()
 	formula, err := release.RenderFormula("0.1.0", "dgoings/workbook", fixtureArchives())
 	if err != nil {
 		t.Fatalf("render formula: %v", err)
@@ -124,6 +127,7 @@ func TestRenderFormulaUsesImmutablePlatformArchives(t *testing.T) {
 }
 
 func TestRenderFormulaComparesTheTestVersionAsAString(t *testing.T) {
+	t.Parallel()
 	formula, err := release.RenderFormula("0.1.0", "dgoings/workbook", fixtureArchives())
 	if err != nil {
 		t.Fatalf("render formula: %v", err)
@@ -139,6 +143,7 @@ func TestRenderFormulaComparesTheTestVersionAsAString(t *testing.T) {
 }
 
 func TestRenderFormulaKeepsTheVersionInTheDownloadPath(t *testing.T) {
+	t.Parallel()
 	// The formula declares no version, so Homebrew derives one from the URL of
 	// whichever platform block it selects, by matching
 	// "github.com/.+/releases/download/v<version>/". Both the host and the tag
@@ -178,6 +183,7 @@ func TestRenderFormulaKeepsTheVersionInTheDownloadPath(t *testing.T) {
 }
 
 func TestRenderFormulaOmitsTheRedundantVersionStanza(t *testing.T) {
+	t.Parallel()
 	formula, err := release.RenderFormula("0.1.0", "dgoings/workbook", fixtureArchives())
 	if err != nil {
 		t.Fatalf("render formula: %v", err)
@@ -192,6 +198,7 @@ func TestRenderFormulaOmitsTheRedundantVersionStanza(t *testing.T) {
 }
 
 func TestRenderFormulaRejectsMissingChecksums(t *testing.T) {
+	t.Parallel()
 	// Production mutation: rendering with a blank checksum for any platform
 	// publishes a formula that cannot install on it.
 	for platform, blank := range map[string]func(*release.FormulaArchives){
@@ -224,6 +231,7 @@ func fixtureArchives() release.FormulaArchives {
 }
 
 func TestRenderFormulaRejectsUnsafeVersions(t *testing.T) {
+	t.Parallel()
 	for _, version := range []string{
 		"",
 		"0.1",
@@ -245,6 +253,7 @@ func TestRenderFormulaRejectsUnsafeVersions(t *testing.T) {
 }
 
 func TestCompiledBinaryReportsLinkerInjectedVersion(t *testing.T) {
+	t.Parallel()
 	root, _ := releasePaths(t)
 	binary := filepath.Join(t.TempDir(), "workbook")
 	build := exec.Command(
@@ -277,6 +286,7 @@ func TestCompiledBinaryReportsLinkerInjectedVersion(t *testing.T) {
 }
 
 func TestReleaseScriptRejectsUnsafeVersionsBeforeCreatingArtifacts(t *testing.T) {
+	t.Parallel()
 	root, script := releasePaths(t)
 	for _, version := range []string{
 		"v0.1.0",
@@ -307,20 +317,96 @@ func TestReleaseScriptRejectsUnsafeVersionsBeforeCreatingArtifacts(t *testing.T)
 	}
 }
 
-func TestReleaseScriptCreatesVerifiedPlatformArchives(t *testing.T) {
-	// Production mutation: building only darwin archives leaves the Homebrew
-	// formula pointing at Linux downloads that were never published.
+// One test makes both claims about the release script's output so that the
+// suite runs the script twice rather than three times.
+func TestReleaseScriptProducesVerifiedDeterministicArchives(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
-		t.Skip("cross-compiles four platform archives; skipped in -short mode")
+		t.Skip("runs the release script twice against empty build caches; skipped in -short mode")
 	}
 	root, script := releasePaths(t)
-	outputDirectory := t.TempDir()
-	command := exec.Command(script, "0.1.0", outputDirectory)
-	command.Dir = root
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("release script: %v\n%s", err, output)
+	firstOutputDirectory := t.TempDir()
+	secondOutputDirectory := t.TempDir()
+	hostileToolDirectory := t.TempDir()
+	for _, name := range []string{"gzip", "tar", "touch"} {
+		path := filepath.Join(hostileToolDirectory, name)
+		testenv.WriteExecutable(t, path, []byte("#!/bin/sh\nexit 91\n"))
+	}
+	// The disjoint empty GOCACHEs are the point of this test: a shared or warm
+	// cache would let the second build return byte-identical artifacts through
+	// cache hits instead of proving the build is reproducible from scratch.
+	// GOCACHEPROG must be cleared for the same reason, since it overrides the
+	// on-disk GOCACHE with one external store both runs would share, and GOFLAGS
+	// so ambient flags cannot alter what either build compiles.
+	environments := [][]string{
+		environmentWith(os.Environ(),
+			"GOCACHE="+filepath.Join(t.TempDir(), "gocache"),
+			"GOCACHEPROG=",
+			"GOFLAGS=",
+			"TZ=America/Detroit",
+			"SOURCE_DATE_EPOCH=1712345678",
+		),
+		environmentWith(os.Environ(),
+			"GOCACHE="+filepath.Join(t.TempDir(), "gocache"),
+			"GOCACHEPROG=",
+			"GOFLAGS=",
+			"TZ=Asia/Tokyo",
+			"SOURCE_DATE_EPOCH=946684800",
+			"PATH="+hostileToolDirectory+string(os.PathListSeparator)+os.Getenv("PATH"),
+		),
+	}
+	// The runs share no cache, output, or temporary directory, so neither has
+	// anything of the other's to wait for.
+	var runs sync.WaitGroup
+	for index, outputDirectory := range []string{firstOutputDirectory, secondOutputDirectory} {
+		runs.Go(func() {
+			command := exec.Command(script, "0.1.0", outputDirectory)
+			command.Dir = root
+			command.Env = environments[index]
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Errorf("release script run %d: %v\n%s", index+1, err, output)
+			}
+		})
+	}
+	runs.Wait()
+	if t.Failed() {
+		t.FailNow()
 	}
 
+	t.Run("verified platform archives", func(t *testing.T) {
+		// Production mutation: building only darwin archives leaves the Homebrew
+		// formula pointing at Linux downloads that were never published.
+		assertVerifiedReleaseOutput(t, firstOutputDirectory)
+	})
+
+	t.Run("deterministic artifacts", func(t *testing.T) {
+		for _, name := range []string{
+			"workbook_0.1.0_darwin_amd64.tar.gz",
+			"workbook_0.1.0_darwin_arm64.tar.gz",
+			"workbook_0.1.0_linux_amd64.tar.gz",
+			"workbook_0.1.0_linux_arm64.tar.gz",
+			"checksums.txt",
+		} {
+			first, err := os.ReadFile(filepath.Join(firstOutputDirectory, name))
+			if err != nil {
+				t.Fatalf("read first %s: %v", name, err)
+			}
+			second, err := os.ReadFile(filepath.Join(secondOutputDirectory, name))
+			if err != nil {
+				t.Fatalf("read second %s: %v", name, err)
+			}
+			if !bytes.Equal(first, second) {
+				t.Fatalf("release artifact %s differs between identical builds", name)
+			}
+		}
+	})
+}
+
+// assertVerifiedReleaseOutput checks that a 0.1.0 release directory holds
+// exactly the four platform archives, each containing only the executable, and a
+// checksums.txt that matches them.
+func assertVerifiedReleaseOutput(t *testing.T, outputDirectory string) {
+	t.Helper()
 	archiveNames := []string{
 		"workbook_0.1.0_darwin_arm64.tar.gz",
 		"workbook_0.1.0_darwin_amd64.tar.gz",
@@ -364,71 +450,6 @@ func TestReleaseScriptCreatesVerifiedPlatformArchives(t *testing.T) {
 	}
 	if string(checksums) != wantChecksums.String() {
 		t.Fatalf("checksums.txt = %q, want %q", checksums, wantChecksums.String())
-	}
-}
-
-func TestReleaseScriptProducesDeterministicArtifacts(t *testing.T) {
-	if testing.Short() {
-		t.Skip("runs the release script twice against empty build caches; skipped in -short mode")
-	}
-	root, script := releasePaths(t)
-	firstOutputDirectory := t.TempDir()
-	secondOutputDirectory := t.TempDir()
-	hostileToolDirectory := t.TempDir()
-	for _, name := range []string{"gzip", "tar", "touch"} {
-		path := filepath.Join(hostileToolDirectory, name)
-		testenv.WriteExecutable(t, path, []byte("#!/bin/sh\nexit 91\n"))
-	}
-	// The disjoint empty GOCACHEs are the point of this test: a shared or warm
-	// cache would let the second build return byte-identical artifacts through
-	// cache hits instead of proving the build is reproducible from scratch.
-	// GOCACHEPROG must be cleared for the same reason, since it overrides the
-	// on-disk GOCACHE with one external store both runs would share, and GOFLAGS
-	// so ambient flags cannot alter what either build compiles.
-	environments := [][]string{
-		environmentWith(os.Environ(),
-			"GOCACHE="+filepath.Join(t.TempDir(), "gocache"),
-			"GOCACHEPROG=",
-			"GOFLAGS=",
-			"TZ=America/Detroit",
-			"SOURCE_DATE_EPOCH=1712345678",
-		),
-		environmentWith(os.Environ(),
-			"GOCACHE="+filepath.Join(t.TempDir(), "gocache"),
-			"GOCACHEPROG=",
-			"GOFLAGS=",
-			"TZ=Asia/Tokyo",
-			"SOURCE_DATE_EPOCH=946684800",
-			"PATH="+hostileToolDirectory+string(os.PathListSeparator)+os.Getenv("PATH"),
-		),
-	}
-	for index, outputDirectory := range []string{firstOutputDirectory, secondOutputDirectory} {
-		command := exec.Command(script, "0.1.0", outputDirectory)
-		command.Dir = root
-		command.Env = environments[index]
-		if output, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("release script: %v\n%s", err, output)
-		}
-	}
-
-	for _, name := range []string{
-		"workbook_0.1.0_darwin_amd64.tar.gz",
-		"workbook_0.1.0_darwin_arm64.tar.gz",
-		"workbook_0.1.0_linux_amd64.tar.gz",
-		"workbook_0.1.0_linux_arm64.tar.gz",
-		"checksums.txt",
-	} {
-		first, err := os.ReadFile(filepath.Join(firstOutputDirectory, name))
-		if err != nil {
-			t.Fatalf("read first %s: %v", name, err)
-		}
-		second, err := os.ReadFile(filepath.Join(secondOutputDirectory, name))
-		if err != nil {
-			t.Fatalf("read second %s: %v", name, err)
-		}
-		if !bytes.Equal(first, second) {
-			t.Fatalf("release artifact %s differs between identical builds", name)
-		}
 	}
 }
 
@@ -496,6 +517,7 @@ func releasePaths(t *testing.T) (string, string) {
 }
 
 func TestRenderFormulaInstallsShellCompletionsFromTheInstalledBinary(t *testing.T) {
+	t.Parallel()
 	// Production mutation: generating the completions outside `def install`, or
 	// before the binary is in place, leaves a Homebrew install with no
 	// completions and nothing saying so — `brew install` would still succeed.
@@ -517,6 +539,7 @@ func TestRenderFormulaInstallsShellCompletionsFromTheInstalledBinary(t *testing.
 }
 
 func TestRenderFormulaDirectsUpgradersToRerunSetup(t *testing.T) {
+	t.Parallel()
 	// Production mutation: shipping a formula without caveats would leave a
 	// `brew upgrade` silent about the per-project refresh Homebrew cannot do.
 	formula, err := release.RenderFormula("0.2.0", "dgoings/workbook", fixtureArchives())
