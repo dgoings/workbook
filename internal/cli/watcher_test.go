@@ -775,7 +775,7 @@ func startCLIWatcher(t *testing.T, repository, interval string) *watcherOutput {
 		}
 	})
 
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(watcherSettleTimeout)
 	for time.Now().Before(deadline) {
 		if strings.Contains(output.String(), syncloop.ReadyPrefix) {
 			break
@@ -783,21 +783,39 @@ func startCLIWatcher(t *testing.T, repository, interval string) *watcherOutput {
 		time.Sleep(5 * time.Millisecond)
 	}
 	if !strings.Contains(output.String(), syncloop.ReadyPrefix) {
-		t.Fatalf("watcher never reported readiness; wrote %q", output.String())
+		t.Fatalf("watcher never reported readiness within %v; wrote %q", watcherSettleTimeout, output.String())
 	}
 
 	// Readiness means bound and listening, which is deliberately not the same
 	// as trustworthy: until the opening synchronization lands, a mutation
 	// correctly refuses to defer. Tests want the settled state.
+	//
+	// The opening synchronization gets a hang guard of its own rather than
+	// what readiness left of a shared one, which on a loaded machine could be
+	// nothing. A failed one is reported at once with the watcher's error: the
+	// tests run hour-long intervals, so the watcher would not try again before
+	// any deadline.
+	deadline = time.Now().Add(watcherSettleTimeout)
+	var status watcherStatusResult
 	for time.Now().Before(deadline) {
-		if watcherStatus(t, repository).LastSyncOK {
+		status = watcherStatus(t, repository)
+		if status.LastSyncOK {
 			return output
+		}
+		if status.LastError != "" {
+			t.Fatalf("watcher's opening synchronization failed: %s; wrote %q", status.LastError, output.String())
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	t.Fatalf("watcher never completed a synchronization; wrote %q", output.String())
+	t.Fatalf("watcher never completed a synchronization within %v; status %+v; wrote %q",
+		watcherSettleTimeout, status, output.String())
 	return nil
 }
+
+// watcherSettleTimeout is a hang guard, not a stopwatch: on a quiet machine
+// readiness and the opening synchronization each take well under a second, and
+// a loaded run of the whole package is many times slower than that.
+const watcherSettleTimeout = 60 * time.Second
 
 func watcherStatus(t *testing.T, repository string) watcherStatusResult {
 	t.Helper()
