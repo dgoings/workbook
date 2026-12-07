@@ -36,6 +36,43 @@ import (
 // asserted holds for every interleaving, so a slow machine only lowers how
 // many races happen, never whether the test passes.
 
+// TestServeRaces runs every race on the board one after another, inside one
+// parallel test.
+//
+// Each race is a load generator: sixteen request streams at once, each request
+// starting Git several times, so one race is some 3,500 to 5,000 Git processes.
+// As separate parallel tests they were paused and resumed in this file's
+// order, so on a CI runner whose -parallel is its three cores they took all
+// three of the package's slots together, 48 request streams sharing three
+// cores. Each then ran in a third of the machine or less, and a race's own
+// serial setup — 32 creates one after another — crawled behind the other
+// races' streams: on macos-15 the mixed race took 22s when it ran beside no
+// other race and 202s, or 393s beside a cold release build too, when it ran
+// beside two. The Git work did not grow with the overlap (12,358 processes
+// for three races together against 12,545 for the three alone), and no
+// request was refused, so the time was the machine being shared, not a retry.
+//
+// One race at a time leaves the other parallel slots to the rest of the
+// package and makes each race's time its own work under whatever else the
+// machine is running, rather than that times how many races it met.
+func TestServeRaces(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"SimultaneousCreatesAreWrittenOrRefusedRetryably", raceSimultaneousCreatesAreWrittenOrRefusedRetryably},
+		{"SimultaneousEditsToDifferentTasksAreWrittenOrRefusedRetryably", raceSimultaneousEditsToDifferentTasksAreWrittenOrRefusedRetryably},
+		{"SimultaneousEditsToOneTaskAreWrittenOrRefusedAsStale", raceSimultaneousEditsToOneTaskAreWrittenOrRefusedAsStale},
+		{"MixedSimultaneousReadsAndWritesAreAnswered", raceMixedSimultaneousReadsAndWritesAreAnswered},
+		{"BoardAndCommandLineProcessesShareOneCache", raceBoardAndCommandLineProcessesShareOneCache},
+		{"BoardRacesItsOwnBackgroundSynchronization", raceBoardRacesItsOwnBackgroundSynchronization},
+		{"BoardsInTwoWorktreesShareOneCache", raceBoardsInTwoWorktreesShareOneCache},
+	} {
+		t.Run(test.name, test.run)
+	}
+}
+
 // raceWorkers is how many requests are in flight at once.
 const raceWorkers = 16
 
@@ -342,8 +379,7 @@ func createTasks(t *testing.T, base string, count int) []core.Task {
 // Two hundred and forty creates, sixteen at a time. Each create reads the
 // board to rank the new card before it writes, and every one of those reads
 // finds the cache moved by the others.
-func TestServeSimultaneousCreatesAreWrittenOrRefusedRetryably(t *testing.T) {
-	t.Parallel()
+func raceSimultaneousCreatesAreWrittenOrRefusedRetryably(t *testing.T) {
 	repository := initializedRepository(t)
 	base := "http://" + startServeBoard(t, repository)
 
@@ -368,8 +404,7 @@ func TestServeSimultaneousCreatesAreWrittenOrRefusedRetryably(t *testing.T) {
 // other stream's writes. No two requests touch the same task, so no edit has a
 // reason to be refused, every read is answered, and each task ends at its
 // stream's last edit with exactly its stream's edits in its history.
-func TestServeSimultaneousEditsToDifferentTasksAreWrittenOrRefusedRetryably(t *testing.T) {
-	t.Parallel()
+func raceSimultaneousEditsToDifferentTasksAreWrittenOrRefusedRetryably(t *testing.T) {
 	repository := initializedRepository(t)
 	base := "http://" + startServeBoard(t, repository)
 	tasks := createTasks(t, base, 32)
@@ -439,8 +474,7 @@ func TestServeSimultaneousEditsToDifferentTasksAreWrittenOrRefusedRetryably(t *t
 // ref, which is the board's stale-write answer today; none may be answered
 // anything else, every read is answered, and the edits that won are the whole
 // of the task's history after its creation, each written on the head it named.
-func TestServeSimultaneousEditsToOneTaskAreWrittenOrRefusedAsStale(t *testing.T) {
-	t.Parallel()
+func raceSimultaneousEditsToOneTaskAreWrittenOrRefusedAsStale(t *testing.T) {
 	repository := initializedRepository(t)
 	base := "http://" + startServeBoard(t, repository)
 	task := createTasks(t, base, 1)[0]
@@ -478,8 +512,7 @@ func TestServeSimultaneousEditsToOneTaskAreWrittenOrRefusedAsStale(t *testing.T)
 // Reads of every kind the board serves — the page, the task list, a task's
 // detail and its history — mixed with creates and edits, sixteen at a time.
 // Every read is answered, whatever the writes beside it are doing.
-func TestServeMixedSimultaneousReadsAndWritesAreAnswered(t *testing.T) {
-	t.Parallel()
+func raceMixedSimultaneousReadsAndWritesAreAnswered(t *testing.T) {
 	repository := initializedRepository(t)
 	base := "http://" + startServeBoard(t, repository)
 	tasks := createTasks(t, base, 32)
@@ -570,8 +603,7 @@ func runBinaryOutcome(binary, repository string, args ...string) (int, string, s
 // each has its own SQLite connections to the one cache the repository's
 // worktrees share, and only separate processes share nothing else. The
 // command line's creates and lists race the board's creates and lists.
-func TestServeAndCommandLineProcessesShareOneCache(t *testing.T) {
-	t.Parallel()
+func raceBoardAndCommandLineProcessesShareOneCache(t *testing.T) {
 	binary := buildWorkbookBinary(t)
 	repository := initializedRepository(t)
 	base := "http://" + startServeBoard(t, repository)
@@ -619,8 +651,7 @@ func TestServeAndCommandLineProcessesShareOneCache(t *testing.T) {
 // while the board is answering requests. Each synchronization refreshes the
 // same cache the requests are refreshing; the board's synchronization state,
 // which reports the last refresh's failure, is read throughout.
-func TestServeRacesItsOwnBackgroundSynchronization(t *testing.T) {
-	t.Parallel()
+func raceBoardRacesItsOwnBackgroundSynchronization(t *testing.T) {
 	board, other := cliSyncRepositories(t)
 	base := "http://" + startServeBoard(t, board)
 
@@ -713,8 +744,7 @@ func TestServeRacesItsOwnBackgroundSynchronization(t *testing.T) {
 // Two worktrees of one repository share one cache under the common Git
 // directory, and here each has a board of its own. Creates and reads go to
 // both boards at once, and both end up listing every task either wrote.
-func TestServeBoardsInTwoWorktreesShareOneCache(t *testing.T) {
-	t.Parallel()
+func raceBoardsInTwoWorktreesShareOneCache(t *testing.T) {
 	repository := initializedRepository(t)
 	gitOutput(t, repository, "add", ".workbook/config.json")
 	gitOutput(t, repository, "commit", "--quiet", "-m", "Initialize Workbook")

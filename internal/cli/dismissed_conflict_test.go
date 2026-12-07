@@ -19,6 +19,17 @@ import (
 // watcher, parks this clone's edit and holds the conflict for the next
 // command. It returns the checkout, the board's address, the task, and the
 // set-aside edit the board shows.
+//
+// It returns only once the watcher's round that recorded the conflict has
+// finished and published a successful synchronization. The conflict is
+// announced, and the board shows the parked edit, while that round is still
+// running — pruning, expiring and refreshing the projection — and until it
+// publishes, a watcher that has never finished a round is not one a command
+// trusts. A command run in that window takes the inline path, which by design
+// neither reads nor acknowledges what the watcher holds, so the watcher kept
+// the conflict until its next round. On macOS CI, where that tail is slow,
+// the dismissal test read the watcher in that window and found the conflict
+// still held.
 func boardSetAsideConflict(t *testing.T) (string, string, string, core.SetAsideEdit) {
 	t.Helper()
 	first, second := cliSyncRepositories(t)
@@ -42,7 +53,7 @@ func boardSetAsideConflict(t *testing.T) (string, string, string, core.SetAsideE
 		// The parked ref is written before the loop records the conflict,
 		// which it announces once it holds it, so both are waited for.
 		edits := boardSetAsideEdits(t, address, task.ID)
-		if len(edits) > 0 && strings.Contains(output.String(), "conflict on "+task.ID) {
+		if len(edits) > 0 && strings.Contains(output.String(), "conflict on "+task.ID) && watcherHoldsAfterASync(t, second, task.ID) {
 			return second, address, task.ID, edits[0]
 		}
 		if time.Now().After(deadline) {
@@ -50,6 +61,23 @@ func boardSetAsideConflict(t *testing.T) (string, string, string, core.SetAsideE
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// watcherHoldsAfterASync reports whether the watcher's last synchronization
+// succeeded and it holds a conflict on taskID: the state in which a command
+// hands its synchronization to the watcher and reads what it holds.
+func watcherHoldsAfterASync(t *testing.T, repository, taskID string) bool {
+	t.Helper()
+	status := watcherStatus(t, repository)
+	if !status.Running || !status.LastSyncOK {
+		return false
+	}
+	for _, conflict := range status.Conflicts {
+		if conflict.TaskID == taskID {
+			return true
+		}
+	}
+	return false
 }
 
 func boardSetAsideEdits(t *testing.T, address, taskID string) []core.SetAsideEdit {
@@ -98,7 +126,7 @@ func TestCLIEditProceedsAfterTheSetAsideEditIsDismissedOnTheBoard(t *testing.T) 
 		t.Fatalf("update after the dismissal = code %d, stdout %q, stderr %q, want it to proceed", code, stdout, stderr)
 	}
 	if status := watcherStatus(t, repository); len(status.Conflicts) != 0 {
-		t.Fatalf("the watcher still holds %#v after the dismissal", status.Conflicts)
+		t.Fatalf("the watcher still holds %#v after the dismissal; update wrote %s", status.Conflicts, stdout)
 	}
 }
 

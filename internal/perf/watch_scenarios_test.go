@@ -210,8 +210,18 @@ func TestRunWatcherSteadyStatePropagatesObservationFailures(t *testing.T) {
 // skips, and every other live-process test in this package runs under it;
 // hiding the one test that distinguishes a real daemon from a mock would leave
 // `go test -short ./...` unable to catch a watcher observation that measures
-// nothing. Its two 1.5-second windows are the whole cost, against a package
-// that already spends minutes building fixtures.
+// nothing. Its two windows of at least 1.5 seconds are the whole cost, against
+// a package that already spends minutes building fixtures.
+//
+// The steady window stays open past its 1.5 seconds until the watcher has
+// started a scheduled synchronization inside it, bounded by a hang guard. A
+// fixed window made the comparison a race against load: at `-p 4 -parallel 8`
+// one synchronization took longer than the whole window, the steady window
+// counted only the shutdown synchronization, and the test failed with the
+// steady count equal to the idle control's. The idle control is then observed
+// for as long as the steady window actually ran, so it has had every chance to
+// synchronize on its own schedule and its one-hour interval is what keeps it
+// at the shutdown synchronization alone.
 func TestObserveWatcherWindowMeasuresARunningDaemon(t *testing.T) {
 	binary := buildWorkbookBinary(t)
 	root := filepath.Join(t.TempDir(), "fixture")
@@ -225,16 +235,18 @@ func TestObserveWatcherWindowMeasuresARunningDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	idle, err := observeWatcherWindow(context.Background(), watcherWindowSpec{
-		Binary: binary, Directory: fixture.Root, Name: watcherIdleWindow,
-		Interval: time.Hour, Window: 1500 * time.Millisecond, Timeout: 30 * time.Second,
+	steady, err := observeWatcherWindow(context.Background(), watcherWindowSpec{
+		Binary: binary, Directory: fixture.Root, Name: watcherSteadyWindow,
+		Interval: 250 * time.Millisecond, Window: 1500 * time.Millisecond, Timeout: 30 * time.Second,
+		MinSynchronizations: 1,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	steady, err := observeWatcherWindow(context.Background(), watcherWindowSpec{
-		Binary: binary, Directory: fixture.Root, Name: watcherSteadyWindow,
-		Interval: 250 * time.Millisecond, Window: 1500 * time.Millisecond, Timeout: 30 * time.Second,
+	idle, err := observeWatcherWindow(context.Background(), watcherWindowSpec{
+		Binary: binary, Directory: fixture.Root, Name: watcherIdleWindow,
+		Interval: time.Hour, Window: time.Duration(steady.ObservedMilliseconds * float64(time.Millisecond)),
+		Timeout: 30 * time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
