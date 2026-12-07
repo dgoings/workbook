@@ -3916,8 +3916,9 @@ the relic rows wait for the first relic read. A relic the cache cannot hold,
 one that is damaged or was written by a newer Workbook, is read from Git on
 every read, with the same answer and the same error as before the index
 existed. A relic read never fails because of the cache: if the cache cannot
-be built or read, as when a damaged task ref stops the rebuild, relic reads
-answer from Git.
+be built or read, as when a task ref names no task so the task refs cannot be
+listed, relic reads answer from Git. A damaged task does not stop the cache
+being built; see [A damaged task](#a-damaged-task).
 
 ### Links
 
@@ -4204,14 +4205,12 @@ listed without `targetRemoved` or `targetState`, and a
 `relic-link-targets-unread` warning says that links to removed tasks are not
 marked.
 
-`relic list --linked-to <task>` and `relic update --link <task>` read every
-task to find the one named, as a task command does, so one damaged task stops
-them with `corrupt-data` (exit `7`), even when the task named is healthy. The
-message names the damaged task and says to run `workbook validate`:
-
-```text
-workbook: cannot read the tasks: task WB-01M87F2Q3W1EM9RSFJ5V6DKQ7B is damaged (requested task object "90db16de6c0119c0c924c80d206b1e80bc3d2331^{tree}" is missing); run "workbook validate" to see what is wrong
-```
+`relic list --linked-to <task>` and `relic update --link <task>` answer for a
+healthy task when another task is damaged, as a task command does: a full task
+ID reads only that task, and `relic list --linked-to` warns `damaged-task`. A
+prefix the damaged task's ID matches, and the damaged task itself, are refused
+with `corrupt-data` (exit `7`), naming it and saying to run `workbook validate`.
+See [A damaged task](#a-damaged-task).
 
 **Retired relics.** `workbook show <task>` lists the links of retired relics and
 marks the relic or part `(retired)`; deleted relics are left out. In
@@ -8276,6 +8275,78 @@ rm -r "$(git rev-parse --git-common-dir)/workbook-archive"
 The user-global configuration, `$XDG_CONFIG_HOME/workbook/` or
 `~/.config/workbook/`, belongs to each person, not to the project, and
 the procedure leaves it alone.
+
+## A damaged task
+
+Workbook writes no damaged task. A task is damaged when something other than
+Workbook rewrites its ref or its stored documents, for example with
+`git update-ref`, so that its newest commit cannot be read as Workbook wrote
+it. One damaged task does not stop the reads of the others.
+
+The local index holds every other task and records the damaged one, with the
+head its ref named and why it could not be read. It reads that task again only
+when its ref moves, so putting the ref back, or fetching a sound copy, makes the
+task readable again on the next read, and the warning goes.
+
+These commands carry on without the damaged task, and warn:
+
+| Command | What it does |
+| --- | --- |
+| `list` | Lists every other task. |
+| `show <task>` | Shows a healthy task named by its full ID, or by a prefix the damaged task's ID does not match. |
+| `next`, `next --limit`, `next --claim` | Choose among the other tasks. |
+| `rebuild` | Rebuilds the index; `taskCount` counts the tasks it holds, not the damaged one. |
+| `relic list --linked-to <task>` | Lists the relics that link to a healthy task. |
+
+The warning is the same for each, one per damaged task. In text it is on
+standard error; with `--json` it is an entry in the envelope's `warnings`, with
+the code `damaged-task` and a `message` naming the task, why it cannot be read,
+and `workbook validate`:
+
+```text
+workbook: warning: task WB-01M87F2Q3W1EM9RSFJ5V6DKQ7B is damaged (requested task object "90db16de6c0119c0c924c80d206b1e80bc3d2331^{tree}" is missing) and was left out; run "workbook validate" to see what is wrong
+```
+
+```json
+{"format":"workbook.result","version":1,"command":"list","data":[...],"warnings":[{"code":"damaged-task","message":"task WB-01M87F2Q3W1EM9RSFJ5V6DKQ7B is damaged (requested task object \"90db16de6c0119c0c924c80d206b1e80bc3d2331^{tree}\" is missing) and was left out; run \"workbook validate\" to see what is wrong"}]}
+```
+
+A full task ID, in any case, is looked up from that task's own ref and reads no
+other task, so it answers whatever else is damaged. For the same reason
+`show` and `relic list --linked-to` given a full ID warn about the damage the
+index has already recorded: any read that lists the tasks, such as `list` or
+`next`, records it, and so does the rebuild a missing cache gets. A command that changes a
+healthy task named by its full ID, such as `update`, `delete`, `restore`, or
+`relic update --link`, reads only that task and records the change without a
+warning.
+
+These still refuse with `corrupt-data` (exit `7`), naming the damaged task and
+saying to run `workbook validate`:
+
+- Anything that reads or changes the damaged task itself, such as
+  `show <damaged>` or `update <damaged>`:
+
+  ```text
+  workbook: task WB-01M87F2Q3W1EM9RSFJ5V6DKQ7B is damaged (requested task object "90db16de6c0119c0c924c80d206b1e80bc3d2331^{tree}" is missing); run "workbook validate" to see what is wrong
+  ```
+
+- A prefix the damaged task's ID matches, even when a healthy task's ID matches
+  it too, in every command that takes a task ID or prefix, so a prefix never
+  resolves to a task somebody may not have meant:
+
+  ```text
+  workbook: task ID prefix "WB-01M87F" matches task WB-01M87F2Q3W1EM9RSFJ5V6DKQ7B, which is damaged (requested task object "90db16de6c0119c0c924c80d206b1e80bc3d2331^{tree}" is missing); give another task's full ID, or run "workbook validate" to see what is wrong
+  ```
+
+- `compact`, with or without `--dry-run`, which chooses among every task and
+  rewrites history; `compact --relics` reads no task and is not affected.
+- `fetch`, `push`, `sync` and `move-tasks`, which check every local task ref
+  before they move any, as they did before.
+- `workbook validate`, which is the command that reports the damage in full and
+  exits `7`; see [Semantic history validation](#semantic-history-validation).
+
+The web board answers from the same index, so its task list and task pages
+leave the damaged task out too; it does not show the warning.
 
 ## Semantic history validation
 

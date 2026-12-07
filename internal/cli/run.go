@@ -845,6 +845,11 @@ func runList(ctx context.Context, args []string, cwd string, stdout, stderr io.W
 	}
 	warnings := append(statusFilterWarnings(service, filter), priorityFilterWarnings(service, filter)...)
 	warnings = append(warnings, newerWriterWarnings(tasks)...)
+	damaged, err := damagedTaskWarnings(ctx, service.Reader, service.Config)
+	if err != nil {
+		return err
+	}
+	warnings = append(warnings, damaged...)
 	if *jsonMode {
 		writeResultWithWarnings(stdout, "list", tasks, warnings)
 	} else {
@@ -988,6 +993,11 @@ func runShow(ctx context.Context, args []string, cwd string, stdout, stderr io.W
 	}
 	detail.Relics = relics
 	warnings = append(warnings, relicWarnings...)
+	damaged, err := damagedTaskWarnings(ctx, service.Reader, service.Config)
+	if err != nil {
+		return err
+	}
+	warnings = append(warnings, damaged...)
 	if *jsonMode {
 		writeResultWithWarnings(stdout, "show", detail, warnings)
 	} else {
@@ -1593,6 +1603,11 @@ func runNext(ctx context.Context, args []string, cwd string, stdout, stderr io.W
 	// the claim contract's other half: an agent that asks what to do after
 	// losing a push race learns here that the task it claimed is shared.
 	warnings = append(warnings, reconciledSharingWarnings(ctx, session.service, session.fetched, "")...)
+	damaged, err := damagedTaskWarnings(ctx, session.service.Reader, session.config)
+	if err != nil {
+		return err
+	}
+	warnings = append(warnings, damaged...)
 	if *jsonMode {
 		writeSyncedResult(stdout, "next", task, &session.report, session.conflicts, warnings)
 		return nil
@@ -1642,6 +1657,11 @@ func writeNextCandidates(
 		}
 	}
 	warnings = append(warnings, reconciledSharingWarnings(ctx, session.service, session.fetched, "")...)
+	damaged, err := damagedTaskWarnings(ctx, session.service.Reader, session.config)
+	if err != nil {
+		return err
+	}
+	warnings = append(warnings, damaged...)
 	document := nextCandidatesDocument{Tasks: offered, Eligible: len(candidates)}
 	if jsonMode {
 		writeSyncedResult(stdout, "next", document, &session.report, session.conflicts, warnings)
@@ -1754,6 +1774,11 @@ func runNextClaim(
 	if chosen != nil {
 		result.Warnings = append(result.Warnings, newerWriterTaskWarnings(*chosen)...)
 	}
+	// The claim is recorded by now, so damage it could not report is left
+	// unsaid rather than turned into a failure of a claim that succeeded.
+	if damaged, err := damagedTaskWarnings(ctx, session.service.Reader, session.config); err == nil {
+		result.Warnings = append(result.Warnings, damaged...)
+	}
 	writeMutationResult(stdout, stderr, "next", result, &session.report, session.conflicts, jsonMode)
 	return nil
 }
@@ -1817,8 +1842,12 @@ func runRebuild(ctx context.Context, args []string, cwd string, stdout, stderr i
 		result.UnindexedRelics = append(result.UnindexedRelics,
 			unindexedRelic{ID: relic.ID, Category: core.CategoryOf(relic.Err), Reason: reason})
 	}
+	warnings, err := damagedTaskWarnings(ctx, store, config)
+	if err != nil {
+		return err
+	}
 	if *jsonMode {
-		writeResult(stdout, "rebuild", result)
+		writeResultWithWarnings(stdout, "rebuild", result, warnings)
 		return nil
 	}
 	fmt.Fprintf(stdout, "Rebuilt %d task(s) and %d relic(s) at %s.\n", result.TaskCount, result.RelicCount, result.CachePath)
@@ -1828,6 +1857,7 @@ func runRebuild(ctx context.Context, args []string, cwd string, stdout, stderr i
 			fmt.Fprintf(stdout, "\t%s\t%s\n", singleLine(relic.ID), relic.Reason)
 		}
 	}
+	writeWarnings(stderr, warnings)
 	return nil
 }
 

@@ -1,6 +1,12 @@
 package projection
 
-// schemaVersion is bumped to 17 because an operation row now keeps its pack's
+// schemaVersion is bumped to 18 because the cache now records each task whose
+// tip could not be read, with the reason, in damaged_tasks, and holds every
+// other task beside it. A version 17 cache has no such table, and a build
+// that rebuilt one with a damaged task stopped instead, so it is discarded and
+// Git read again.
+//
+// Version 17 was bumped because an operation row now keeps its pack's
 // version in pack_version, so a chain rebuilt from the rows carries the
 // version Git stored rather than the one this build writes. A version 16 cache
 // has no column for it, so it is discarded and Git read again.
@@ -101,7 +107,7 @@ package projection
 // checkpoint and every recorded pack, where a missing column reads as
 // generation zero — a claim rather than an absence, and the one claim that must
 // never be made wrongly.
-const schemaVersion = "17"
+const schemaVersion = "18"
 
 const schema = `
 CREATE TABLE projection_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -137,6 +143,9 @@ CREATE TABLE operations (
 );
 CREATE INDEX operations_by_chain ON operations (task_id, chain_index, pack_index);
 CREATE INDEX operations_by_commit ON operations (task_id, commit_id);
+CREATE TABLE damaged_tasks (
+  task_id TEXT PRIMARY KEY, head TEXT NOT NULL, reason TEXT NOT NULL
+);
 CREATE TABLE relics (
   relic_id TEXT PRIMARY KEY, head TEXT NOT NULL, project_id TEXT NOT NULL,
   state_version INTEGER NOT NULL, min_reader INTEGER NOT NULL,

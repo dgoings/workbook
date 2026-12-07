@@ -530,7 +530,8 @@ func TestUnresolvedStatusRecovery(t *testing.T) {
 	// The refusal is about the stored document rather than about the status the
 	// caller supplied, which is the whole distinction: nothing got as far as
 	// asking whether `backlog` is a member.
-	assertJSONError(t, stderr, core.CategoryCorruptData, "task state contains an invalid task")
+	assertJSONError(t, stderr, core.CategoryCorruptData, "task "+stranded.ID+" is damaged (task state contains an invalid task: "+
+		"status \"Not A Token\" must be lowercase letters and digits separated by single hyphens); run \"workbook validate\" to see what is wrong")
 
 	// And a corrupt field that has nothing to do with the status reads the same
 	// way, so the verdict is about the data rather than about this one field.
@@ -562,7 +563,8 @@ func TestUnresolvedStatusRecovery(t *testing.T) {
 	// message, and choosing a tamper that is not a priority token at all
 	// rather than merely an unrecognized one, is what keeps this leg about
 	// the field being malformed rather than about either of those.
-	assertJSONError(t, stderr, core.CategoryCorruptData, "task state contains an invalid task")
+	assertJSONError(t, stderr, core.CategoryCorruptData, "task "+second.ID+" is damaged (task state contains an invalid task: "+
+		"priority \"Not A Priority\" must be lowercase letters and digits separated by single hyphens); run \"workbook validate\" to see what is wrong")
 }
 
 // headOperationPack decodes the operation pack a task's newest commit carries,

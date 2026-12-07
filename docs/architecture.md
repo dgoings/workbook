@@ -2253,6 +2253,45 @@ dates, which has no column for one, is such a cache: the first command run by
 this build replaces it, with no step for anyone to take. With
 `--json`, the normal result envelope contains `taskCount` and `cachePath`.
 
+A task whose newest commit cannot be read as Workbook wrote it — its ref or its
+documents rewritten by something other than Workbook — does not stop a rebuild
+or a refresh. Its tip is set aside as damaged: a `damaged_tasks` table records
+the task ID, the head its ref named and the reason, and the task has no row in
+the task tables. Every other task is projected beside it. A tip batch that
+fails on one task is read again without that task, so a checkout with no damage
+reads one batch as before and one with k damaged tasks reads k more. Only an
+unreadable tip is damage. A refresh that finds a readable tip whose head
+advance it cannot prove, such as one whose projected head Git pruned or whose
+history generation changed without a proven compaction, still fails and says
+to run `workbook rebuild`, as before: that is the cache's state, not the
+task's, and a rebuild reads tips alone. A refresh reads a damaged task again
+only when its ref names another head; a task that then reads cleanly, or is
+written, loses its record, and so does a damaged task whose ref is gone.
+Schema version 18 added the table.
+
+```text
+refs:   WB-A -> c7 (sound)   WB-B -> blob (rewritten by hand)   WB-C -> c3
+tasks:          WB-A @ c7                                        WB-C @ c3
+damaged_tasks:                 WB-B @ blob "requested task object ... is missing"
+```
+
+Reads answer from the rows and give a `damaged-task` warning per record, as
+the table holds it after their own refresh; a read of one task by its full ID
+lists no other ref, so it reports what earlier reads recorded;
+`workbook validate` stays the command that fails on the damage, and the
+synchronization commands still validate every local tip before they move one.
+Resolving a full task ID inspects that task's ref alone and reads no other
+task, in the index and in the Git reader alike. A prefix is matched against the
+projected task IDs and the damaged ones, and one that a damaged task matches is
+refused, naming it, whatever else it matches, so a prefix never resolves to a
+task somebody may not have meant. The Git reader matches a prefix against the
+ref names and reads only the tasks it matches, which is the same protection: a
+ref is named for the task its documents must carry. `workbook compact` refuses
+while the index holds a damaged task, because it chooses among every task. The
+damage this protects against is hand-edited data, so the design keeps to the
+smallest change that lets reads carry on: the record lives only in the
+disposable cache, and deleting the cache rebuilds it from the refs.
+
 An `operations` table alongside the task tables materializes each task's recorded
 operations for `workbook show --history`, `--compare`, and web
 `GET /api/tasks/<id>/history`. Its rows are keyed on
@@ -2399,9 +2438,10 @@ A relic the index cannot hold, damaged or written by a newer Workbook, gets
 no row, and any row it had is deleted, so a verdict is never cached. Such a
 relic is read from Git on every read, with the same answers and errors as
 without an index. A relic read never fails because of the index: when the
-pass cannot run, because a damaged task tip stops the rebuild a missing cache
-needs or because SQLite refuses the cache, the read answers every relic from
-Git. Relic mutations always read the relic from Git and never fold onto a
+pass cannot run, because the task refs cannot be listed for the rebuild a
+missing cache needs or because SQLite refuses the cache, the read answers every
+relic from Git. A damaged task tip does not stop that rebuild; the task is
+recorded as damaged, as described above. Relic mutations always read the relic from Git and never fold onto a
 cached row; they do not warm the index, so the next read reads that relic
 once.
 

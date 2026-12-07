@@ -143,30 +143,53 @@ func (r *Repository) Get(ctx context.Context, config core.ProjectConfig, taskID 
 }
 
 // Resolve returns a canonical full task ID for an unambiguous case-insensitive
-// prefix. Candidates are obtained from List so corrupt owned refs never hide
-// behind an otherwise matching result.
+// prefix.
+//
+// A full task ID is answered from its own ref, reading no other task, so a
+// damaged task elsewhere does not stop it. A prefix is matched against the
+// ref names, and every task it matches is read, so a damaged task never hides
+// behind a prefix that also matches a healthy one: such a prefix is refused,
+// naming the damaged task. A task ref is named for the task its documents
+// must carry, so a task the prefix does not match cannot be the one meant.
 func (r *Repository) Resolve(ctx context.Context, config core.ProjectConfig, prefix string) (string, error) {
 	if strings.TrimSpace(prefix) == "" {
 		return "", core.Errorf(core.CategoryValidation, "task ID prefix must not be blank")
 	}
-	snapshots, err := r.List(ctx, config)
+	if taskID := strings.ToUpper(prefix); core.ValidateTaskIDShape(taskID) == nil {
+		_, found, err := r.InspectTaskHead(ctx, config, taskID)
+		if err != nil && core.CategoryOf(err) != core.CategoryValidation {
+			return "", err
+		}
+		if err == nil && found {
+			return taskID, nil
+		}
+	}
+	heads, err := r.ListTaskHeads(ctx, config)
 	if err != nil {
 		return "", err
 	}
 
 	needle := strings.ToLower(prefix)
-	var matches []string
-	for _, snapshot := range snapshots {
-		id := snapshot.Operation.TaskID
-		if strings.HasPrefix(strings.ToLower(id), needle) {
-			matches = append(matches, id)
+	var matching []TaskHead
+	for _, head := range heads {
+		if strings.HasPrefix(strings.ToLower(head.TaskID), needle) {
+			matching = append(matching, head)
 		}
 	}
-	switch len(matches) {
+	if len(matching) > 0 {
+		if _, err := r.ReadTaskHeads(ctx, config, matching); err != nil {
+			var damaged *core.DamagedTaskError
+			if errors.As(err, &damaged) {
+				return "", core.DamagedPrefixRefusal(prefix, damaged.TaskID, err.Error())
+			}
+			return "", err
+		}
+	}
+	switch len(matching) {
 	case 0:
 		return "", core.Errorf(core.CategoryNotFound, "no task matches %q", prefix)
 	case 1:
-		return matches[0], nil
+		return matching[0].TaskID, nil
 	default:
 		return "", core.Errorf(core.CategoryValidation, "task ID prefix %q is ambiguous", prefix)
 	}

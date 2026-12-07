@@ -127,6 +127,12 @@ const WarningDocsRefresh = "docs-refresh-incomplete"
 // and will refuse to change it until it is upgraded.
 const WarningNewerWriter = "newer-writer"
 
+// WarningDamagedTask reports that a read answered without one task because
+// that task's tip could not be read: its ref or its stored documents were
+// rewritten by something other than Workbook. The message names the task and
+// the reason, and `workbook validate` is the command that reports it in full.
+const WarningDamagedTask = "damaged-task"
+
 // WarningAssignmentShared reports that an assignment this command recorded
 // landed beside somebody else's.
 //

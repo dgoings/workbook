@@ -229,6 +229,12 @@ func runCompact(ctx context.Context, args []string, cwd string, stdout, stderr i
 	if err := session.refreshConfiguration(ctx); err != nil {
 		return err
 	}
+	// Compaction chooses among every task, so it does not run past a damaged
+	// one, as reads do; dry runs included, which would list a choice made
+	// without it.
+	if err := refuseDamagedTasks(ctx, session.store, session.config, "compact"); err != nil {
+		return err
+	}
 	options.RequirePushed = session.report.Enabled && session.repository.HasTasksRemote(ctx)
 
 	service := session.service

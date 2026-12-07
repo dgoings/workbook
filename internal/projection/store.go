@@ -333,7 +333,7 @@ func (s *Store) rebuildLocked(ctx context.Context, withRelics bool) (int, error)
 		if err != nil {
 			return 0, err
 		}
-		temporary, err := s.buildTemporaryDatabase(ctx, heads, withRelics)
+		temporary, built, err := s.buildTemporaryDatabase(ctx, heads, withRelics)
 		if err != nil {
 			return 0, err
 		}
@@ -353,13 +353,13 @@ func (s *Store) rebuildLocked(ctx context.Context, withRelics bool) (int, error)
 		}
 		if adopted {
 			_ = os.Remove(temporary)
-			return len(heads), nil
+			return built, nil
 		}
 		if err := s.replaceAtomically(ctx, temporary); err != nil {
 			_ = os.Remove(temporary)
 			return 0, err
 		}
-		return len(heads), nil
+		return built, nil
 	}
 }
 
@@ -559,11 +559,26 @@ func (s *Store) Resolve(ctx context.Context, config core.ProjectConfig, prefix s
 	if strings.TrimSpace(prefix) == "" {
 		return "", core.Errorf(core.CategoryValidation, "task ID prefix must not be blank")
 	}
+	// A full task ID names one ref, so it is answered from that ref alone:
+	// no other task is read, and a damaged one cannot stop it. A ref that is
+	// itself damaged is refused by the read that follows.
+	if taskID, found, err := s.resolveFullID(ctx, prefix); err != nil || found {
+		return taskID, err
+	}
 	var matches []string
 	err := s.withActiveDatabase(ctx, func(ctx context.Context) error {
 		superseded, err := s.refreshActive(ctx)
 		if err != nil {
 			return err
+		}
+		// A prefix a damaged task's ID also matches is refused, so a prefix
+		// never resolves to one task when it may have meant the damaged one.
+		damaged, err := s.damagedMatching(ctx, prefix)
+		if err != nil {
+			return err
+		}
+		if len(damaged) > 0 {
+			return core.DamagedPrefixRefusal(prefix, damaged[0].TaskID, damaged[0].Reason)
 		}
 		rows, err := s.db.QueryContext(ctx, `SELECT task_id FROM tasks ORDER BY task_id`)
 		if err != nil {
@@ -906,6 +921,7 @@ func (s *Store) requiredSchemaExists(ctx context.Context) bool {
 		`SELECT task_id, dependency_id FROM task_dependencies LIMIT 0`,
 		`SELECT task_id, principal, label, creator, created_at FROM task_assignments LIMIT 0`,
 		`SELECT operation_id, task_id, commit_id, chain_index, pack_index, logical_clock, history_generation, min_reader, actor, wall_time, type, field, value, task_data, payload FROM operations LIMIT 0`,
+		`SELECT task_id, head, reason FROM damaged_tasks LIMIT 0`,
 		relicSchemaChecks[0], relicSchemaChecks[1], relicSchemaChecks[2], relicSchemaChecks[3],
 	} {
 		rows, err := s.db.QueryContext(ctx, query)
@@ -956,12 +972,17 @@ func (s *Store) getExactActive(ctx context.Context, taskID string) (core.Snapsho
 				headAdvance(cached, head),
 			})
 			if err != nil {
+				// A refused advance is the task's damage when its tip
+				// cannot be read either, and the cache's otherwise.
+				if _, tipErr := s.source.ReadTaskHeads(ctx, s.config, []gitstore.TaskHead{head}); namedDamage(taskID, tipErr) != tipErr {
+					return core.Snapshot{}, namedDamage(taskID, tipErr)
+				}
 				return core.Snapshot{}, err
 			}
 		}
 		snapshots, err := s.source.ReadTaskHeads(ctx, s.config, []gitstore.TaskHead{head})
 		if err != nil {
-			return core.Snapshot{}, err
+			return core.Snapshot{}, namedDamage(taskID, err)
 		}
 		if len(snapshots) != 1 {
 			return core.Snapshot{}, core.Errorf(core.CategoryCorruptData, "exact task read returned %d snapshots, want 1", len(snapshots))
@@ -1006,11 +1027,20 @@ func (s *Store) refreshChangedHeads(ctx context.Context, cached map[string]cache
 	for taskID, previous := range cached {
 		expectedHeads[taskID] = previous.head
 	}
+	// A task recorded as damaged is read again only once its ref names
+	// another head, so one damaged task costs a read once, not on every read.
+	recordedDamage, err := s.damagedTaskHeads(ctx)
+	if err != nil {
+		return nil, err
+	}
 	current := make(map[string]string, len(heads))
 	changed := make([]gitstore.TaskHead, 0)
 	advances := make([]gitstore.HeadAdvance, 0)
 	for _, head := range heads {
 		current[head.TaskID] = head.ObjectID
+		if damagedAt, damaged := recordedDamage[head.TaskID]; damaged && damagedAt == head.ObjectID {
+			continue
+		}
 		previous, found := cached[head.TaskID]
 		if !found || previous.head != head.ObjectID {
 			changed = append(changed, head)
@@ -1029,30 +1059,51 @@ func (s *Store) refreshChangedHeads(ctx context.Context, cached map[string]cache
 		sort.Strings(missing)
 		return nil, core.Errorf(core.CategoryCorruptData, "task %q ref disappeared after it was projected", missing[0])
 	}
-	if len(changed) == 0 {
+	// A damaged task whose ref is gone is no longer damaged. One whose ref
+	// moved is read again below, and its record is replaced by a new one or
+	// cleared when its row is written.
+	var cleared []string
+	for taskID := range recordedDamage {
+		if _, found := current[taskID]; !found {
+			cleared = append(cleared, taskID)
+		}
+	}
+	sort.Strings(cleared)
+	if len(changed) == 0 && len(cleared) == 0 {
 		return nil, nil
 	}
 
+	// Only a task whose tip cannot be read is set aside as damaged. A head
+	// advance refused for a readable tip, such as one whose projected head
+	// Git pruned, is the cache's to fix with a rebuild, and still fails the
+	// refresh as it always did, so the tips are read before the advances are
+	// checked and only the readable ones are checked.
+	readHeads, snapshots, damaged, err := s.readHealthyHeads(ctx, changed)
+	if err != nil {
+		return nil, err
+	}
+	if len(damaged) > 0 && len(advances) > 0 {
+		set := make(map[string]bool, len(damaged))
+		for _, task := range damaged {
+			set[task.TaskID] = true
+		}
+		readable := make([]gitstore.HeadAdvance, 0, len(advances))
+		for _, advance := range advances {
+			if !set[advance.Current.TaskID] {
+				readable = append(readable, advance)
+			}
+		}
+		advances = readable
+	}
 	var compactions map[string]struct{}
 	if len(advances) > 0 {
-		var err error
 		compactions, err = s.source.ValidateTaskHeadAdvancesWithCompactions(ctx, s.config, advances)
 		if err != nil {
 			return nil, err
 		}
 	}
-	snapshots, err := s.source.ReadTaskHeads(ctx, s.config, changed)
-	if err != nil {
-		return nil, err
-	}
-	if len(snapshots) != len(changed) {
-		return nil, core.Errorf(core.CategoryCorruptData, "task head batch returned %d snapshots, want %d", len(snapshots), len(changed))
-	}
 	for i, snapshot := range snapshots {
-		head := changed[i]
-		if err := validateReadSnapshot(head, snapshot); err != nil {
-			return nil, err
-		}
+		head := readHeads[i]
 		if previous, found := cached[head.TaskID]; found &&
 			snapshot.State.History.Generation != previous.historyGeneration {
 			if err := requireCompaction(compactions, head.TaskID); err != nil {
@@ -1060,15 +1111,19 @@ func (s *Store) refreshChangedHeads(ctx context.Context, cached map[string]cache
 			}
 		}
 	}
+	healthy := readHeads
 	// Comparing tips is complete for current state but blind to the
 	// intermediate commits an operation table needs: a fetch advancing a task
 	// twelve commits yields one new tip and eleven unread packs. Walking each
 	// changed task from its projected head to its new one reads exactly those.
-	chains, err := s.readOperationChains(ctx, changed, cached)
-	if err != nil {
-		return nil, err
+	var chains []gitstore.TaskOperationsResult
+	if len(healthy) > 0 {
+		chains, err = s.readOperationChains(ctx, healthy, cached)
+		if err != nil {
+			return nil, err
+		}
 	}
-	return s.applyChanges(ctx, expectedHeads, snapshots, chains)
+	return s.applyChanges(ctx, expectedHeads, snapshots, chains, damaged, cleared)
 }
 
 // readOperationChains walks every changed task from the head the projection
@@ -1248,6 +1303,9 @@ func (s *Store) advanceActive(
 			return advanceRefused, err
 		}
 	}
+	if err := clearDamage(ctx, transaction, snapshot.State.TaskID); err != nil {
+		return advanceRefused, err
+	}
 	if err := upsertSnapshot(ctx, transaction, snapshot); err != nil {
 		return advanceRefused, err
 	}
@@ -1318,6 +1376,7 @@ func replaceSnapshots(
 	db *sql.DB,
 	snapshots []core.Snapshot,
 	chains []gitstore.TaskOperationsResult,
+	damaged []DamagedTask,
 ) error {
 	transaction, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1326,9 +1385,12 @@ func replaceSnapshots(
 	defer transaction.Rollback()
 	if _, err := transaction.ExecContext(
 		ctx,
-		`DELETE FROM task_labels; DELETE FROM task_dependencies; DELETE FROM task_assignments; DELETE FROM operations; DELETE FROM tasks`,
+		`DELETE FROM task_labels; DELETE FROM task_dependencies; DELETE FROM task_assignments; DELETE FROM operations; DELETE FROM tasks; DELETE FROM damaged_tasks`,
 	); err != nil {
 		return cacheError("clear projection rebuild", err)
+	}
+	if err := recordDamage(ctx, transaction, damaged, nil); err != nil {
+		return err
 	}
 	for _, snapshot := range snapshots {
 		if err := upsertSnapshot(ctx, transaction, snapshot); err != nil {
@@ -1361,12 +1423,30 @@ func (s *Store) applyChanges(
 	expectedHeads map[string]string,
 	snapshots []core.Snapshot,
 	chains []gitstore.TaskOperationsResult,
+	damaged []DamagedTask,
+	cleared []string,
 ) (map[string]core.Snapshot, error) {
 	transaction, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, s.databaseError("begin projection refresh", err)
 	}
 	defer transaction.Rollback()
+	// A damage record replaces a task's row only while that row is still the
+	// one this refresh read, as a projected task does; a row somebody else
+	// moved in the meantime is theirs.
+	recorded := make([]DamagedTask, 0, len(damaged))
+	for _, task := range damaged {
+		actualHead, err := projectedHead(ctx, transaction, task.TaskID)
+		if err != nil {
+			return nil, err
+		}
+		if actualHead == expectedHeads[task.TaskID] {
+			recorded = append(recorded, task)
+		}
+	}
+	if err := recordDamage(ctx, transaction, recorded, cleared); err != nil {
+		return nil, err
+	}
 	byTaskID := make(map[string]gitstore.TaskOperationsResult, len(chains))
 	for _, chain := range chains {
 		byTaskID[chain.TaskID] = chain
@@ -1391,6 +1471,9 @@ func (s *Store) applyChanges(
 			continue
 		}
 		if err := deleteTask(ctx, transaction, taskID); err != nil {
+			return nil, err
+		}
+		if err := clearDamage(ctx, transaction, taskID); err != nil {
 			return nil, err
 		}
 		if err := upsertSnapshot(ctx, transaction, snapshot); err != nil {
@@ -1830,68 +1913,64 @@ func (s *Store) queryStrings(ctx context.Context, transaction *sql.Tx, query, ta
 	return values, nil
 }
 
-func (s *Store) buildTemporaryDatabase(ctx context.Context, heads []gitstore.TaskHead, withRelics bool) (string, error) {
+func (s *Store) buildTemporaryDatabase(ctx context.Context, heads []gitstore.TaskHead, withRelics bool) (string, int, error) {
 	temporary, err := os.CreateTemp(filepath.Dir(s.cachePath), "."+filepath.Base(s.cachePath)+"-*.tmp")
 	if err != nil {
-		return "", cacheError("create temporary projection cache", err)
+		return "", 0, cacheError("create temporary projection cache", err)
 	}
 	temporaryPath := temporary.Name()
 	if err := temporary.Close(); err != nil {
 		_ = os.Remove(temporaryPath)
-		return "", cacheError("close temporary projection cache", err)
+		return "", 0, cacheError("close temporary projection cache", err)
 	}
 
 	db, err := openDatabase(ctx, temporaryPath)
 	if err != nil {
 		_ = os.Remove(temporaryPath)
-		return "", err
+		return "", 0, err
 	}
 	defer func() {
 		_ = db.Close()
 	}()
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		_ = os.Remove(temporaryPath)
-		return "", cacheError("create temporary projection schema", err)
+		return "", 0, cacheError("create temporary projection schema", err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO projection_meta (key, value) VALUES ('schema_version', ?), ('project_id', ?)`, schemaVersion, s.config.ProjectID); err != nil {
 		_ = os.Remove(temporaryPath)
-		return "", cacheError("initialize temporary projection metadata", err)
+		return "", 0, cacheError("initialize temporary projection metadata", err)
 	}
 	var snapshots []core.Snapshot
 	var chains []gitstore.TaskOperationsResult
+	var damaged []DamagedTask
 	if len(heads) > 0 {
-		snapshots, err = s.source.ReadTaskHeads(ctx, s.config, heads)
+		// A task whose tip cannot be read is recorded as damaged, and every
+		// other task is built beside it.
+		var healthy []gitstore.TaskHead
+		healthy, snapshots, damaged, err = s.readHealthyHeads(ctx, heads)
 		if err != nil {
 			_ = os.Remove(temporaryPath)
-			return "", err
+			return "", 0, err
 		}
-		if len(snapshots) != len(heads) {
-			_ = os.Remove(temporaryPath)
-			return "", core.Errorf(core.CategoryCorruptData, "projection rebuild batch returned %d snapshots, want %d", len(snapshots), len(heads))
-		}
-		for i, snapshot := range snapshots {
-			if err := validateReadSnapshot(heads[i], snapshot); err != nil {
+		if len(healthy) > 0 {
+			chains, err = s.readOperationChains(ctx, healthy, nil)
+			if err != nil {
 				_ = os.Remove(temporaryPath)
-				return "", err
+				return "", 0, err
 			}
 		}
-		chains, err = s.readOperationChains(ctx, heads, nil)
-		if err != nil {
-			_ = os.Remove(temporaryPath)
-			return "", err
-		}
 	}
-	if err := replaceSnapshots(ctx, db, snapshots, chains); err != nil {
+	if err := replaceSnapshots(ctx, db, snapshots, chains, damaged); err != nil {
 		_ = os.Remove(temporaryPath)
-		return "", err
+		return "", 0, err
 	}
 	if withRelics {
 		if _, err := s.indexRelics(ctx, db, true); err != nil {
 			_ = os.Remove(temporaryPath)
-			return "", err
+			return "", 0, err
 		}
 	}
-	return temporaryPath, nil
+	return temporaryPath, len(snapshots), nil
 }
 
 func (s *Store) replaceAtomically(ctx context.Context, temporary string) error {

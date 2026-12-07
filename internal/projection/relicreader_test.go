@@ -285,16 +285,18 @@ func TestRelicReaderAnswersFromGitWhenTheRowMoves(t *testing.T) {
 	}
 }
 
-// damageTaskTip points a task's ref at a blob, so a task rebuild fails.
+// damageTaskTip adds a ref under the task namespace that names no task, so
+// the task refs cannot be listed and no index can be built. A task whose tip
+// alone is damaged no longer stops a build: the index records it as damaged
+// and holds the others.
 func damageTaskTip(t *testing.T, repository *gitstore.Repository, config core.ProjectConfig) {
 	t.Helper()
 	created := createTask(t, repository, config, "Damaged task")
-	blob := relicIndexGit(t, repository, []byte("not a commit\n"), "hash-object", "-w", "--stdin")
-	relicIndexGit(t, repository, nil, "update-ref", "refs/workbook/tasks/"+created.ID, blob)
+	relicIndexGit(t, repository, nil, "update-ref", "refs/workbook/tasks/"+config.Key+"-NOT-A-TASK", created.Head)
 }
 
-// A relic read on a cache that cannot be built, here because a task tip is
-// damaged, answers from Git exactly as a read without an index does. The
+// A relic read on a cache that cannot be built, here because the task refs
+// cannot be listed, answers from Git exactly as a read without an index does. The
 // damage is beside the relics, so no read of a relic that is itself sound
 // fails: a relic without links reads as it does with healthy tasks, and a
 // relic with links lists them unmarked with a warning that says why.

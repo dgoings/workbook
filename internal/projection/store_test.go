@@ -924,8 +924,11 @@ func TestStoreConcurrentReadsAndRebuilds(t *testing.T) {
 // It moved from ten to twelve when assignments arrived, which is the whole cost
 // of a new collection: one statement in the schema probe, one bulk read. It
 // moved to sixteen with the four relic tables, which a task List never reads
-// but the schema probe checks, one statement each.
-const listQueryCeiling = 16
+// but the schema probe checks, one statement each. It moved to eighteen with
+// the damaged-task table: one statement in the schema probe, and one read of
+// the recorded damage in every refresh, so a damaged task is not read again
+// until its ref moves.
+const listQueryCeiling = 18
 
 func TestListUsesBoundedSQLQueriesForManyTasks(t *testing.T) {
 	t.Parallel()

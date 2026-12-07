@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"io"
+	"strings"
 
 	"github.com/dgoings/workbook/internal/core"
 	"github.com/dgoings/workbook/internal/gitstore"
@@ -73,4 +74,47 @@ func (r indexedTaskReader) Resolve(ctx context.Context, config core.ProjectConfi
 		return r.repository.Resolve(ctx, config, prefix)
 	}
 	return taskID, err
+}
+
+// damagedTaskWarnings is one warning for each task the local index holds as
+// damaged, for a read that answered from the index without it. It reports
+// what the index recorded and lists no ref: a read that lists the tasks, such
+// as list or next, has just recorded any damage, and one that named a task by
+// its full ID deliberately read no other.
+//
+// A reader that is not the index, or an index that cannot be read, has
+// nothing to add: such a read answered from Git, which reads every task it
+// needs and refuses a damaged one.
+func damagedTaskWarnings(ctx context.Context, reader core.TaskReader, config core.ProjectConfig) ([]core.Warning, error) {
+	if indexed, ok := reader.(indexedTaskReader); ok {
+		reader = indexed.index
+	}
+	store, ok := reader.(*projection.Store)
+	if !ok {
+		return nil, nil
+	}
+	damaged, err := store.RecordedDamagedTasks(ctx, config)
+	if err != nil {
+		return nil, ctx.Err()
+	}
+	warnings := make([]core.Warning, 0, len(damaged))
+	for _, task := range damaged {
+		warnings = append(warnings, projection.DamagedTaskWarning(task))
+	}
+	return warnings, nil
+}
+
+// refuseDamagedTasks refuses a command that needs every task, such as
+// compact, when the local index holds one as damaged. Reads carry on without
+// a damaged task and warn; a command that selects among every task, or
+// rewrites history, must not act on a set with one missing.
+func refuseDamagedTasks(ctx context.Context, store *projection.Store, config core.ProjectConfig, command string) error {
+	damaged, err := store.DamagedTasks(ctx, config)
+	if err != nil || len(damaged) == 0 {
+		return err
+	}
+	task := damaged[0]
+	return core.Errorf(core.CategoryCorruptData,
+		"%s needs every task, and task %s is damaged (%s); run \"workbook validate\" to see what is wrong",
+		command, task.TaskID, strings.Join(strings.Fields(task.Reason), " "))
 }

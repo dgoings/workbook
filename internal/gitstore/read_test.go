@@ -1243,3 +1243,44 @@ func TestRefsUnderASecondKeyAreOwnedOnceTheKeyIsAdded(t *testing.T) {
 		t.Fatalf("Write(second key) after key.add error = %v", err)
 	}
 }
+
+// One damaged task does not stop Resolve for a full ID, which reads no other
+// task, nor for a prefix the damaged task does not match. A prefix it does
+// match is refused, naming it, even when a healthy task matches too.
+func TestResolveReadsOnlyTheTasksItCouldName(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo, config := writeRepository(t)
+	_, firstPack, _ := writeRoot(t, repo, config)
+	secondPack := writeCreatePack()
+	secondPack.TaskID = "WB-01K0M6B8A4FTT8C39MXXYTW7C6"
+	secondPack.Operations[0].ID = "01K0M6B8A4FTT8C39MXXYTW7C7"
+	if _, err := repo.Write(ctx, config, nil, secondPack, writeState(t, nil, secondPack), "create second task"); err != nil {
+		t.Fatalf("Write(second root) error = %v", err)
+	}
+	thirdPack := writeCreatePack()
+	thirdPack.TaskID = "WB-11K0M6B8A4FTT8C39MXXYTW7C8"
+	thirdPack.Operations[0].ID = "01K0M6B8A4FTT8C39MXXYTW7C9"
+	if _, err := repo.Write(ctx, config, nil, thirdPack, writeState(t, nil, thirdPack), "create third task"); err != nil {
+		t.Fatalf("Write(third root) error = %v", err)
+	}
+	blob := gitOutputWithInput(t, repo, []byte("not a commit"), "hash-object", "-w", "--stdin")
+	gitOutput(t, repo, "update-ref", taskRef(secondPack.TaskID), blob)
+
+	for input, want := range map[string]string{
+		firstPack.TaskID:                  firstPack.TaskID,
+		strings.ToLower(firstPack.TaskID): firstPack.TaskID,
+		"wb-1":                            thirdPack.TaskID,
+	} {
+		got, err := repo.Resolve(ctx, config, input)
+		if err != nil || got != want {
+			t.Fatalf("Resolve(%q) = %q, %v; want %q", input, got, err, want)
+		}
+	}
+	for _, input := range []string{"wb-01", secondPack.TaskID[:len(secondPack.TaskID)-1]} {
+		_, err := repo.Resolve(ctx, config, input)
+		if core.CategoryOf(err) != core.CategoryCorruptData || !strings.Contains(err.Error(), secondPack.TaskID) {
+			t.Fatalf("Resolve(%q) error = %v; want corrupt-data naming %s", input, err, secondPack.TaskID)
+		}
+	}
+}

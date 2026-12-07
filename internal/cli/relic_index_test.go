@@ -211,9 +211,11 @@ func TestRelicCommandsInTwoWorktreesAndProcessesShareOneIndex(t *testing.T) {
 	}
 }
 
-// A damaged task tip stops the rebuild a deleted cache needs. Relic reads
-// still answer from Git, exactly as with a healthy index and with nothing on
-// stderr, while a task command still fails as it does without relics.
+// A task ref that names no task stops the listing of the task refs, and so
+// the rebuild a deleted cache needs. Relic reads still answer from Git,
+// exactly as with a healthy index and with nothing on stderr, while a task
+// command still fails as it does without relics. A task whose tip alone is
+// damaged no longer stops the rebuild; see TestReadsAnswerBesideADamagedTask.
 func TestRelicReadsAnswerFromGitWhenATaskTipIsDamaged(t *testing.T) {
 	t.Parallel()
 	for _, objectFormat := range []string{testrepo.FormatSHA1, testrepo.FormatSHA256} {
@@ -242,21 +244,20 @@ func TestRelicReadsAnswerFromGitWhenATaskTipIsDamaged(t *testing.T) {
 				t.Fatalf("create = %d; stderr = %q", code, stderr)
 			}
 			taskRef := gitOutput(t, repository, "for-each-ref", "--format=%(refname)", "refs/workbook/tasks/")
-			blob := cliGitOutputInput(t, repository, "not a commit\n", "hash-object", "-w", "--stdin")
-			cliGit(t, repository, "update-ref", taskRef, blob)
+			cliGit(t, repository, "update-ref", taskRef+"-NOT-A-TASK", gitOutput(t, repository, "rev-parse", taskRef))
 			cache := relicCachePath(t, repository)
 			if err := os.Remove(cache); err != nil {
 				t.Fatalf("remove the cache: %v", err)
 			}
 			taskCode, taskStdout, taskStderr := run(t, repository, "list", "--json")
 			if taskCode == 0 {
-				t.Fatalf("list succeeded with a damaged task tip: %q", taskStdout)
+				t.Fatalf("list succeeded with a ref that names no task: %q", taskStdout)
 			}
 			if err := os.Remove(cache); err != nil && !os.IsNotExist(err) {
 				t.Fatalf("remove the cache: %v", err)
 			}
 
-			assertSameOutputs(t, "with a damaged task tip", healthy(), want)
+			assertSameOutputs(t, "with a ref that names no task", healthy(), want)
 
 			if err := os.Remove(cache); err != nil && !os.IsNotExist(err) {
 				t.Fatalf("remove the cache: %v", err)
