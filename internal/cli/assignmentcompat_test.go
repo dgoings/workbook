@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,41 +34,30 @@ import (
 // skips saying so — it is evidence for the change that introduces the
 // generation, and it retires itself when that change lands.
 
-// generationZeroSource extracts a source tree that folds generation zero, and
-// returns its path — or an empty string when no candidate revision qualifies.
-func generationZeroSource(t *testing.T) string {
-	t.Helper()
-	root := repositoryRoot(t)
+// generationZeroSource extracts a source tree that folds generation zero into
+// directory, and returns its path — or an empty string when no candidate
+// revision qualifies.
+func generationZeroSource(root, directory string) (string, error) {
 	for _, revision := range []string{"main", "origin/main"} {
 		if exec.Command("git", "-C", root, "rev-parse", "--verify", "--quiet", revision+"^{commit}").Run() != nil {
 			continue
 		}
-		directory := t.TempDir()
-		archive := exec.Command("git", "-C", root, "archive", "--format=tar", revision)
-		extract := exec.Command("tar", "-x", "-C", directory)
-		pipe, err := archive.StdoutPipe()
+		source := filepath.Join(directory, "src-"+strings.ReplaceAll(revision, "/", "-"))
+		if err := extractRevision(root, revision, source); err != nil {
+			return "", err
+		}
+		operations, err := os.ReadFile(filepath.Join(source, "internal", "core", "operation.go"))
 		if err != nil {
-			t.Fatalf("pipe git archive: %v", err)
-		}
-		extract.Stdin = pipe
-		if err := extract.Start(); err != nil {
-			t.Fatalf("start tar: %v", err)
-		}
-		if err := archive.Run(); err != nil {
-			t.Fatalf("git archive %s: %v", revision, err)
-		}
-		if err := extract.Wait(); err != nil {
-			t.Fatalf("extract %s: %v", revision, err)
-		}
-		operations, err := os.ReadFile(filepath.Join(directory, "internal", "core", "operation.go"))
-		if err != nil {
-			t.Fatalf("read %s operation.go: %v", revision, err)
+			return "", fmt.Errorf("read %s operation.go: %v", revision, err)
 		}
 		if strings.Contains(string(operations), "const SupportedFormatGeneration = 0") {
-			return directory
+			return source, nil
+		}
+		if err := os.RemoveAll(source); err != nil {
+			return "", err
 		}
 	}
-	return ""
+	return "", nil
 }
 
 func repositoryRoot(t *testing.T) string {
@@ -80,25 +70,21 @@ func repositoryRoot(t *testing.T) string {
 }
 
 // buildGenerationZeroBinary compiles the older build, or reports that there is
-// nothing left to compile it from.
+// nothing left to compile it from. The tests that run it share one build, and
+// one search for a revision to build; see sharedBinary.
 func buildGenerationZeroBinary(t *testing.T) string {
 	t.Helper()
-	source := generationZeroSource(t)
-	if source == "" {
+	root := repositoryRoot(t)
+	binary := sharedBinary(t, "generation-zero-revision", func(directory string) (string, error) {
+		source, err := generationZeroSource(root, directory)
+		if err != nil || source == "" {
+			return "", err
+		}
+		defer os.RemoveAll(source)
+		return goBuildWorkbook(source, directory, "workbook-generation-zero", "-trimpath", "-buildvcs=false")
+	})
+	if binary == "" {
 		t.Skip("no revision in this checkout still folds generation zero; the assignment bump is on the default branch")
-	}
-	binary := filepath.Join(t.TempDir(), "workbook-generation-zero")
-	if runtime.GOOS == "windows" {
-		binary += ".exe"
-	}
-	command := exec.Command("go", "build", "-buildvcs=false", "-o", binary, "./cmd/workbook")
-	command.Dir = source
-	if len(toolchainEnvironment) == 0 {
-		t.Fatal("toolchainEnvironment is empty; TestMain must record it before replacing HOME")
-	}
-	command.Env = toolchainEnvironment
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("build the generation-zero binary: %v\n%s", err, output)
 	}
 	return binary
 }

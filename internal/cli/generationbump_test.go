@@ -3,11 +3,10 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -57,54 +56,50 @@ func buildPatchedGenerationZeroBinary(t *testing.T) string {
 // stated above applies to both, and for the same reason: this is not a previous
 // build, it is this build with one constant moved, so what it proves is the
 // marker's own behavior and nothing about tree shape.
+//
+// Each generation is built once per test binary and shared by every test that
+// asks for it; see sharedBinary.
 func buildPatchedGenerationBinary(t *testing.T, generation int) string {
 	t.Helper()
 	root := repositoryRoot(t)
-	staging := t.TempDir()
-	for _, tree := range []string{"cmd", "internal", "skills"} {
-		copyTreeForBuild(t, filepath.Join(root, tree), filepath.Join(staging, tree))
-	}
-	for _, file := range []string{"go.mod", "go.sum"} {
-		copyFileForBuild(t, filepath.Join(root, file), filepath.Join(staging, file))
-	}
+	key := "generation-" + strconv.Itoa(generation)
+	return sharedBinary(t, key, func(directory string) (string, error) {
+		staging := filepath.Join(directory, "src")
+		defer os.RemoveAll(staging)
+		for _, tree := range []string{"cmd", "internal", "skills"} {
+			if err := copyTreeForBuild(filepath.Join(root, tree), filepath.Join(staging, tree)); err != nil {
+				return "", err
+			}
+		}
+		for _, file := range []string{"go.mod", "go.sum"} {
+			if err := copyFileForBuild(filepath.Join(root, file), filepath.Join(staging, file)); err != nil {
+				return "", err
+			}
+		}
 
-	operationPath := filepath.Join(staging, "internal", "core", "operation.go")
-	source, err := os.ReadFile(operationPath)
-	if err != nil {
-		t.Fatalf("read %s: %v", operationPath, err)
-	}
-	const marker = "const SupportedFormatGeneration = "
-	index := strings.Index(string(source), marker)
-	if index < 0 {
-		t.Fatal("SupportedFormatGeneration is no longer declared where this test patches it")
-	}
-	end := strings.Index(string(source[index:]), "\n") + index
-	patched := string(source[:index]) + marker + strconv.Itoa(generation) + string(source[end:])
-	if patched == string(source) {
-		t.Fatalf("the generation is already %d; there is no bump for this test to cross", generation)
-	}
-	if err := os.WriteFile(operationPath, []byte(patched), 0o644); err != nil {
-		t.Fatalf("write %s: %v", operationPath, err)
-	}
-
-	binary := filepath.Join(t.TempDir(), "workbook-generation-"+strconv.Itoa(generation))
-	if runtime.GOOS == "windows" {
-		binary += ".exe"
-	}
-	command := exec.Command("go", "build", "-o", binary, "./cmd/workbook")
-	command.Dir = staging
-	if len(toolchainEnvironment) == 0 {
-		t.Fatal("toolchainEnvironment is empty; TestMain must record it before replacing HOME")
-	}
-	command.Env = toolchainEnvironment
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("go build (generation %d): %v\n%s", generation, err, output)
-	}
-	return binary
+		operationPath := filepath.Join(staging, "internal", "core", "operation.go")
+		source, err := os.ReadFile(operationPath)
+		if err != nil {
+			return "", err
+		}
+		const marker = "const SupportedFormatGeneration = "
+		index := strings.Index(string(source), marker)
+		if index < 0 {
+			return "", fmt.Errorf("SupportedFormatGeneration is no longer declared where this test patches it")
+		}
+		end := strings.Index(string(source[index:]), "\n") + index
+		patched := string(source[:index]) + marker + strconv.Itoa(generation) + string(source[end:])
+		if patched == string(source) {
+			return "", fmt.Errorf("the generation is already %d; there is no bump for this test to cross", generation)
+		}
+		if err := os.WriteFile(operationPath, []byte(patched), 0o644); err != nil {
+			return "", err
+		}
+		return goBuildWorkbook(staging, directory, "workbook-"+key, "-trimpath")
+	})
 }
 
-func copyTreeForBuild(t *testing.T, from, to string) {
-	t.Helper()
+func copyTreeForBuild(from, to string) error {
 	err := filepath.WalkDir(from, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -117,26 +112,20 @@ func copyTreeForBuild(t *testing.T, from, to string) {
 		if entry.IsDir() {
 			return os.MkdirAll(target, 0o755)
 		}
-		contents, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(target, contents, 0o644)
+		return copyFileForBuild(path, target)
 	})
 	if err != nil {
-		t.Fatalf("copy %s: %v", from, err)
+		return fmt.Errorf("copy %s: %v", from, err)
 	}
+	return nil
 }
 
-func copyFileForBuild(t *testing.T, from, to string) {
-	t.Helper()
+func copyFileForBuild(from, to string) error {
 	contents, err := os.ReadFile(from)
 	if err != nil {
-		t.Fatalf("read %s: %v", from, err)
+		return err
 	}
-	if err := os.WriteFile(to, contents, 0o644); err != nil {
-		t.Fatalf("write %s: %v", to, err)
-	}
+	return os.WriteFile(to, contents, 0o644)
 }
 
 // commentThroughTheService adds a comment to a task in the named repository.

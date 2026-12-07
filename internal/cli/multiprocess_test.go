@@ -5,7 +5,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -308,29 +307,12 @@ func mustRunBinary(t *testing.T, binary, repository string, args ...string) stri
 
 // buildWorkbookBinary compiles the real command, because a test that called
 // Run in six goroutines would be the single-process test this one exists to
-// stop standing in for.
+// stop standing in for. Every caller in the package shares one build; see
+// sharedBinary.
 func buildWorkbookBinary(t *testing.T) string {
 	t.Helper()
-	_, filename, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("cannot determine test file path")
-	}
-	root := filepath.Clean(filepath.Join(filepath.Dir(filename), "..", ".."))
-	binary := filepath.Join(t.TempDir(), "workbook")
-	if runtime.GOOS == "windows" {
-		binary += ".exe"
-	}
-	command := exec.Command("go", "build", "-o", binary, "./cmd/workbook")
-	command.Dir = root
-	// Not os.Environ(): TestMain has already pointed HOME at a temporary
-	// directory, and the module and build caches would move with it. See
-	// toolchainEnvironment.
-	if len(toolchainEnvironment) == 0 {
-		t.Fatal("toolchainEnvironment is empty; TestMain must record it before replacing HOME")
-	}
-	command.Env = toolchainEnvironment
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("go build ./cmd/workbook: %v\n%s", err, output)
-	}
-	return binary
+	root := repositoryRoot(t)
+	return sharedBinary(t, "current", func(directory string) (string, error) {
+		return goBuildWorkbook(root, directory, "workbook")
+	})
 }
