@@ -2361,6 +2361,11 @@ synchronization. `workbook serve` runs the same loop, so the board reflects
 other clones' work without anyone running a command; an external watcher already
 running keeps ownership and the board runs no second loop.
 
+A command that synchronizes while the watcher, or another command, is
+synchronizing the same clone waits for it to finish and then runs; the two take
+turns rather than racing on the same refs. A watcher's opening round is the
+usual case: until it lands, a save on the board synchronizes inline.
+
 Reconciliation is what makes this safe. A mutation applied to a tip a few
 seconds stale is no longer a case worth a network round trip to prevent; it is
 one the fetch path already handles.

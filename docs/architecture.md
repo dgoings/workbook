@@ -826,6 +826,23 @@ conflicts described in
 last-syncer-wins, and multi-value status conflicts remain proposed. Due dates are last-syncer-wins the same way, and the same date set on two
 clones is no conflict at all; see [Due dates](#due-dates).
 
+Synchronizations of one clone take turns. `fetch`, `push`, `sync`, the fetch
+a synchronizing command runs before its change and the push that publishes it,
+and the fetch and push of every `sync --watch` round (and so of a board's) each
+hold an exclusive lock on `workbook/sync.lock` under the common Git directory
+while they run. Two of them at once would move the same remote-tracking and
+canonical refs, and Git checks each ref's old value under its lock, so the
+slower one failed with `cannot lock ref ...: is at X but expected Y`, or with
+`stale-write`, though the refs already held what it was fetching. That happened
+whenever a board's watcher was still on its opening synchronization when the
+first save arrived, or when someone ran `workbook fetch` in a folder a board was
+serving. Now the second one waits and then finds the work done. The lock is
+advisory and released when its holder exits, so a crashed process never wedges
+the next one; `workbook reset` removes the file with Workbook's other caches. It
+binds only these synchronizations: a mutation's own compare-and-swap is
+unchanged, and Git commands run outside them, such as a hand-run `git fetch` or
+the fetches `reset` makes of its own, do not take it.
+
 Every reconciliation parks the old local tip under
 `refs/workbook/reconciled/<id>/<n>`, a local ref that is never pushed. Most hold
 nothing the task lacks; the board judges each one settled or not from Git
