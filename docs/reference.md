@@ -2361,10 +2361,26 @@ synchronization. `workbook serve` runs the same loop, so the board reflects
 other clones' work without anyone running a command; an external watcher already
 running keeps ownership and the board runs no second loop.
 
-A command that synchronizes while the watcher, or another command, is
-synchronizing the same clone waits for it to finish and then runs; the two take
-turns rather than racing on the same refs. A watcher's opening round is the
-usual case: until it lands, a save on the board synchronizes inline.
+`fetch`, `push`, `sync`, a mutation's own fetch and push, and a watcher's
+rounds take turns on one clone rather than racing on the same refs: one that
+starts while another is synchronizing waits for it and then runs. A watcher's
+opening round is the usual case, since until it lands a save on the board
+synchronizes inline. A wait longer than a second is reported on standard error,
+never in a `--json` document:
+
+```text
+workbook: waiting for process 4242 (workbook sync, since 14:03:11) to finish synchronizing this repository; going ahead without it after 30s
+```
+
+The wait is bounded at 30 seconds. Past it the command writes `workbook:
+warning: process 4242 (...) has held this repository's synchronization for over
+30s; going ahead without waiting, so this run may fail on a ref it is also
+moving` and synchronizes anyway, as it would have with no turn-taking at all, so
+a synchronization hung on an unreachable host never wedges another command.
+Ctrl-C ends the wait. Where the file system cannot lock files, Workbook warns
+once and synchronizes without taking turns. Some smaller fetches, such as the
+checks of where the tasks live, do not take turns; see
+[the architecture notes](architecture.md#concurrency-and-synchronization).
 
 Reconciliation is what makes this safe. A mutation applied to a tip a few
 seconds stale is no longer a case worth a network round trip to prevent; it is
@@ -2948,7 +2964,9 @@ this order:
    identity, the settings ledger, the parked refs of edits a reconciliation
    set aside, and the tracking refs of every remote.
 3. It removes the caches: everything under `<git-common-dir>/workbook/`, such
-   as the SQLite projection, the identity guard and the watcher's address, and
+   as the SQLite projection, the identity guard and the watcher's address,
+   except `sync.lock`, which another process may be holding and which keeps
+   the folder in place, and
    the temporary files Workbook's own writes leave under `.workbook/`. The only
    such file is `.workbook/.config-*.tmp`, which an interrupted write of the
    settings leaves. Every other file under `.workbook/` stays: tracked files,
