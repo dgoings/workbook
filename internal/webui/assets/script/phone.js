@@ -237,16 +237,65 @@
       // rules): this keeps the number the same as the box's real height as
       // reports come and go and their text wraps. Wider than a phone the box
       // is no box at all and the number is left unset.
+      //
+      // It also keeps the box clear of the row of columns. On a short screen
+      // — a keyboard up, or a phone held sideways — the header and the filter
+      // row take more than half the height, and a box a third of the screen
+      // tall would cover the row until the page was scrolled. So while the
+      // row is drawn the box is no taller than the room under the row where
+      // it rests at the top of the page (--wb-notices-cap), down to 80px, about the
+      // shortest notice, under which it would be no use at all.
       const notices = document.querySelector("[data-notices]");
+      const noticesFloor = 80;
+      function noticesCap() {
+        if (!phoneLayout() || !statusTabs || !board || !statusTabs.offsetParent || typeof getComputedStyle !== "function") return 0;
+        const rowBottom = board.getBoundingClientRect().top + window.scrollY - (parseFloat(getComputedStyle(statusTabs).marginBottom) || 0);
+        const third = window.innerHeight / 3;
+        return Math.floor(Math.max(Math.min(third, window.innerHeight - rowBottom), Math.min(third, noticesFloor)));
+      }
       function measureNotices() {
         if (!notices) return;
         const root = document.documentElement;
         if (!root || !root.style || typeof root.style.setProperty !== "function") return;
+        const cap = noticesCap();
+        if (cap > 0) {
+          if (root.style.getPropertyValue("--wb-notices-cap") !== cap + "px") root.style.setProperty("--wb-notices-cap", cap + "px");
+        } else root.style.removeProperty("--wb-notices-cap");
         const height = phoneLayout() ? Math.ceil(notices.getBoundingClientRect().height) : 0;
         if (height > 0) root.style.setProperty("--wb-notices-height", height + "px");
         else root.style.removeProperty("--wb-notices-height");
       }
-      if (notices && typeof ResizeObserver === "function") new ResizeObserver(measureNotices).observe(notices);
+      if (notices && typeof ResizeObserver === "function") {
+        // The header and the filter row are what decide where the row rests,
+        // and they change height as the board's first render fills them.
+        // Measured a frame later: the cap it sets resizes the box it watches, and
+        // a change made inside the observer's own delivery is a loop the
+        // browser reports as an error.
+        const watched = new ResizeObserver(() => requestAnimationFrame(measureNotices));
+        [notices, document.querySelector(".app-header"), document.querySelector("[data-filter-row]")].forEach((element) => { if (element) watched.observe(element); });
+      }
+      if (typeof window.addEventListener === "function") window.addEventListener("resize", measureNotices);
+      // A notice that appears, or a report added to one, in a box already too
+      // full to show it is scrolled into view inside the box — the box alone,
+      // never the page — so what just happened is read whole rather than as a
+      // line peeking at the box's bottom edge. The others stay a scroll away.
+      function revealNotice(shown) {
+        if (!phoneLayout() || !shown || shown.hidden || typeof shown.getBoundingClientRect !== "function") return;
+        const inner = shown.getBoundingClientRect(), outer = notices.getBoundingClientRect();
+        if (inner.height === 0 || (inner.top >= outer.top && inner.bottom <= outer.bottom)) return;
+        const by = inner.height > outer.height || inner.top < outer.top ? inner.top - outer.top : inner.bottom - outer.bottom;
+        notices.scrollTop += by;
+      }
+      if (notices && typeof MutationObserver === "function") {
+        new MutationObserver((records) => {
+          let latest = null;
+          records.forEach((record) => {
+            if (record.type === "attributes" && record.target.parentNode === notices && !record.target.hidden) latest = record.target;
+            if (record.type === "childList") record.addedNodes.forEach((node) => { if (node.nodeType === 1 && node.closest && node.closest("[data-notices]") === notices) latest = node; });
+          });
+          if (latest) requestAnimationFrame(() => revealNotice(latest));
+        }).observe(notices, { attributes: true, attributeFilter: ["hidden"], childList: true, subtree: true });
+      }
       function phoneWidthChanged() {
         armCardDrags();
         // A row that was not drawn could not be slid; it is now.
