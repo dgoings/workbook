@@ -4174,6 +4174,26 @@ these holds, and in no other case:
   nothing says which comments were added after the histories parted, and no
   comment counts as carried this way: it is shown until dismissed.
 
+A task this clone compacted, and whose checkpoint it has not published yet, is
+reconciled the other way round: `origin`'s edits to the older copy are
+replayed onto the checkpoint, on top of whatever was edited here since, and a
+description both sides rewrote takes `origin`'s text, applied over this
+clone's. The pre-sync tip is parked as usual, but it is then part of the
+task's history, so its edits are all "in the history" though `origin` never
+saw the one it overrode. For such a parked tip the first rule above does not
+settle that one edit: the last edit on the parked tip, made since the
+checkpoint, that set the description it shows is reported when a later commit
+in the task's history changed that description, unless the task's current
+description is that text again. Every other edit on it was carried with
+nothing written over it and is settled. A dependency that would close a cycle
+is the replay's other origin-wins conflict, but the path it closes runs
+through another task's dependency, which is kept, so it overrides no edit of
+the task and nothing is shown for it. Because the board cannot tell the
+replayed commits from later ones, a later description change, by anyone,
+counts the same way: when the parked tip was left by a dependency cycle and
+held a description edit of its own, a later change to that description shows
+the edit too, until it is dismissed.
+
 Dismissing is the way to clear anything else. Nothing new is recorded and no
 format changes: the answer is read from the parked refs, so it survives a
 restart and needs no record of its own. A board built without the reader shows

@@ -853,6 +853,23 @@ edit copied back and changed again is shown again until it is dismissed.
 Recording the parking point would close that gap; it is local bookkeeping,
 not a format change, and is not done yet.
 
+A task this clone compacted without publishing the checkpoint is reconciled
+the other way round: `origin`'s edits to the older copy are replayed onto the
+checkpoint, and a description conflict applies `origin`'s text over this
+clone's. The parked tip is then an ancestor of the task:
+
+```text
+origin:  R ── O1                  (O1 rewrites the description)
+local:   C ── L1                  C compacts R; L1 rewrites the description
+after:   C ── L1 ── O1'           parked at refs/workbook/reconciled/<id>/0
+```
+
+`L1`'s operation is in the history, but `O1'` overrode it. So for a parked tip
+on the task's own history the board reports the last edit after the root that
+set the description the parked tip shows, when a later commit changed it,
+unless the current description is that text again; every other edit there is
+settled.
+
 Exclusive claims are different. When `--remote-required` is used, a claim succeeds only after the remote accepts a fast-forward update based on the task ref that was fetched. If another agent claimed the task first, Workbook refetches and reports that the claim failed instead of merging two exclusive claims. Offline claims, if supported, must be visibly tentative.
 
 Workbook does not rely on Git hooks for correctness. The optional managed

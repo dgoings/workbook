@@ -285,6 +285,10 @@ type verdictPlan struct {
 	// tipOnly ends with the task's tip.
 	parkedOnly []string
 	tipOnly    []string
+	// onHistory marks a parked tip that is on the task's own history. Then
+	// base is empty, parkedOnly is the parked tip's whole chain, root first,
+	// and tipOnly is the commits after the parked tip.
+	onHistory bool
 }
 
 // computeVerdicts works out what each parked tip holds, with a fixed number of
@@ -371,12 +375,27 @@ func (r *Repository) computeVerdicts(ctx context.Context, config core.ProjectCon
 			}
 		}
 		if shared == 0 {
-			// The parked tip is in the task's own history, so it holds
-			// nothing the task lacks. That is not for good: a caller showing
-			// a projection that has not caught up with the fetch that parked
-			// it passes the very tip the fetch moved the task off, and the
-			// answer for the tip it moved to is a different one.
-			verdicts[request.ref.name] = parkedVerdict{objectID: request.ref.objectID, tip: request.tip}
+			// The parked tip is in the task's own history, so every edit it
+			// holds is recorded there. That alone does not settle them: a
+			// replay of origin's edits onto a checkpoint this clone made
+			// parks the pre-sync tip and writes origin's edits on top of it,
+			// overriding a description that conflicted (see
+			// replayOntoLocalCheckpoint). Which edit was overridden is
+			// decided from the commits after the parked tip. None of it is
+			// for good: a caller showing a projection that has not caught up
+			// with the fetch that parked it passes the very tip the fetch
+			// moved the task off, and the answer for the tip it moved to is
+			// a different one.
+			if onTip[request.ref.objectID] == 0 {
+				verdicts[request.ref.name] = parkedVerdict{objectID: request.ref.objectID, tip: request.tip}
+				continue
+			}
+			plans = append(plans, verdictPlan{
+				request:    request,
+				onHistory:  true,
+				parkedOnly: oldestFirst(parkedChain),
+				tipOnly:    oldestFirst(tipChain[:onTip[request.ref.objectID]]),
+			})
 			continue
 		}
 		tipEnd := len(tipChain)
@@ -439,6 +458,10 @@ func (r *Repository) computeVerdicts(ctx context.Context, config core.ProjectCon
 		tip, err := snapshots(taskID, plan.tipOnly)
 		if err != nil {
 			problem(plan.request, false, "the task's history cannot be read: %v", err)
+			continue
+		}
+		if plan.onHistory {
+			verdicts[plan.request.ref.name] = overriddenVerdict(plan.request, parked, tip)
 			continue
 		}
 		var base *core.Snapshot
@@ -582,6 +605,86 @@ func setAsideVerdict(request verdictRequest, base *core.Snapshot, parked, tip []
 		})
 	}
 	return verdict
+}
+
+// overriddenVerdict decides what a parked tip on the task's own history holds
+// that the task lacks. chain is the parked tip's history, root first, and
+// after is every commit on the task's history after it, oldest first.
+//
+// Every edit on chain is recorded in the task's history, but one may still be
+// lost. When this clone compacted a task and origin edited its older copy,
+// synchronization replays origin's edits onto the checkpoint, on top of
+// whatever this clone edited since, and on a description conflict origin's
+// text is applied over this clone's on purpose (replayOntoLocalCheckpoint).
+// The pre-sync tip is parked and is then an ancestor of the task, so its
+// edits are all "in the history" though origin never saw the one it
+// overrode. An ordinary reconcile leaves such an edit out of the history and
+// reports it, and so does this: the edit that set the description the parked
+// tip shows is reported when the first commit after the parked tip changes
+// that description, unless the task's current description is that text
+// again. Every other edit on chain was carried with nothing overriding it and
+// is settled.
+//
+// Only an edit made since the chain's root counts. The root is a checkpoint
+// or the task's creation, and a description it holds is one origin's replayed
+// edits were made over, not one this clone wrote alone.
+//
+// A dependency that would close a cycle is the replay's other origin-wins
+// conflict, and it overrides no edit of this task: the path the replayed
+// dependency closes runs through other tasks' dependencies, and this task's
+// own edits are all kept. So nothing is reported for it.
+func overriddenVerdict(request verdictRequest, chain, after []core.Snapshot) parkedVerdict {
+	verdict := parkedVerdict{objectID: request.ref.objectID, tip: request.tip}
+	if len(chain) < 2 || len(after) == 0 {
+		return verdict
+	}
+	parked := chain[len(chain)-1].State.Task.Description
+	var owner *core.Snapshot
+	for position := len(chain) - 1; position >= 1; position-- {
+		if len(descriptionOperations(chain[position].Operation)) > 0 {
+			owner = &chain[position]
+			break
+		}
+	}
+	if owner == nil || owner.State.Task.Description != parked {
+		return verdict
+	}
+	changed := false
+	for _, snapshot := range after {
+		if snapshot.State.Task.Description != parked {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return verdict
+	}
+	current := after[len(after)-1].State
+	carried := owner.Operation
+	carried.Operations = descriptionOperations(owner.Operation)
+	if carriedBy([]core.StateDocument{current}, carried) {
+		return verdict
+	}
+	verdict.edits = []core.SetAsideEdit{{
+		ParkedRef:  request.ref.name,
+		Parked:     request.ref.objectID,
+		Commit:     owner.Head,
+		Actor:      owner.Operation.Actor.ID,
+		WallTime:   owner.Operation.WallTime,
+		Operations: append([]core.Operation(nil), owner.Operation.Operations...),
+	}}
+	return verdict
+}
+
+// descriptionOperations is the operations in pack that set the description.
+func descriptionOperations(pack core.OperationPack) []core.Operation {
+	var found []core.Operation
+	for _, operation := range pack.Operations {
+		if operation.Type == core.OperationFieldSet && operation.Field == "description" {
+			found = append(found, operation)
+		}
+	}
+	return found
 }
 
 // holdsOnly reports a pack with operations, every one of them in ids.
