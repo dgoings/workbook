@@ -4222,7 +4222,11 @@ whose commit is missing from the clone or is not a commit, one whose
 task's, or one holding another task's commits. `workbook serve` writes
 `workbook serve: skipped parked ref <ref> (commit <commit>) of <task>, which
 cannot be shown as set-aside edits: <reason>` to standard error the first time
-it meets each one, and never prunes it.
+it meets each one, and never prunes it. It names a ref once for each commit
+the ref holds, however often the board polls and however often the task's tip
+moves; it forgets a ref once a listing of its task no longer reports it, so a
+ref removed, dismissed or readable again and later met unreadable is named
+again.
 
 The poll's `presentation` carries, for a task with set-aside edits, a
 `setAside` array, oldest first, and leaves it out otherwise:

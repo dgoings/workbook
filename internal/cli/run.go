@@ -2363,7 +2363,7 @@ func runServeWithEnvironment(
 			if err != nil {
 				return nil, err
 			}
-			unreadable.note(report.Unreadable)
+			unreadable.note(heads, report.Unreadable)
 			return report.Edits, nil
 		},
 		DismissSetAside: func(requestContext context.Context, taskID, parkedRef, parked string) error {
@@ -3090,30 +3090,53 @@ func openRepositoryFor(ctx context.Context, cwd string, stderr io.Writer, remote
 }
 
 // unreadableParkedLog names each parked ref the board skipped because it
-// cannot be read, once for each commit and reason, so a board polling every
-// second does not repeat it.
+// cannot be read, once for each commit the ref holds, so a board polling every
+// second does not repeat it, nor does a task whose tip moves and changes the
+// reason's wording.
+//
+// It remembers only the refs that are unreadable now: a listing that names a
+// task and no longer reports one of its parked refs, because somebody
+// dismissed or removed it or it became readable, forgets it, so the record is
+// never larger than the refs it describes. A ref forgotten and met unreadable
+// again is named again.
 type unreadableParkedLog struct {
-	mu     sync.Mutex
-	out    io.Writer
-	logged map[string]struct{}
+	mu  sync.Mutex
+	out io.Writer
+	// logged holds, by parked ref name, the task and the commit it was
+	// logged for.
+	logged map[string]gitstore.UnreadableParkedRef
 }
 
-func (log *unreadableParkedLog) note(refs []gitstore.UnreadableParkedRef) {
-	if len(refs) == 0 || log.out == nil {
+// note logs what refs names that has not been logged, and forgets what was
+// logged of the tasks heads names that refs no longer names.
+func (log *unreadableParkedLog) note(heads map[string]string, refs []gitstore.UnreadableParkedRef) {
+	if log.out == nil {
 		return
 	}
 	log.mu.Lock()
 	defer log.mu.Unlock()
 	if log.logged == nil {
-		log.logged = make(map[string]struct{})
+		if len(refs) == 0 {
+			return
+		}
+		log.logged = make(map[string]gitstore.UnreadableParkedRef)
 	}
+	current := make(map[string]struct{}, len(refs))
 	for _, ref := range refs {
-		key := ref.Ref + "\x00" + ref.Commit + "\x00" + ref.Reason
-		if _, done := log.logged[key]; done {
+		current[ref.Ref] = struct{}{}
+		if logged, done := log.logged[ref.Ref]; done && logged.Commit == ref.Commit {
 			continue
 		}
-		log.logged[key] = struct{}{}
+		log.logged[ref.Ref] = ref
 		fmt.Fprintf(log.out, "workbook serve: skipped parked ref %s (commit %s) of %s, which cannot be shown as set-aside edits: %s\n",
 			ref.Ref, ref.Commit, ref.TaskID, ref.Reason)
+	}
+	for name, logged := range log.logged {
+		if _, listed := heads[logged.TaskID]; !listed {
+			continue
+		}
+		if _, still := current[name]; !still {
+			delete(log.logged, name)
+		}
 	}
 }
