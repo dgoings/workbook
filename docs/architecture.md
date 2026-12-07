@@ -826,6 +826,42 @@ conflicts described in
 last-syncer-wins, and multi-value status conflicts remain proposed. Due dates are last-syncer-wins the same way, and the same date set on two
 clones is no conflict at all; see [Due dates](#due-dates).
 
+The main synchronizations of one clone take turns: `fetch`, `push`, `sync`,
+the fetch a synchronizing command runs before its change and the push that
+publishes it, the fetch and push of every `sync --watch` round (and so of a
+board's), and the synchronizations `move-tasks` runs. Each holds an exclusive
+lock on `workbook/sync.lock` under the common Git directory while it runs, and
+records its process ID, subcommand and start time in the file. Two of them at
+once would move the same remote-tracking and canonical refs, and Git checks
+each ref's old value under its lock, so the slower one failed with `cannot lock
+ref ...: is at X but expected Y`, or with `stale-write`, though the refs already
+held what it was fetching. That happened whenever a board's watcher was still
+on its opening synchronization when the first save arrived, or when someone ran
+`workbook fetch` in a folder a board was serving. Now the second one waits and
+then finds the work done.
+
+The wait is bounded, so the lock can never leave a command worse off than it
+was without one. After a second the waiting command writes `workbook: waiting
+for process <pid> (workbook <subcommand>, since <time>) to finish synchronizing
+this repository; going ahead without it after 30s` to standard error (a
+watcher's or board's to its log; never to a `--json` document). Thirty seconds
+is many times a normal fetch and push, so a slow but working holder is still
+waited for, while a holder stuck on an unreachable host or a credential prompt
+nobody sees costs half a minute rather than forever. Past it the command warns
+`workbook: warning: ... going ahead without waiting` and synchronizes without
+the lock, exactly as every synchronization ran before the lock existed: it may
+fail on a ref the holder is also moving, as it could then. Ctrl-C ends the wait.
+A file system that cannot lock files (some network and FUSE mounts), or a lock
+file that cannot be opened, gets the same treatment at once: the handle warns
+once and synchronizes without the lock. The lock is advisory and released when
+its holder exits, so a crashed process never holds it.
+
+Smaller fetches still run outside the lock: the identity and move-marker reads
+of the tasks-remote checks, adopting origin's identity ref, the verification at
+the end of `move-tasks`, the fetches `reset` makes, and a hand-run `git fetch`.
+A mutation's own compare-and-swap is unchanged. `workbook reset` leaves
+`sync.lock` in place, since another process may hold it; it holds no task data.
+
 Every reconciliation parks the old local tip under
 `refs/workbook/reconciled/<id>/<n>`, a local ref that is never pushed. Most hold
 nothing the task lacks; the board judges each one settled or not from Git

@@ -3069,6 +3069,7 @@ func openRepositoryFor(ctx context.Context, cwd string, stderr io.Writer, remote
 		return nil, core.ProjectConfig{}, err
 	}
 	repository.Now = recordedNow
+	repository.SyncNotices = stderr
 	config, err := repository.LoadConfig()
 	if err != nil {
 		return nil, core.ProjectConfig{}, err
