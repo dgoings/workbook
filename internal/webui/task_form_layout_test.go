@@ -659,6 +659,14 @@ func TestBrowserHoldsTheTaskPageFormToTheWindow(t *testing.T) {
 							part, got.Top, got.Bottom, geometry.Box["main"].Top, bottom, geometry.TitleLines, geometry.Box["appHeader"].Height)
 					}
 				}
+				// The sidebar is the form's whole right-hand column, down to the
+				// Save row. A cap on its height — a max-height re-added by a
+				// later rule — would still leave it a scroller that fits the
+				// window, and only its height shows the column cut short.
+				if sidebar, footer := geometry.Box["sidebar"], geometry.Box["footer"]; footer.Top-sidebar.Bottom > 1 {
+					t.Errorf("the sidebar ends at %.0f, %.0fpx above the Save row at %.0f, so something caps its height",
+						sidebar.Bottom, footer.Top-sidebar.Bottom, footer.Top)
+				}
 				if geometry.SidebarOverflowY != "auto" && geometry.SidebarOverflowY != "scroll" {
 					t.Errorf("the sidebar's overflow-y is %q, so it is not the scroller", geometry.SidebarOverflowY)
 				}

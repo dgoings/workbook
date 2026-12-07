@@ -561,3 +561,54 @@ func TestBrowserPlacesFocusAfterSidebarWritesOnTheNewTaskForm(t *testing.T) {
 		})
 	}
 }
+
+// A create whose dependency and assignment both failed lands on the new
+// task's page with a failed row in each list, and the caret goes to the
+// dependency's Retry: the relationships come first in the sidebar, so theirs
+// is the first Retry a reader reaches, and the assignment failure must not
+// take the caret past it.
+func TestBrowserFocusesTheDependencyRetryWhenADependencyAndAnAssignmentFailAtCreate(t *testing.T) {
+	t.Parallel()
+	board := newFocusBoard(false, false)
+	board.refuseLinks = true
+	var result struct {
+		Focus      string
+		Dependency bool
+		Later      bool
+	}
+	openInBrowser(t, board.handler(t), browserPage{
+		Width: 1280, Height: 900,
+		Path: "/tasks/new",
+		Setup: `
+(async () => {
+` + sidebarFocusHelpers + `
+  await waitFor(() => sidebar() && document.querySelector("#dependency-input") && document.querySelector("#assignment-to"), "the New Task form");
+  document.querySelector("#task-title").value = "A task whose links were refused";
+  await stageDependency("depends-on", "` + focusBlockedTitle + `");
+  await stageAssignment("sam@example.com/impl-9");
+  document.querySelector("form.task-layout").requestSubmit();
+})()`,
+		Script: `
+(async () => {
+` + sidebarFocusHelpers + `
+  const retry = () => document.querySelector("[data-relationship-row][data-relationship-draft] .relationship-retry");
+  await waitFor(() => location.pathname === "/tasks/` + focusCreatedID + `" && retry() &&
+    document.querySelector('[data-task-panel="assignments"] [data-assignment-draft]'),
+    "the created task's page with its failed rows");
+  await waitFor(() => document.activeElement && document.activeElement !== document.body, "the caret to land");
+  await frames();
+  await pause(150);
+  const focus = describeFocus();
+  const dependency = document.activeElement === retry();
+  // Two more of the board's once-a-second polls.
+  await pause(2300);
+  return { focus, dependency, later: document.activeElement === retry() };
+})()`,
+	}, &result)
+	if !result.Dependency {
+		t.Errorf("the caret is on %q, want the failed dependency's Retry", result.Focus)
+	}
+	if !result.Later {
+		t.Errorf("two polls later, the caret has left the failed dependency's Retry")
+	}
+}
