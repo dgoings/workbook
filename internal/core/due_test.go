@@ -35,6 +35,8 @@ func TestResolveDueDateTurnsEveryInputFormIntoAnAbsoluteDate(t *testing.T) {
 		"2027-03-04": "2027-03-04",
 		"today":      "2026-12-31",
 		"Today":      "2026-12-31",
+		"TOMORROW":   "2027-01-01",
+		"+3D":        "2027-01-03",
 		"tomorrow":   "2027-01-01",
 		"+0d":        "2026-12-31",
 		"+3d":        "2027-01-03",

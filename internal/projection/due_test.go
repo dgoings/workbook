@@ -126,3 +126,42 @@ func TestACacheFromBeforeTheDueColumnIsReplacedWithoutAManualStep(t *testing.T) 
 		t.Fatalf("due = %q after opening a cache with no due column; it must be read from Git again", got.State.Task.Due)
 	}
 }
+
+// The due column's schema version bump, pinned on its own. A cache with every
+// current column but the previous stamp holds no date it can be trusted for, so
+// it is discarded and Git read again. The test above passes on the column probe
+// alone; this one fails if schemaVersion goes back to "7".
+func TestACacheStampedBeforeTheDueDateIsReadFromGitAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	config := testConfig()
+	dated := datedTestSnapshot("WB-01K0M6B8A4FTT8C39MXXYTW7D1", "head-dated", "Dated", "2026-12-01")
+	source := &staticHeadSource{
+		heads:     []gitstore.TaskHead{{TaskID: dated.State.TaskID, ObjectID: dated.Head}},
+		snapshots: map[string]core.Snapshot{dated.Head: dated},
+	}
+	cachePath := filepath.Join(t.TempDir(), "cache.sqlite")
+	store, err := openStoreForTest(t, ctx, source, config, cachePath)
+	if err != nil {
+		t.Fatalf("openStore() error = %v", err)
+	}
+	if _, err := store.Rebuild(ctx); err != nil {
+		t.Fatalf("Rebuild() error = %v", err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE projection_meta SET value = '7' WHERE key = 'schema_version'`); err != nil {
+		t.Fatalf("age the schema stamp: %v", err)
+	}
+	// The row at the current head with no date: only reading Git again can
+	// put the date back.
+	if _, err := store.db.ExecContext(ctx, `UPDATE tasks SET due = ''`); err != nil {
+		t.Fatalf("drop the cached date: %v", err)
+	}
+
+	reopened, err := openStoreForTest(t, ctx, source, config, cachePath)
+	if err != nil {
+		t.Fatalf("openStore(reopened) error = %v", err)
+	}
+	if got := mustGet(t, reopened, config, dated.State.TaskID); got.State.Task.Due != "2026-12-01" {
+		t.Fatalf("due = %q from a cache stamped before the due date, want it read from Git again", got.State.Task.Due)
+	}
+}
