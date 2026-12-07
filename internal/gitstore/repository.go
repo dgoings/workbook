@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -397,10 +398,44 @@ func runGitWithEnv(ctx context.Context, gitPath, directory string, extraEnv []st
 	return result.stdout, nil
 }
 
+// pushConfigEnvironment returns the environment entries that turn automatic
+// maintenance off for one push, added after any configuration the caller's
+// environment already passes the same way (GIT_CONFIG_COUNT).
+//
+// A push runs with automatic maintenance off, as every fetch already does
+// with --no-auto-maintenance: Git 2.54 drops the maintenance lock once a
+// maintenance run detaches to the background (fixed in Git 2.55.0), so the
+// maintenance each of the watcher's and the commands' pushes would start
+// could repack the same object store at the same time. That is how the same
+// Git damaged a shared bare remote; see docs/hosting.md. The user's own Git
+// commands still run maintenance as configured. It is passed in the
+// environment rather than as -c so that the command line stays the same.
+func pushConfigEnvironment(environ, extra []string, args []string) []string {
+	if len(args) == 0 || args[0] != "push" {
+		return nil
+	}
+	count := 0
+	for _, entries := range [][]string{environ, extra} {
+		for _, entry := range entries {
+			if value, found := strings.CutPrefix(entry, "GIT_CONFIG_COUNT="); found {
+				if parsed, err := strconv.Atoi(value); err == nil && parsed >= 0 {
+					count = parsed
+				}
+			}
+		}
+	}
+	return []string{
+		"GIT_CONFIG_KEY_" + strconv.Itoa(count) + "=maintenance.auto",
+		"GIT_CONFIG_VALUE_" + strconv.Itoa(count) + "=false",
+		"GIT_CONFIG_COUNT=" + strconv.Itoa(count+1),
+	}
+}
+
 func runGitWithEnvResult(ctx context.Context, gitPath, directory string, extraEnv []string, stdin []byte, args ...string) gitCommandResult {
 	command := exec.CommandContext(ctx, gitPath, append([]string{"-C", directory}, args...)...)
 	command.Stdin = bytes.NewReader(stdin)
-	command.Env = gitEnvironment(os.Environ(), extraEnv)
+	environ := os.Environ()
+	command.Env = gitEnvironment(environ, append(append([]string(nil), extraEnv...), pushConfigEnvironment(environ, extraEnv, args)...))
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
 	command.Stdout = &stdout

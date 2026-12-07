@@ -941,6 +941,27 @@ dates, which has no column for one, is such a cache: the first command run by
 this build replaces it, with no step for anyone to take. With
 `--json`, the normal result envelope contains `taskCount` and `cachePath`.
 
+A rebuild's temporary database is `.cache.sqlite-<random>.tmp` beside the
+cache, with a `.cache.sqlite-<random>.lock` file that the rebuild holds locked
+(`flock(2)`; an exclusive open on Windows) until it has installed or discarded
+the database. A rebuild killed part-way, by SIGKILL or a power cut, runs no
+cleanup of its own, so every open of the cache removes the temporary files
+whose lock nobody holds, together with their SQLite journals. The operating
+system releases the lock when its holder dies, so a rebuild still running in
+another process, such as the sync watcher or `workbook serve`, keeps its files.
+Within one process, a rebuild's files are also skipped by name, whatever the
+lock says: on Linux NFS `flock(2)` is emulated with per-process locks, so a
+second open in the same process (a long-running `workbook serve` or watcher)
+would otherwise be granted the lock of its own running rebuild. Between
+processes the lock works on NFS as elsewhere. Where the file system refuses
+locks altogether, a rebuild builds without one, as before, and its file is
+then treated as a lock-less one below.
+A temporary database with no lock file beside it was left by an earlier
+release, which wrote none; it is removed once none of its files has changed for
+an hour, since that release may still be running. The history validation cache
+(`validation.sqlite`) is built only under its initialization lock, so its next
+build removes any `.validation.sqlite-*.tmp` file it finds.
+
 An `operations` table alongside the task tables materializes each task's recorded
 operations for `workbook show --history`, `--compare`, and web
 `GET /api/tasks/<id>/history`. Its rows are keyed on

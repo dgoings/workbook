@@ -117,6 +117,7 @@ func openStore(ctx context.Context, source taskHeadSource, config core.ProjectCo
 	if err := os.MkdirAll(filepath.Dir(cachePath), 0o755); err != nil {
 		return nil, cacheError("create projection cache directory", err)
 	}
+	removeAbandonedTemporaryCaches(cachePath)
 	db, err := openDatabase(ctx, cachePath)
 	if err != nil {
 		return nil, err
@@ -237,26 +238,27 @@ func (s *Store) rebuildLocked(ctx context.Context) (int, error) {
 		}
 		current, err := s.source.ListTaskHeads(ctx, s.config)
 		if err != nil {
-			_ = os.Remove(temporary)
+			temporary.discard()
 			return 0, err
 		}
 		if !equalHeads(heads, current) && attempt < attempts {
-			_ = os.Remove(temporary)
+			temporary.discard()
 			continue
 		}
 		adopted, err := s.adoptReplacementLocked(ctx)
 		if err != nil {
-			_ = os.Remove(temporary)
+			temporary.discard()
 			return 0, err
 		}
 		if adopted {
-			_ = os.Remove(temporary)
+			temporary.discard()
 			return len(heads), nil
 		}
-		if err := s.replaceAtomically(ctx, temporary); err != nil {
-			_ = os.Remove(temporary)
+		if err := s.replaceAtomically(ctx, temporary.path); err != nil {
+			temporary.discard()
 			return 0, err
 		}
+		temporary.release()
 		return len(heads), nil
 	}
 }
@@ -1697,62 +1699,61 @@ func (s *Store) queryStrings(ctx context.Context, transaction *sql.Tx, query, ta
 	return values, nil
 }
 
-func (s *Store) buildTemporaryDatabase(ctx context.Context, heads []gitstore.TaskHead) (string, error) {
-	temporary, err := os.CreateTemp(filepath.Dir(s.cachePath), "."+filepath.Base(s.cachePath)+"-*.tmp")
+// buildTemporaryDatabase builds a projection of heads in a temporary database
+// beside the cache, locked as in use until the caller releases or discards it
+// (see temporary.go).
+func (s *Store) buildTemporaryDatabase(ctx context.Context, heads []gitstore.TaskHead) (*temporaryCache, error) {
+	temporary, err := createTemporaryCache(s.cachePath)
 	if err != nil {
-		return "", cacheError("create temporary projection cache", err)
+		return nil, cacheError("create temporary projection cache", err)
 	}
-	temporaryPath := temporary.Name()
-	if err := temporary.Close(); err != nil {
-		_ = os.Remove(temporaryPath)
-		return "", cacheError("close temporary projection cache", err)
-	}
+	temporaryPath := temporary.path
 
 	db, err := openDatabase(ctx, temporaryPath)
 	if err != nil {
-		_ = os.Remove(temporaryPath)
-		return "", err
+		temporary.discard()
+		return nil, err
 	}
 	defer func() {
 		_ = db.Close()
 	}()
 	if _, err := db.ExecContext(ctx, schema); err != nil {
-		_ = os.Remove(temporaryPath)
-		return "", cacheError("create temporary projection schema", err)
+		temporary.discard()
+		return nil, cacheError("create temporary projection schema", err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO projection_meta (key, value) VALUES ('schema_version', ?), ('project_id', ?)`, schemaVersion, s.config.ProjectID); err != nil {
-		_ = os.Remove(temporaryPath)
-		return "", cacheError("initialize temporary projection metadata", err)
+		temporary.discard()
+		return nil, cacheError("initialize temporary projection metadata", err)
 	}
 	var snapshots []core.Snapshot
 	var chains []gitstore.TaskOperationsResult
 	if len(heads) > 0 {
 		snapshots, err = s.source.ReadTaskHeads(ctx, s.config, heads)
 		if err != nil {
-			_ = os.Remove(temporaryPath)
-			return "", err
+			temporary.discard()
+			return nil, err
 		}
 		if len(snapshots) != len(heads) {
-			_ = os.Remove(temporaryPath)
-			return "", core.Errorf(core.CategoryCorruptData, "projection rebuild batch returned %d snapshots, want %d", len(snapshots), len(heads))
+			temporary.discard()
+			return nil, core.Errorf(core.CategoryCorruptData, "projection rebuild batch returned %d snapshots, want %d", len(snapshots), len(heads))
 		}
 		for i, snapshot := range snapshots {
 			if err := validateReadSnapshot(heads[i], snapshot); err != nil {
-				_ = os.Remove(temporaryPath)
-				return "", err
+				temporary.discard()
+				return nil, err
 			}
 		}
 		chains, err = s.readOperationChains(ctx, heads, nil)
 		if err != nil {
-			_ = os.Remove(temporaryPath)
-			return "", err
+			temporary.discard()
+			return nil, err
 		}
 	}
 	if err := replaceSnapshots(ctx, db, snapshots, chains); err != nil {
-		_ = os.Remove(temporaryPath)
-		return "", err
+		temporary.discard()
+		return nil, err
 	}
-	return temporaryPath, nil
+	return temporary, nil
 }
 
 func (s *Store) replaceAtomically(ctx context.Context, temporary string) error {
