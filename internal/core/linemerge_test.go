@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"github.com/dgoings/workbook/internal/testenv"
 	"math/rand"
 	"reflect"
 	"strings"
@@ -558,9 +559,10 @@ func TestMergeLinesWorkBudgetIsDeterministic(t *testing.T) {
 		{"past-the-work-budget", alternatingText, strings.Join(replaced, ""), alternatingText, LineMergeTooManyChanges},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			started := time.Now()
+			// Processor time, not the wall clock (testenv.ProcessCPUTime).
+			started := testenv.ProcessCPUTime()
 			first := MergeLines([]byte(test.ancestor), []byte(test.current), []byte(test.other), RelicLineMergeLimits)
-			elapsed := time.Since(started)
+			elapsed := testenv.ProcessCPUTime() - started
 			second := MergeLines([]byte(test.ancestor), []byte(test.current), []byte(test.other), RelicLineMergeLimits)
 			t.Logf("1 MiB merge %s: reason %q, %d bytes, %s", test.name, first.Reason, len(first.Text), elapsed)
 			if first.Reason != test.want {
@@ -575,7 +577,7 @@ func TestMergeLinesWorkBudgetIsDeterministic(t *testing.T) {
 				}
 			}
 			if elapsed > 2*time.Second {
-				t.Fatalf("the merge took %s, want under 2 s", elapsed)
+				t.Fatalf("the merge took %s of processor time, want under 2 s", elapsed)
 			}
 		})
 	}

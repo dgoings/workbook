@@ -412,12 +412,21 @@ func TestMoveTasksSetAsideRefusalNamesARelicConflict(t *testing.T) {
 	syncGit(t, fixture.second.Root, "push", "--quiet", fixture.origin, ref+":"+ref, taskRef(task)+":"+taskRef(task))
 
 	result, err := fixture.first.MoveTasks(ctx, fixture.config, MoveTasksOptions{})
-	if core.CategoryOf(err) != core.CategoryConflict || !result.Verified || len(result.SetAside) != 1 {
-		t.Fatalf("MoveTasks() = (%+v, %v), want the move verified and the task's edit set aside", result, err)
+	if core.CategoryOf(err) != core.CategoryConflict || result.Verified || !result.Finished || len(result.SetAside) != 1 {
+		t.Fatalf("MoveTasks() = (%+v, %v), want the move finished, unverified, and the task's edit set aside", result, err)
 	}
 	for _, want := range []string{task, "set aside, not lost", "relic " + relicID + ": "} {
 		if said := outermostMessage(t, err); !strings.Contains(said, want) {
 			t.Fatalf("MoveTasks() refusal = %q, want it to contain %q: a command prints no more than this", said, want)
 		}
+	}
+
+	// Run again, the task's edit is still set aside and the run is still
+	// not verified. The relic is not counted aside: a body conflict's replay
+	// went on past the save, so the new place holds every one of its
+	// operations, and only the losing text is parked.
+	again, err := fixture.first.MoveTasks(ctx, fixture.config, MoveTasksOptions{})
+	if again.Verified || !again.Finished || again.Aside != 1 || again.Relics != 1 || again.RelicsCarried != 1 || again.RelicsAside != 0 {
+		t.Fatalf("MoveTasks() again = (%+v, %v), want it finished and unverified, with the task counted aside and the relic carried", again, err)
 	}
 }

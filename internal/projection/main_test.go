@@ -21,6 +21,16 @@ import (
 // while it runs to the store it opened, so a concurrently opened store would
 // be counted as its leak.
 //
+//	TestRebuildWithoutFileLockingFallsBackToAnUnlockedTemporary — temporaryLockCreator
+//
+// It replaces the package-level function every rebuild uses to lock its
+// temporary database, so a rebuild in a concurrent test would get the stub.
+//
+//	TestHelperBlockedRebuild — not a test
+//
+// It returns at once unless a test starts it as a child process; it has no
+// reason to be parallel.
+//
 // Nothing else in this package needs to be serial: there is no other t.Setenv,
 // os.Setenv, Chdir, PATH shim, port or cross-test global for one to protect.
 //

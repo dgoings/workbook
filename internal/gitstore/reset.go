@@ -250,7 +250,12 @@ func (r *Repository) PlanLocalReset(ctx context.Context, remote string) (LocalRe
 	}
 	plan.Refs = refs
 	for _, ref := range refs {
-		if ref.kept() && setAsideNamespace(ref.Ref) {
+		// A parked ref's side ref (overriddenRefSuffix) holds no work of its
+		// own, only where a replay overrode the parked tip's description, and
+		// never exists without that parked ref, which is listed. It is
+		// bundled and deleted with every other ref, and not named as
+		// set-aside work.
+		if ref.kept() && setAsideNamespace(ref.Ref) && !strings.HasSuffix(ref.Ref, overriddenRefSuffix) {
 			plan.SetAside = append(plan.SetAside, ref.Ref)
 		}
 	}
@@ -985,6 +990,13 @@ func (r *Repository) localResetCaches(ctx context.Context) (caches []string, lef
 		return nil, 0, core.Wrap(core.CategoryOperational, "cannot read Workbook's cache directory", err)
 	default:
 		for _, entry := range entries {
+			// The synchronization lock stays: another process can hold it
+			// right now, and removing it would let the next synchronization
+			// lock a new file beside one still held (on Windows the removal
+			// would fail outright). It holds no task data.
+			if entry.Name() == syncLockFilename {
+				continue
+			}
 			caches = append(caches, filepath.Join(cacheDir, entry.Name()))
 		}
 	}
@@ -1020,7 +1032,7 @@ func (r *Repository) localResetCaches(ctx context.Context) (caches []string, lef
 }
 
 // removeCaches removes what localResetCaches lists, then the Git directory's
-// workbook/ folder itself. A tracked file is never removed, and neither is
+// workbook/ folder itself unless the synchronization lock keeps it. A tracked file is never removed, and neither is
 // any file under .workbook/ that Workbook did not write. It returns the paths
 // removed, none that were already gone, and how many files it left.
 func (r *Repository) removeCaches(ctx context.Context) ([]string, int, error) {
@@ -1036,6 +1048,9 @@ func (r *Repository) removeCaches(ctx context.Context) ([]string, int, error) {
 		removed = append(removed, path)
 	}
 	cacheDir := filepath.Join(r.CommonGitDir, "workbook")
+	if _, err := os.Lstat(filepath.Join(cacheDir, syncLockFilename)); err == nil {
+		return removed, left, nil
+	}
 	if err := os.Remove(cacheDir); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return removed, left, core.Wrap(core.CategoryOperational, "cannot remove "+cacheDir, err)
 	}

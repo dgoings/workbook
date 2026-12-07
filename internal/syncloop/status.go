@@ -45,6 +45,12 @@ type Status struct {
 	// watcher stopped and no command has reported yet. It shares the conflict
 	// budget, so a status carrying both still fits what a client reads.
 	RelicConflicts []RelicConflictEntry `json:"relicConflicts,omitempty"`
+	// Notices holds the comment-removed reports the watcher met (comment
+	// edits a removal on origin dropped) that no command on their task has
+	// delivered yet. They are kept apart from Conflicts because they gate
+	// nothing: a command on the task reports them and proceeds. A task can hold
+	// one of each, and neither hides the other.
+	Notices []ConflictEntry `json:"notices,omitempty"`
 	// IgnoredRefs names the refs under origin's task namespace the last
 	// synchronization skipped. It is the set that synchronization observed
 	// rather than an accumulating memory: the tracking mirror is pruned against
@@ -61,6 +67,25 @@ type ConflictEntry struct {
 	core.Conflict
 	Head string `json:"head"`
 }
+
+// ConflictKey identifies one held conflict among those a task can hold over
+// time: the tip it was met on, its type, and the parked tip it set aside, if
+// any. Two conflicts with the same key are the same conflict for every purpose
+// the watcher has.
+type ConflictKey struct {
+	Head      string            `json:"head"`
+	Type      core.ConflictType `json:"type"`
+	ParkedRef string            `json:"parkedRef,omitempty"`
+	Parked    string            `json:"parked,omitempty"`
+}
+
+func (e ConflictEntry) conflictKey() ConflictKey {
+	return ConflictKey{Head: e.Head, Type: e.Type, ParkedRef: e.ParkedRef, Parked: e.Parked}
+}
+
+// Key is the entry's ConflictKey, which an acknowledgement sends so that it
+// drops this entry and never one recorded after it was read.
+func (e ConflictEntry) Key() ConflictKey { return e.conflictKey() }
 
 // StaleAfter is how long a watcher may go without synchronizing before a
 // command stops trusting it. Three intervals tolerates one slow fetch and one
@@ -97,21 +122,30 @@ type RelicConflictEntry struct {
 }
 
 // conflictRecord is what conflictSet needs of an entry: the record it names,
-// the tip it was recorded against, the kind of conflict it is, and the key it
-// is kept under. A task has one conflict at a time, so its key is the task; a
-// relic can have one per part, so its key adds the kind and the part.
+// the tip it was recorded against, the kind of conflict it is, the key it is
+// kept under, and its identity among the entries one key holds over time. A
+// task has one conflict at a time, so its key is the task; a relic can have
+// one per part, so its key adds the kind and the part. seen reports whether
+// an acknowledgement naming seen, or nil for one naming only the record, is
+// about this entry.
 type conflictRecord interface {
 	ConflictEntry | RelicConflictEntry
 	recordID() string
 	recordedHead() string
 	kind() string
 	key() string
+	identity() string
+	seen(*ConflictKey) bool
 }
 
 func (e ConflictEntry) recordID() string     { return e.TaskID }
 func (e ConflictEntry) recordedHead() string { return e.Head }
 func (e ConflictEntry) kind() string         { return string(e.Type) }
 func (e ConflictEntry) key() string          { return e.TaskID }
+func (e ConflictEntry) identity() string {
+	return e.Head + "\x00" + string(e.Type) + "\x00" + e.ParkedRef + "\x00" + e.Parked
+}
+func (e ConflictEntry) seen(key *ConflictKey) bool { return key == nil || e.conflictKey() == *key }
 
 func (e RelicConflictEntry) recordID() string     { return e.RelicID }
 func (e RelicConflictEntry) recordedHead() string { return e.Head }
@@ -119,6 +153,11 @@ func (e RelicConflictEntry) kind() string         { return string(e.Type) }
 func (e RelicConflictEntry) key() string {
 	return e.RelicID + "\x00" + string(e.Type) + "\x00" + e.Part
 }
+func (e RelicConflictEntry) identity() string { return e.key() + "\x00" + e.Head }
+
+// A relic's acknowledgement names only the relic, and drops every conflict it
+// holds.
+func (e RelicConflictEntry) seen(key *ConflictKey) bool { return key == nil }
 
 // conflictSet is the watcher's memory of conflicts no command has reported,
 // one set for tasks and one for relics, each keyed by the record it names and,
@@ -154,15 +193,63 @@ func (c *conflictSet[E]) add(entry E) bool {
 	return true
 }
 
+// mergeNotice records a notice, folding its dropped edits into one the task
+// already holds so that two rounds that each dropped an edit report both, and
+// reports whether anything was new.
+func mergeNotice(c *conflictSet[ConflictEntry], entry ConflictEntry) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	existing, found := c.entries[entry.key()]
+	if !found || existing.CommentRemoved == nil || entry.CommentRemoved == nil {
+		c.entries[entry.key()] = entry
+		return true
+	}
+	known := make(map[string]struct{}, len(existing.CommentRemoved.Edits))
+	for _, edit := range existing.CommentRemoved.Edits {
+		known[edit.OperationID] = struct{}{}
+	}
+	detail := *existing.CommentRemoved
+	detail.Edits = append([]core.DroppedCommentEdit(nil), existing.CommentRemoved.Edits...)
+	added := false
+	for _, edit := range entry.CommentRemoved.Edits {
+		if _, seen := known[edit.OperationID]; seen {
+			continue
+		}
+		detail.Edits = append(detail.Edits, edit)
+		added = true
+	}
+	if !added {
+		return false
+	}
+	// The newest parked ref is named: it is the one the newest edit is on,
+	// and each edit names its own commit.
+	detail.ParkedRef = entry.CommentRemoved.ParkedRef
+	existing.CommentRemoved = &detail
+	// The key moves with the notice, so an acknowledgement of the notice as a
+	// command read it before this merge leaves the merged one in place.
+	existing.Head = entry.Head
+	existing.ParkedRef = entry.ParkedRef
+	existing.Parked = entry.Parked
+	c.entries[entry.key()] = existing
+	return true
+}
+
 // acknowledge drops the entries a command just reported, every one naming the
 // record, reproducing the one-shot semantics of the inline gate: the identical
 // retry then proceeds.
-func (c *conflictSet[E]) acknowledge(id string) bool {
+//
+// A task's acknowledgement naming the entry it reported (seen) drops that
+// entry only. A command reads the set, decides, and acknowledges on a second
+// connection, and a round can replace the task's entry in between with a
+// conflict nobody has seen; dropping that one by task ID would lose it
+// unreported. One naming only the record, from a build that sent nothing
+// more or for a relic, drops whatever the record holds, as it always did.
+func (c *conflictSet[E]) acknowledge(id string, seen *ConflictKey) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	dropped := false
 	for key, entry := range c.entries {
-		if entry.recordID() == id {
+		if entry.recordID() == id && entry.seen(seen) {
 			delete(c.entries, key)
 			dropped = true
 		}
@@ -197,6 +284,21 @@ func (c *conflictSet[E]) expire(current map[string]string) {
 	}
 }
 
+// drop removes the given entries, each only while it is still the one held
+// under its key: a newer conflict recorded on the record between the read and
+// the drop is a different conflict and stays. The watcher drops a task
+// conflict whose set-aside edit was dismissed, and a notice whose edit is no
+// longer parked, this way.
+func (c *conflictSet[E]) drop(stale []E) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, entry := range stale {
+		if current, found := c.entries[entry.key()]; found && current.identity() == entry.identity() {
+			delete(c.entries, entry.key())
+		}
+	}
+}
+
 func (c *conflictSet[E]) list() []E {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -224,13 +326,16 @@ func boundConflicts(entries []ConflictEntry) []ConflictEntry {
 	return bounded
 }
 
-// boundStatusConflicts bounds the task and relic conflicts of one status
-// together, tasks first: relic conflicts are served from what the task
-// conflicts left of maxConflictBytes.
-func boundStatusConflicts(tasks []ConflictEntry, relics []RelicConflictEntry) ([]ConflictEntry, []RelicConflictEntry) {
+// boundStatusConflicts bounds the task conflicts, the relic conflicts and the
+// notices of one status together, in that order: each is served from what
+// the ones before it left of maxConflictBytes. Conflicts come first because
+// they gate commands, so they are the ones that must stay visible to be
+// acknowledged; a notice gates nothing.
+func boundStatusConflicts(tasks []ConflictEntry, relics []RelicConflictEntry, notices []ConflictEntry) ([]ConflictEntry, []RelicConflictEntry, []ConflictEntry) {
 	tasks, used := boundConflictEntries(tasks, 0)
-	relics, _ = boundConflictEntries(relics, used)
-	return tasks, relics
+	relics, used = boundConflictEntries(relics, used)
+	notices, _ = boundConflictEntries(notices, used)
+	return tasks, relics, notices
 }
 
 // boundConflictEntries keeps the longest prefix of entries whose encoding,
@@ -296,6 +401,12 @@ type nudgeRequest struct {
 type ackRequest struct {
 	TaskID  string `json:"taskId"`
 	RelicID string `json:"relicId,omitempty"`
+	// Entry names the held conflict the command reported. A watcher from
+	// before it existed ignores it and drops whatever the task holds.
+	Entry *ConflictKey `json:"entry,omitempty"`
+	// Notice acknowledges the task's held notice rather than its conflict. A
+	// watcher from before notices existed ignores it, and holds no notice.
+	Notice bool `json:"notice,omitempty"`
 }
 
 type response struct {

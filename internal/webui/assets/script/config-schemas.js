@@ -336,7 +336,7 @@
         control.type = "button";
         control.className = modifier ? "admin-button " + modifier : "admin-button";
         text(control, caption);
-        if (description) control.setAttribute("aria-label", withoutDirectionControls(description));
+        if (description) control.setAttribute("aria-label", drawnText(description));
         control.addEventListener("click", onClick);
         schemaControls.push(control);
         control.dataset.blocked = "false";

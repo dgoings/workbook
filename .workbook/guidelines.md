@@ -1,4 +1,4 @@
-<!-- workbook:begin generator=v0.7.0-340-gb795b3d5 sha256=bef051d23c50e8ae9e18b879906c314e3c97b10a0d4fdb4e05db7d602e3fa1b3 -->
+<!-- workbook:begin generator=dev sha256=27d8881e1f576a0a7beacb263d027cf587ac3bc39ea419aa256e8ccce9808cd5 -->
 # Workbook guidelines
 
 Workbook tracks this project's tasks in Git refs under `refs/workbook/tasks/`
@@ -291,7 +291,7 @@ Check the result of every mutation; do not assume it succeeded.
 | 5 | `validation` | change the input; it fails the same way on every retry |
 | 6 | `stale-write` | retry the identical command; it will probably succeed. A relic save refused for its `--base` needs a fresh read first |
 | 7 | `corrupt-data` | read the message; repair or rebuild before continuing |
-| 8 | `conflict` | read the envelope's `conflict` list (`relicConflict` for a relic), change the input, then retry |
+| 8 | `conflict` | read the envelope's `conflict` list (`relicConflict` for a relic), change the input, then retry; a `comment-removed` entry alone never causes it |
 | 10 | `assigned` | somebody else holds that task; pick another one, or `--force` to share it |
 
 ## Publication is automatic
@@ -342,11 +342,21 @@ the intent is clear, combine your edit with `theirs` and save the result with
 `workbook update <id> --description <text>`; otherwise show the user both
 versions and ask.
 
+The `conflict` list can also hold a `comment-removed` entry, which is a
+report, not a stop: a local edit of a comment the tasks remote removed was
+dropped, because a removal stands. It never refuses a command and never exits
+`8` by itself; the command's own change is recorded and published as usual.
+It carries the dropped text and the parked ref under `refs/workbook/reconciled/`
+that keeps it on this clone. Add the text again as a new comment if it is
+still wanted.
+
 A running watcher does remember conflicts between invocations, because it
 meets them with nobody present and a stopped replay leaves nothing for the
 next fetch to find. It reports each one to its own terminal, gates the next
 mutation of that task, and forgets it once reported or once the task moves
-on, so the retry behaves exactly as it does without one.
+on, so the retry behaves exactly as it does without one. A `comment-removed`
+report it holds gates nothing: the next command on that task proceeds and
+carries it once.
 
 `workbook fetch`, `workbook push`, and `workbook sync` remain available for
 explicit whole-project synchronization.

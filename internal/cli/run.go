@@ -579,6 +579,11 @@ func runSyncStatus(repository *gitstore.Repository, stdout io.Writer, jsonMode b
 			for _, entry := range status.RelicConflicts {
 				result.RelicConflicts = append(result.RelicConflicts, entry.RelicConflict)
 			}
+			// The comment-removed reports it holds for the next command on
+			// their task are listed too, by their type.
+			for _, entry := range status.Notices {
+				result.Conflicts = append(result.Conflicts, entry.Conflict)
+			}
 		}
 	}
 
@@ -1753,9 +1758,10 @@ func runNextClaim(
 		// local operations could not be replayed is left exactly where the fetch
 		// put it rather than being claimed on top of a history that dropped
 		// them.
+		session.deliverNotice(ctx, task.ID)
 		if conflict := session.conflictFor(ctx, task.ID); conflict != nil {
-			session.acknowledge(*conflict)
-			return core.MutationResult{}, core.ConflictError([]core.Conflict{*conflict})
+			session.ackNotice()
+			return core.MutationResult{}, session.refuseConflict(*conflict)
 		}
 		return session.service.UpdateMutation(ctx, task.ID, core.UpdateInput{
 			Assignments: []core.AssignmentChange{{OnlyIfUnheld: true}},
@@ -2331,7 +2337,8 @@ func runServeWithEnvironment(
 		// it. A value rather than a reader: `serve` is bound to one worktree for
 		// its whole life, and a checkout that moved out from under it has taken
 		// every other answer with it.
-		RepoName: filepath.Base(repository.Root),
+		RepoName:  filepath.Base(repository.Root),
+		ProjectID: service.Config.ProjectID,
 		List: func(requestContext context.Context) ([]core.Task, error) {
 			reader, err := current(requestContext)
 			if err != nil {
@@ -2921,7 +2928,7 @@ func (p *boardPublisher) publish(
 		// own log while the page said nothing, so this checkout's copy of the
 		// remote's identity ref, which the watcher keeps current, is read
 		// again first: a local read, never a network one (CheckRemoteNotMoved).
-		if movedErr := p.repository.CheckRemoteNotMoved(ctx, true); movedErr != nil {
+		if movedErr := p.repository.CheckRemoteNotMoved(ctx); movedErr != nil {
 			result.Warnings = append(result.Warnings, publicationWarning(movedErr))
 			return result, nil
 		}
@@ -2975,7 +2982,7 @@ func (p *boardPublisher) publishConfig(ctx context.Context) []core.Warning {
 		return nil
 	}
 	if !p.inline.Load() {
-		if movedErr := p.repository.CheckRemoteNotMoved(ctx, true); movedErr != nil {
+		if movedErr := p.repository.CheckRemoteNotMoved(ctx); movedErr != nil {
 			return []core.Warning{publicationWarning(movedErr)}
 		}
 		if p.handOff("") {
@@ -3334,6 +3341,7 @@ func openRepositoryFor(ctx context.Context, cwd string, stderr io.Writer, remote
 		return nil, core.ProjectConfig{}, err
 	}
 	repository.Now = recordedNow
+	repository.SyncNotices = stderr
 	config, err := repository.LoadConfig()
 	if err != nil {
 		return nil, core.ProjectConfig{}, err
@@ -3356,30 +3364,52 @@ func openRepositoryFor(ctx context.Context, cwd string, stderr io.Writer, remote
 }
 
 // unreadableParkedLog names each parked ref the board skipped because it
-// cannot be read, once for each commit and reason, so a board polling every
-// second does not repeat it.
+// cannot be read, once for each commit the ref holds, so a board polling every
+// second does not repeat it, nor does a task whose tip moves and changes the
+// reason's wording.
+//
+// It remembers only the refs the latest listing reported unreadable: one it
+// no longer reports, because somebody dismissed or removed it, it became
+// readable, or its task is gone from the board after a reset, is forgotten,
+// so the record is never larger than the refs it describes. The board always
+// lists every task it shows, so a ref is not forgotten merely because a
+// listing left its task out. A ref forgotten and met unreadable again is
+// named again.
 type unreadableParkedLog struct {
-	mu     sync.Mutex
-	out    io.Writer
-	logged map[string]struct{}
+	mu  sync.Mutex
+	out io.Writer
+	// logged holds, by parked ref name, the task and the commit it was
+	// logged for.
+	logged map[string]gitstore.UnreadableParkedRef
 }
 
+// note logs what refs names that has not been logged, and forgets what was
+// logged that refs no longer names.
 func (log *unreadableParkedLog) note(refs []gitstore.UnreadableParkedRef) {
-	if len(refs) == 0 || log.out == nil {
+	if log.out == nil {
 		return
 	}
 	log.mu.Lock()
 	defer log.mu.Unlock()
 	if log.logged == nil {
-		log.logged = make(map[string]struct{})
+		if len(refs) == 0 {
+			return
+		}
+		log.logged = make(map[string]gitstore.UnreadableParkedRef)
 	}
+	current := make(map[string]struct{}, len(refs))
 	for _, ref := range refs {
-		key := ref.Ref + "\x00" + ref.Commit + "\x00" + ref.Reason
-		if _, done := log.logged[key]; done {
+		current[ref.Ref] = struct{}{}
+		if logged, done := log.logged[ref.Ref]; done && logged.Commit == ref.Commit {
 			continue
 		}
-		log.logged[key] = struct{}{}
+		log.logged[ref.Ref] = ref
 		fmt.Fprintf(log.out, "workbook serve: skipped parked ref %s (commit %s) of %s, which cannot be shown as set-aside edits: %s\n",
 			ref.Ref, ref.Commit, ref.TaskID, ref.Reason)
+	}
+	for name := range log.logged {
+		if _, still := current[name]; !still {
+			delete(log.logged, name)
+		}
 	}
 }

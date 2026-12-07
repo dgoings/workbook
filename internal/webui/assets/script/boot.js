@@ -224,15 +224,15 @@
       // Both are cleaned once, here, where they are read: the project's name
       // is text anybody who can open this board can set, and every route's
       // tab title, the settings form's placeholder and the board's own title
-      // are built from these. See withoutDirectionControls.
-      const boardName = withoutDirectionControls(boardView.dataset.projectName || "Workbook board");
+      // are built from these. See drawnText.
+      const boardName = drawnText(boardView.dataset.projectName || "Workbook board");
       // What this board would be called if its name were cleared, which is what
       // the settings form's own placeholder says. It is not boardName: a project
       // called Atlas whose name field is emptied gets the generic heading, so a
       // placeholder reading "Atlas" would be advertising the value the field no
       // longer holds — and would go on doing so after a save that cleared it.
-      const boardDefaultName = withoutDirectionControls(boardView.dataset.defaultProjectName || "Workbook board");
-      const boardTitleSuffix = " · " + withoutDirectionControls(boardView.dataset.titleSuffix || "Workbook");
+      const boardDefaultName = drawnText(boardView.dataset.defaultProjectName || "Workbook board");
+      const boardTitleSuffix = " · " + drawnText(boardView.dataset.titleSuffix || "Workbook");
       // The configuration ledger tip these columns were built from. The server
       // renders it into the page and repeats it on every poll, so the poll can
       // notice a change without fetching the vocabulary itself once a second.

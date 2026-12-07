@@ -20,6 +20,7 @@ type moveRun struct {
 	Tasks      int    `json:"tasks"`
 	Identical  int    `json:"identical"`
 	Carried    int    `json:"carried"`
+	Aside      int    `json:"aside"`
 	Verified   bool   `json:"verified"`
 	Stragglers *struct {
 		Operations int      `json:"operations"`
@@ -45,8 +46,10 @@ func moveTasksAgain(t *testing.T, project tasksRemoteProject, wantCode int) move
 	if err := json.Unmarshal(assertJSONResult(t, stdout, "move-tasks").Data, &moved); err != nil {
 		t.Fatal(err)
 	}
-	if !moved.Verified {
-		t.Fatalf("move-tasks result = %+v, want verified", moved)
+	// A run is verified exactly when it leaves nothing set aside: an edit
+	// kept in this checkout is one the new place does not hold.
+	if moved.Verified != (len(moved.SetAside) == 0) {
+		t.Fatalf("move-tasks result = %+v, want verified unless something is set aside", moved)
 	}
 	return moved
 }
@@ -211,6 +214,8 @@ func TestMoveTasksCarriesAStragglerOnceHoweverOftenItRuns(t *testing.T) {
 
 // A straggler that conflicts with the new place's history is set aside once,
 // named, with exit 8; a rerun reports it set aside and does not try it again.
+// None of those runs is reported verified, and the task is counted as lacking
+// the set-aside edit rather than as holding every operation.
 func TestMoveTasksSetsAsideAConflictingStragglerOnce(t *testing.T) {
 	t.Parallel()
 	project := codeProject(t, testrepo.FormatSHA1)
@@ -241,13 +246,24 @@ func TestMoveTasksSetsAsideAConflictingStragglerOnce(t *testing.T) {
 		first.SetAside[0].ParkedRef == "" {
 		t.Fatalf("set aside = %+v", first.SetAside)
 	}
+	if first.Verified || first.Aside != 1 || first.Identical+first.Carried+first.Aside != first.Tasks {
+		t.Fatalf("move-tasks result = %+v, want unverified with the task counted aside", first)
+	}
 	totals := requireEachOperationOnce(t, project.tasks)
 	commits := taskCommitCount(t, project.tasks, edited)
 	for round := 0; round < 2; round++ {
 		again := moveTasksAgain(t, project, 0)
-		if len(again.SetAside) != 1 || again.SetAside[0].ParkedRef != "" || again.Stragglers != nil {
+		if len(again.SetAside) != 1 || again.SetAside[0].ParkedRef != "" || again.Stragglers != nil || again.Aside != 1 {
 			t.Fatalf("rerun %d = %+v, want the operation reported set aside earlier and nothing carried", round, again)
 		}
+	}
+	code, stdout, stderr = run(t, project.seed, "move-tasks")
+	if code != 0 || !strings.Contains(stdout, "1 at the same commit, 0 holding every operation under other commits, 1 lacking the edits set aside below") {
+		t.Fatalf("move-tasks text rerun = (%d, %q, %q), want the task counted as lacking the set-aside edit", code, stdout, stderr)
+	}
+	code, stdout, stderr = run(t, project.seed, "move-tasks")
+	if code != 0 || !strings.Contains(stdout, "1 at the same commit, 0 holding every operation under other commits, 1 lacking the edits set aside below") {
+		t.Fatalf("move-tasks text rerun = (%d, %q, %q), want the task counted as lacking the set-aside edit", code, stdout, stderr)
 	}
 	if got := taskCommitCount(t, project.tasks, edited); got != commits {
 		t.Fatalf("tasks holds %d commits for %s after the reruns, want %d", got, edited, commits)

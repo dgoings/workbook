@@ -412,18 +412,27 @@ window.fetch = (url, options = {}) => {
   const method = (options.method || "GET").toUpperCase();
   if (!holdWhen(address, method)) return realFetch(url, options);
   return new Promise((resolve, reject) => {
-    held.push({ address, method, release: () => realFetch(url, options).then(resolve, reject) });
+    held.push({ address, method, release: () => realFetch(url, options).then((response) => { resolve(response); return response; }, (error) => { reject(error); throw error; }) });
   });
+};
+// The answers whose body the page has finished reading. The page reads every
+// schema answer with response.json(), and decides what to do with it in the
+// same turn, so a read body is the marked state release waits for.
+const answered = new WeakSet();
+const realJSON = Response.prototype.json;
+Response.prototype.json = function () {
+  return realJSON.call(this).finally(() => answered.add(this));
 };
 const waitForHeld = (count) => waitFor(() => held.length >= count, count + " held requests");
 // Lets the held request for address go and waits for the page to have taken
-// its answer.
+// its answer: to have read its body and run what follows that read.
 const release = async (address) => {
   const index = held.findIndex((request) => request.address.startsWith(address));
   if (index < 0) throw new Error("nothing held for " + address);
   const [request] = held.splice(index, 1);
-  await request.release();
-  await new Promise((resolve) => setTimeout(resolve, 150));
+  const response = await request.release();
+  await waitFor(() => answered.has(response), "the page to read the answer for " + address);
+  await new Promise((resolve) => setTimeout(resolve, 0));
 };
 `
 

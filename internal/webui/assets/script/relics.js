@@ -426,7 +426,7 @@
         const meta = relicElement("p", "relic-row__meta");
         meta.append(relicElement("span", "relic-row__type", summary.type || ""), relicTime(summary.updatedAt || summary.createdAt));
         row.append(line, meta);
-        return { id: summary.id || "", type: summary.type || "", folded: withoutDirectionControls(title).toLowerCase(),
+        return { id: summary.id || "", type: summary.type || "", folded: drawnText(title).toLowerCase(),
           row, link: addressable ? heading : null, href: "" };
       }
       // Newest change first, the ID ordering relics changed at the same moment.

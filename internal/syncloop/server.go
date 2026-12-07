@@ -29,6 +29,7 @@ type server struct {
 	snapshot       *atomic.Pointer[Status]
 	conflicts      *conflictSet[ConflictEntry]
 	relicConflicts *conflictSet[RelicConflictEntry]
+	notices        *conflictSet[ConflictEntry]
 	nudges         chan struct{}
 }
 
@@ -114,10 +115,14 @@ func (s *server) handle(_ context.Context, conn net.Conn) {
 		s.wake()
 		s.reply(conn, response{OK: true})
 	case message.Ack != nil && message.Ack.RelicID != "":
-		s.relicConflicts.acknowledge(message.Ack.RelicID)
+		s.relicConflicts.acknowledge(message.Ack.RelicID, nil)
 		s.reply(conn, response{OK: true})
 	case message.Ack != nil:
-		s.conflicts.acknowledge(message.Ack.TaskID)
+		if message.Ack.Notice {
+			s.notices.acknowledge(message.Ack.TaskID, message.Ack.Entry)
+		} else {
+			s.conflicts.acknowledge(message.Ack.TaskID, message.Ack.Entry)
+		}
 		s.reply(conn, response{OK: true})
 	default:
 		s.reply(conn, response{Error: "request names no command"})
@@ -130,7 +135,7 @@ func (s *server) handle(_ context.Context, conn net.Conn) {
 // refuses would leave this watcher unusable and its conflicts undrainable.
 func (s *server) status() *Status {
 	current := *s.snapshot.Load()
-	current.Conflicts, current.RelicConflicts = boundStatusConflicts(s.conflicts.list(), s.relicConflicts.list())
+	current.Conflicts, current.RelicConflicts, current.Notices = boundStatusConflicts(s.conflicts.list(), s.relicConflicts.list(), s.notices.list())
 	return &current
 }
 

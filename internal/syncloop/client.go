@@ -77,6 +77,24 @@ func (c *Client) AcknowledgeRelic(relicID string) error {
 	return err
 }
 
+// AcknowledgeEntry reports that one held conflict reached a caller. The watcher
+// drops it only while it is still the conflict the task holds, so a conflict a
+// round recorded after the caller read the set stays for the next command.
+func (c *Client) AcknowledgeEntry(entry ConflictEntry) error {
+	key := entry.Key()
+	_, err := c.exchange(request{Ack: &ackRequest{TaskID: entry.TaskID, Entry: &key}})
+	return err
+}
+
+// AcknowledgeNotice reports that one held comment-removed notice reached a
+// caller, so the watcher stops holding it. It leaves a conflict on the same
+// task alone, and, like AcknowledgeEntry, keeps a notice a later round grew.
+func (c *Client) AcknowledgeNotice(entry ConflictEntry) error {
+	key := entry.Key()
+	_, err := c.exchange(request{Ack: &ackRequest{TaskID: entry.TaskID, Notice: true, Entry: &key}})
+	return err
+}
+
 func (c *Client) Close() error {
 	return c.conn.Close()
 }

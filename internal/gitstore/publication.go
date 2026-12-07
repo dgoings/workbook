@@ -346,30 +346,26 @@ func (r *Repository) strandedRefusal(ctx context.Context, remote string, moved T
 		accepted, moved.URL, moved.Remote, next, remote)
 }
 
-// CheckRemoteNotMoved reads, without asking the remote anything, whether this
-// checkout's copy of the tasks remote's identity ref carries the tasks-moved
-// marker, and returns the moved refusal when it does.
+// CheckRemoteNotMoved reads again, without asking the remote anything,
+// whether this checkout's copy of the tasks remote's identity ref carries the
+// tasks-moved marker, and returns the moved refusal when it does.
 //
-// It is for a command that is about to record a change and hand its
-// publication to a watcher. The watcher fetches the remote's identity ref into
-// that copy on every round, so a marker published to the remote reaches the
-// copy within one watcher interval, and this check refuses from then on; the
-// watcher itself is refused publishing there and logs it once. Asking the
-// remote instead would put a network round trip back on the path a watcher
-// exists to keep it off.
-//
-// reread reads the ref again, for a long-lived handle such as a board's;
-// otherwise the listing this command made when it opened the project serves,
-// which costs nothing more (CheckTasksRemote read the same ref then).
-func (r *Repository) CheckRemoteNotMoved(ctx context.Context, reread bool) error {
+// It is for a long-lived handle, such as a board's, that is about to record a
+// change and hand its publication to a watcher. The watcher fetches the
+// remote's identity ref into that copy on every round, so a marker published
+// to the remote reaches the copy within one watcher interval, and this check
+// refuses from then on; the watcher itself is refused publishing there and
+// logs it once. Asking the remote instead would put a network round trip back
+// on the path a watcher exists to keep it off. A command that opens the
+// project for one change needs no second look: CheckTasksRemote read the same
+// ref when it opened it.
+func (r *Repository) CheckRemoteNotMoved(ctx context.Context) error {
 	if moved := r.observedMove(); moved != nil {
 		return r.remoteMarkedMoved(ctx, *moved, true)
 	}
-	if reread {
-		r.metadataMu.Lock()
-		r.trackedIdentity = trackedIdentityHead{}
-		r.metadataMu.Unlock()
-	}
+	r.metadataMu.Lock()
+	r.trackedIdentity = trackedIdentityHead{}
+	r.metadataMu.Unlock()
 	remote := r.remote()
 	head, found, err := r.trackingIdentityHead(ctx, remote)
 	if err != nil || !found {

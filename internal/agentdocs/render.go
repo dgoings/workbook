@@ -208,7 +208,7 @@ func RenderGuidelines(
 		{core.CategoryValidation, "change the input; it fails the same way on every retry"},
 		{core.CategoryStaleWrite, "retry the identical command; it will probably succeed. A relic save refused for its `--base` needs a fresh read first"},
 		{core.CategoryCorruptData, "read the message; repair or rebuild before continuing"},
-		{core.CategoryConflict, "read the envelope's `conflict` list (`relicConflict` for a relic), change the input, then retry"},
+		{core.CategoryConflict, "read the envelope's `conflict` list (`relicConflict` for a relic), change the input, then retry; a `comment-removed` entry alone never causes it"},
 		{core.CategoryAssigned, "somebody else holds that task; pick another one, or `--force` to share it"},
 	} {
 		builder.WriteString("| " + strconv.Itoa(core.ExitCode(core.Errorf(category.category, "x"))) +
@@ -255,11 +255,20 @@ func RenderGuidelines(
 	builder.WriteString("the intent is clear, combine your edit with `theirs` and save the result with\n")
 	builder.WriteString("`workbook update <id> --description <text>`; otherwise show the user both\n")
 	builder.WriteString("versions and ask.\n\n")
+	builder.WriteString("The `conflict` list can also hold a `comment-removed` entry, which is a\n")
+	builder.WriteString("report, not a stop: a local edit of a comment the tasks remote removed was\n")
+	builder.WriteString("dropped, because a removal stands. It never refuses a command and never exits\n")
+	builder.WriteString("`8` by itself; the command's own change is recorded and published as usual.\n")
+	builder.WriteString("It carries the dropped text and the parked ref under `refs/workbook/reconciled/`\n")
+	builder.WriteString("that keeps it on this clone. Add the text again as a new comment if it is\n")
+	builder.WriteString("still wanted.\n\n")
 	builder.WriteString("A running watcher does remember conflicts between invocations, because it\n")
 	builder.WriteString("meets them with nobody present and a stopped replay leaves nothing for the\n")
 	builder.WriteString("next fetch to find. It reports each one to its own terminal, gates the next\n")
 	builder.WriteString("mutation of that task, and forgets it once reported or once the task moves\n")
-	builder.WriteString("on, so the retry behaves exactly as it does without one.\n\n")
+	builder.WriteString("on, so the retry behaves exactly as it does without one. A `comment-removed`\n")
+	builder.WriteString("report it holds gates nothing: the next command on that task proceeds and\n")
+	builder.WriteString("carries it once.\n\n")
 	builder.WriteString("`workbook fetch`, `workbook push`, and `workbook sync` remain available for\n")
 	builder.WriteString("explicit whole-project synchronization.\n\n")
 	builder.WriteString("## Continuous synchronization\n\n")

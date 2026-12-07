@@ -326,7 +326,7 @@ func TestMoveTasksCleanUpWaitsWhenTheMoveSetEditsAside(t *testing.T) {
 	if err := json.Unmarshal(assertJSONResult(t, stdout, "move-tasks").Data, &moved); err != nil {
 		t.Fatal(err)
 	}
-	if !moved.Verified || len(moved.SetAside) != 1 || moved.CleanUp != nil || moved.CleanUpNext != "workbook move-tasks --clean-up" {
+	if moved.Verified || len(moved.SetAside) != 1 || moved.CleanUp != nil || moved.CleanUpNext != "workbook move-tasks --clean-up" {
 		t.Fatalf("move-tasks --clean-up = %+v, cleanUp %+v, next %q", moved.MoveTasksResult, moved.CleanUp, moved.CleanUpNext)
 	}
 	if got := refsUnder(t, project.code, "refs/workbook/"); got != before {

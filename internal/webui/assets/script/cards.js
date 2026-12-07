@@ -288,7 +288,7 @@
         const priorityNote = priorityStranded ? ", at the unrecognized priority " + task.priority : "";
         // Cleaned as the server's card template cleans it, so a card the poll
         // redraws names its task the way the card the page loaded with did.
-        article.setAttribute("aria-label", withoutDirectionControls(view.pending
+        article.setAttribute("aria-label", drawnText(view.pending
           ? "Task " + task.title + ", saving"
           : task.deleted
             // A deleted card drags too, and the only place it can go is a
@@ -308,7 +308,7 @@
           else parts.link.href = "/tasks/" + encodeURIComponent(task.id);
         }
         parts.restore.hidden = !task.deleted;
-        parts.restore.setAttribute("aria-label", withoutDirectionControls("Restore task " + task.title));
+        parts.restore.setAttribute("aria-label", drawnText("Restore task " + task.title));
         if (parts.idText) text(parts.idText, view.idPrefix);
         // The chip is the priority's token, not this project's label for it,
         // and the server's card template says the same so the two never

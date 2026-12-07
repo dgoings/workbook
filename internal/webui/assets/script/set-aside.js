@@ -172,12 +172,13 @@
                     }
                   });
                   row.append(copy);
-                  // The text holds direction controls, which every board draws
-                  // as spaces. Copy carries the text as it was saved, so the
+                  // The text holds characters every board draws as spaces —
+                  // direction controls, control characters, blank fillers (see
+                  // drawnText). Copy carries the text as it was saved, so the
                   // drawing and the clipboard differ, and the reader is told.
                   if (shownField(change.raw) !== change.raw) {
                     const note = document.createElement("span"); note.className = "set-aside__note"; note.dataset.setAsideNote = "";
-                    text(note, "Copy takes the text exactly as it was saved, including the direction controls drawn here as spaces.");
+                    text(note, "Copy takes the text exactly as it was saved, including the characters drawn here as spaces.");
                     row.append(note);
                   }
                   row.append(value);

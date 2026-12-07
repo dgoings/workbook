@@ -35,17 +35,23 @@ type MoveTasksResult struct {
 	// Carried counts the rest: the new place holds every one of their
 	// operations, under other commits, because it was edited there after the
 	// copy or because an edit published to the old place was carried onto
-	// its history. Every task ref is one or the other, or the run fails.
+	// its history. Aside counts those whose operations the new place holds
+	// except some kept set aside in this checkout (SetAside), which it lacks.
+	// Every task ref is one of the three, or the run fails.
 	Identical int `json:"identical"`
 	Carried   int `json:"carried"`
+	Aside     int `json:"aside"`
 	// Relics is the number of relic refs the old place holds, and
 	// RelicsIdentical and RelicsCarried count them as Identical and Carried
 	// count tasks: at the same commit at the new place, or with every
 	// operation held there under other commits or parked in this checkout.
-	// All three are absent when the old place holds no relic.
+	// RelicsAside counts, among the carried, those the new place holds only
+	// with a change parked in this checkout added, as Aside counts tasks.
+	// All four are absent when the old place holds no relic.
 	Relics          int `json:"relics,omitempty"`
 	RelicsIdentical int `json:"relicsIdentical,omitempty"`
 	RelicsCarried   int `json:"relicsCarried,omitempty"`
+	RelicsAside     int `json:"relicsAside,omitempty"`
 	// Stragglers reports the operations this run found at the old place that
 	// the new place lacked and carried across, and who made them. It is
 	// absent when there were none.
@@ -65,8 +71,14 @@ type MoveTasksResult struct {
 	Copy   SyncRunResult `json:"copy"`
 	Recopy SyncRunResult `json:"recopy"`
 	// Verified is set once the new place has been shown to hold every
-	// operation the old place does, or to have it set aside here.
+	// operation the old place does, and this run set nothing aside. A run
+	// that set edits aside, or found some set aside here, finishes without
+	// it: Finished is set, SetAside names them, and Aside counts the tasks
+	// the new place lacks them for.
 	Verified bool `json:"verified"`
+	// Finished is set once the run has done every step, whether or not it
+	// set edits aside. A run that stops partway leaves it unset.
+	Finished bool `json:"-"`
 	// Replaced names the tasks whose older copy at the new place this run
 	// replaced with the checkpoint they were compacted to, by a leased
 	// non-fast-forward push, and Bundles the backups of those copies it wrote
@@ -374,7 +386,7 @@ func (r *Repository) moveTasks(ctx context.Context, config core.ProjectConfig, o
 	if err := shortfall.refusal(from, to.Name); err != nil {
 		return result, err
 	}
-	result.Verified = true
+	result.Finished = true
 	result.Stragglers = carried.report()
 	for _, item := range r.takeMoveSetAside() {
 		result.SetAside = append(result.SetAside, MoveSetAside{
@@ -394,6 +406,10 @@ func (r *Repository) moveTasks(ctx context.Context, config core.ProjectConfig, o
 	for _, run := range []SyncRunResult{result.Copy, result.Recopy} {
 		relicConflicts = append(relicConflicts, run.Fetch.RelicConflicts...)
 	}
+	// Verified only when nothing is set aside: an edit kept in this checkout,
+	// a task's or a relic's, is one the new place does not hold.
+	result.Verified = result.Aside == 0 && len(result.SetAside) == 0 &&
+		result.RelicsAside == 0 && len(relicConflicts) == 0
 	if len(carried.conflicts) > 0 {
 		return result, setAsideRefusal(from, to.Name, carried.conflicts, relicConflicts)
 	}
@@ -1182,8 +1198,9 @@ func (r *Repository) carryConfig(ctx context.Context, config core.ProjectConfig,
 //
 // The probe refs are this command's own: a run removes, with its own, every
 // probe an earlier run left behind, which a stopped run or a refused removal
-// does. Probe names are ULIDs, so an earlier run's sorts before this one's,
-// and only those are removed. A destination that refuses to delete refs is
+// does. Every probe listed is removed, whatever its name sorts as: names are
+// ULIDs, and one drawn on a machine whose clock ran fast sorts after every
+// later run's. A destination that refuses to delete refs is
 // refused once, saying so: a run that finds an earlier probe it cannot remove
 // stops before writing another, so at most one is ever left there.
 func (r *Repository) refuseUnfitDestination(ctx context.Context, from, to string, allowBranches bool) error {
@@ -1213,7 +1230,7 @@ func (r *Repository) refuseUnfitDestination(ctx context.Context, from, to string
 		case strings.HasPrefix(name, "refs/heads/"):
 			branches = append(branches, name)
 			branchTips = append(branchTips, tip)
-		case strings.HasPrefix(name, sameRepositoryProbePrefix) && name < probe:
+		case strings.HasPrefix(name, sameRepositoryProbePrefix):
 			leftover = append(leftover, name)
 		}
 	}
@@ -1490,7 +1507,7 @@ func (r *Repository) verifyMovedTasks(
 	}
 	sort.Strings(names)
 	result.Tasks = len(names)
-	result.Identical, result.Carried = 0, 0
+	result.Identical, result.Carried, result.Aside = 0, 0, 0
 
 	var differing []string
 	var missing []string
@@ -1552,11 +1569,16 @@ func (r *Repository) verifyMovedTasks(
 				return err
 			}
 			var lacking []string
+			setAside := false
 			for _, commit := range theirs {
 				if _, err := held.match(name, commit.ObjectID, commit.Operation); err != nil {
 					return wrapKeepingCategory(fmt.Sprintf("%s and %s disagree about task %s", from, to, name), err)
 				}
-				if account.covers(commit) || aside.covers(commit) {
+				if account.covers(commit) {
+					continue
+				}
+				if aside.covers(commit) {
+					setAside = true
 					continue
 				}
 				for _, operation := range commit.Operation.Operations {
@@ -1565,6 +1587,10 @@ func (r *Repository) verifyMovedTasks(
 			}
 			if len(lacking) > 0 {
 				missing = append(missing, fmt.Sprintf("%s (lacks operation(s) %s)", name, strings.Join(lacking, ", ")))
+				continue
+			}
+			if setAside {
+				result.Aside++
 				continue
 			}
 			result.Carried++
@@ -1744,7 +1770,7 @@ func (r *Repository) verifyMovedRelics(
 		}
 	}
 	sort.Strings(names)
-	result.Relics, result.RelicsIdentical, result.RelicsCarried = len(names), 0, 0
+	result.Relics, result.RelicsIdentical, result.RelicsCarried, result.RelicsAside = len(names), 0, 0, 0
 
 	var parked map[string][]string
 	for _, name := range names {
@@ -1771,6 +1797,21 @@ func (r *Repository) verifyMovedRelics(
 			continue
 		}
 		result.RelicsCarried++
+		// Held only with a parked tip's changes counted: the new place lacks
+		// those, as it lacks a task's set-aside edit (Aside).
+		if len(parked[name]) > 0 {
+			var held []string
+			if found {
+				held = []string{have}
+			}
+			alone, err := r.relicChangesNotHeld(ctx, config, name, source[name], held)
+			if err != nil {
+				return wrapKeepingCategory(fmt.Sprintf("cannot compare relic %s at %s and %s", name, from, to), err)
+			}
+			if alone > 0 {
+				result.RelicsAside++
+			}
+		}
 	}
 	shortfall.add(missing, keys.unseen(relicRefPrefix, names, destination))
 	return nil

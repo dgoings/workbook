@@ -97,7 +97,7 @@ func (handler *handler) serveManifest(writer http.ResponseWriter, request *http.
 		handler.writeError(writer, err)
 		return
 	}
-	name := withoutDirectionControls(projectName(vocabulary.Display))
+	name := drawnText(projectName(vocabulary.Display))
 	manifest := webManifest{
 		Name: name, ShortName: name, StartURL: "/", Scope: "/", Display: "browser",
 		Icons: []manifestIcon{

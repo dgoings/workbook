@@ -34,7 +34,7 @@ func liftedMarkdownRenderer(t *testing.T) string {
 		return preferences[start : start+end+len("\n      }\n")]
 	}
 	return "\nconst inlineImageMedia = new Set();\nfunction shownFileName(name) { return String(name); }\n" +
-		function("withoutDirectionControls") + function("shownLine") + read("markdown.js")
+		function("drawnText") + function("shownLine") + read("markdown.js")
 }
 
 // relicMarkdownCase is one source drawn once with a relic's context and once
@@ -171,10 +171,14 @@ setTimeout(() => {
   };
   const failures = [];
   Object.keys(sources).forEach((name) => {
-    const began = performance.now();
+    // Processor time, not wall time: beside a loaded run the draw waits for
+    // a core, and that wait is not the renderer's (see drawTime in
+    // markdown_test.go).
+    const began = process.cpuUsage();
     const root = renderMarkdown(document.createElement("div"), sources[name], { tables: true });
-    const took = performance.now() - began;
-    if (took > 5000) failures.push(name + " took " + Math.round(took) + " ms");
+    const used = process.cpuUsage(began);
+    const took = (used.user + used.system) / 1000;
+    if (took > 5000) failures.push(name + " took " + Math.round(took) + " ms of processor time");
     if (elementsUnder(root).some((element) => element.tagName === "TABLE")) failures.push(name + " drew a table");
   });
   if (failures.length) throw new Error(failures.join("\n"));
@@ -197,10 +201,12 @@ func TestRelicBodyIsDrawnInLinearTime(t *testing.T) {
 setTimeout(() => {
   const failures = [];
   const draw = (name, source, limit) => {
-    const began = performance.now();
+    // Processor time, not wall time, as above.
+    const began = process.cpuUsage();
     const root = renderMarkdown(document.createElement("div"), source, { tables: true });
-    const took = performance.now() - began;
-    if (took > limit) failures.push(name + " took " + Math.round(took) + " ms");
+    const used = process.cpuUsage(began);
+    const took = (used.user + used.system) / 1000;
+    if (took > limit) failures.push(name + " took " + Math.round(took) + " ms of processor time");
     return elementsUnder(root);
   };
   const wide = 20000;

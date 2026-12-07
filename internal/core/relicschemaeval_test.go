@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/dgoings/workbook/internal/testenv"
 	"reflect"
 	"strings"
 	"testing"
@@ -272,10 +273,11 @@ func nestedUnderA(levels int, leaf string) string {
 
 func requireQuickCheck(t *testing.T, label string, check func() *RelicSchemaProblem, want string) {
 	t.Helper()
-	start := time.Now()
+	// Processor time, not the wall clock (testenv.ProcessCPUTime).
+	start := testenv.ProcessCPUTime()
 	got := problemString(check())
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Errorf("%s took %s", label, elapsed)
+	if elapsed := testenv.ProcessCPUTime() - start; elapsed > time.Second {
+		t.Errorf("%s took %s of processor time", label, elapsed)
 	}
 	if got != want {
 		t.Errorf("%s: %s, want %s", label, got, want)

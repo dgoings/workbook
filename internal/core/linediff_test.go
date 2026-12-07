@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"github.com/dgoings/workbook/internal/testenv"
 	"math"
 	"math/rand"
 	"reflect"
@@ -234,10 +235,12 @@ func TestLineDiffFallsBackPastTheEditBound(t *testing.T) {
 	shared := "shared top\n"
 	a := shared + unrelatedText(1, 1<<20) + "\nshared bottom\n"
 	b := shared + unrelatedText(2, 1<<20) + "\nshared bottom\n"
-	started := time.Now()
+	// Processor time, not the wall clock: a loaded machine makes the diff
+	// wait for a core, which is not the diff's cost (testenv.ProcessCPUTime).
+	started := testenv.ProcessCPUTime()
 	hunks, approximate := LineDiff([]byte(a), []byte(b), -1)
-	if elapsed := time.Since(started); elapsed > 2*time.Second {
-		t.Fatalf("two unrelated 1 MiB texts took %s", elapsed)
+	if elapsed := testenv.ProcessCPUTime() - started; elapsed > 2*time.Second {
+		t.Fatalf("two unrelated 1 MiB texts took %s of processor time", elapsed)
 	}
 	if !approximate || len(hunks) != 1 {
 		t.Fatalf("approximate %v, %d hunks; want approximate and one hunk", approximate, len(hunks))

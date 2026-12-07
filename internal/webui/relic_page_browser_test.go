@@ -210,6 +210,11 @@ const waitForBodies = async () => {
     return states.length > 0 && states.every((state) => state !== "waiting" && state !== "loading");
   }, "every body to settle");
 };
+// Resolves once the page has drawn a frame after the call and run the tasks
+// that frame queued, among them an IntersectionObserver's report of what
+// moved near the screen. What a resize or a scroll sets off is then under way,
+// however long the machine took to draw it.
+const afterRender = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0))));
 const partSection = (id) => document.querySelector("[data-relic-part=\"" + id + "\"]");
 const factText = (name) => { const fact = document.querySelector("[data-relic-fact=\"" + name + "\"]"); return fact ? fact.textContent.trim() : null; };
 `
@@ -696,7 +701,7 @@ func TestBrowserLargeRelicLoadsBodiesAsTheyNearTheScreen(t *testing.T) {
   document.querySelector("main").style.flex = "0 0 auto";
   document.querySelector("main").style.overflow = "visible";
   window.dispatchEvent(new Event("resize"));
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await afterRender();
   await waitFor(() => relicView().dataset.bodiesPending === "0", "the queue to empty after the layout narrowed", slow);
   const afterNarrowing = requested();
   const lastPart = partSection("` + last + `");
@@ -1107,11 +1112,10 @@ func TestBrowserRelicPageQuietRedrawKeepsTheReadersPlace(t *testing.T) {
 				Script: relicPageHelpers + `
 (async () => {
   await waitForRelicState("ready");
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const settled = async () => {
-    await sleep(300);
+    await afterRender();
     await waitFor(() => relicView().dataset.bodiesPending === "0", "the bodies near the screen");
-    await sleep(300);
+    await afterRender();
   };
   const scroller = () => getComputedStyle(document.querySelector("main")).overflowY === "visible" ? document.scrollingElement : document.querySelector("main");
   const offset = () => partSection("` + read + `").getBoundingClientRect().top;

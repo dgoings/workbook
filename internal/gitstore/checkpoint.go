@@ -170,7 +170,7 @@ func (r *Repository) CompactTaskRef(ctx context.Context, config core.ProjectConf
 		if !validParkedRefName(taskID, entry.name) {
 			return core.Errorf(core.CategoryCorruptData, "parked ref %q does not belong to task %s", entry.name, taskID)
 		}
-		names = append(names, entry.name)
+		names = append(names, entry.refNames()...)
 	}
 	if err := r.commitTaskRefUpdate(ctx, ref, checkpoint, expected, names, "compact"); err != nil {
 		return err

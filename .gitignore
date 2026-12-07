@@ -12,3 +12,5 @@
 /workbook-dev
 /wb-dev
 bench-reports/
+# Local full-suite JSON from scripts/full-suite.sh.
+test-reports/

@@ -144,6 +144,11 @@ type fetchState struct {
 // whose tip origin does not hold is checked and published.
 func (r *Repository) Push(ctx context.Context, config core.ProjectConfig) (SyncResult, error) {
 	result := SyncResult{Remote: r.remote(), Tasks: []SyncTaskResult{}}
+	ctx, unlock, err := r.acquireSyncLock(ctx)
+	if err != nil {
+		return failedSyncPhase(result, "push failed before completion", err)
+	}
+	defer unlock()
 	if err := r.verifyIdentity(ctx); err != nil {
 		return failedSyncPhase(result, "push failed before completion", err)
 	}
@@ -474,6 +479,11 @@ func (r *Repository) PushTaskAfterFetch(ctx context.Context, config core.Project
 }
 
 func (r *Repository) pushTask(ctx context.Context, config core.ProjectConfig, taskID string, afterFetch bool) (SyncTaskResult, error) {
+	ctx, unlock, err := r.acquireSyncLock(ctx)
+	if err != nil {
+		return SyncTaskResult{TaskID: taskID}, err
+	}
+	defer unlock()
 	result := SyncTaskResult{TaskID: taskID}
 	if err := r.verifyIdentity(ctx); err != nil {
 		return result, err
@@ -637,6 +647,13 @@ func (r *Repository) Sync(ctx context.Context, config core.ProjectConfig) (SyncR
 		Fetch:  r.skippedSyncPhase("fetch not run"),
 		Push:   r.skippedSyncPhase("push not run"),
 	}
+	ctx, unlock, err := r.acquireSyncLock(ctx)
+	if err != nil {
+		result.Fetch, err = failedSyncPhase(result.Fetch, "fetch failed before completion", err)
+		result.Push = r.skippedSyncPhase("push skipped because fetch failed")
+		return result, err
+	}
+	defer unlock()
 
 	state, fetched, fetchErr := r.fetch(ctx, config, true, true, true)
 	result.Fetch = fetched
@@ -681,6 +698,11 @@ func failedSyncPhase(result SyncResult, detail string, err error) (SyncResult, e
 // It runs the identity stage but never publishes: a download is not the moment
 // to write to origin. Sync, which already has a publication phase, is.
 func (r *Repository) Fetch(ctx context.Context, config core.ProjectConfig) (SyncResult, error) {
+	ctx, unlock, err := r.acquireSyncLock(ctx)
+	if err != nil {
+		return failedSyncPhase(SyncResult{Remote: r.remote(), Tasks: []SyncTaskResult{}}, "fetch failed before completion", err)
+	}
+	defer unlock()
 	_, result, err := r.fetch(ctx, config, false, false, true)
 	return result, err
 }
@@ -692,6 +714,11 @@ func (r *Repository) Fetch(ctx context.Context, config core.ProjectConfig) (Sync
 // none, and reports no relic. The relic commands, fetch, sync and setup carry
 // relics instead.
 func (r *Repository) FetchTasks(ctx context.Context, config core.ProjectConfig) (SyncResult, error) {
+	ctx, unlock, err := r.acquireSyncLock(ctx)
+	if err != nil {
+		return failedSyncPhase(SyncResult{Remote: r.remote(), Tasks: []SyncTaskResult{}}, "fetch failed before completion", err)
+	}
+	defer unlock()
 	_, result, err := r.fetch(ctx, config, false, false, false)
 	return result, err
 }
@@ -995,7 +1022,12 @@ func (r *Repository) fetch(
 			state.Outcomes[outcome.TaskID] = outcome.Result
 		}
 		if outcome.Conflict != nil {
-			result.Conflicts = append(result.Conflicts, *outcome.Conflict)
+			conflict := *outcome.Conflict
+			if outcome.Update != nil && outcome.Update.ParkedRef != "" {
+				conflict.ParkedRef = outcome.Update.ParkedRef
+				conflict.Parked = outcome.Update.ParkedHead
+			}
+			result.Conflicts = append(result.Conflicts, conflict)
 		}
 		if outcome.Withhold {
 			state.Withheld[outcome.TaskID] = struct{}{}
@@ -1036,12 +1068,40 @@ func (r *Repository) fetch(
 			ParkedHead: outcome.Parked,
 		})
 		plannedOutcomes[outcome.TaskID] = reconciledSyncOutcome(outcome)
+		// A dropped comment edit is listed ahead of a conflict that stopped
+		// the same task, in the order replay met them.
+		if outcome.Dropped != nil {
+			dropped := *outcome.Dropped
+			dropped.ParkedRef = outcome.ParkedRef
+			dropped.Parked = outcome.Parked
+			result.Conflicts = append(result.Conflicts, dropped)
+		}
 		if outcome.Conflict != nil {
-			result.Conflicts = append(result.Conflicts, *outcome.Conflict)
+			conflict := *outcome.Conflict
+			conflict.ParkedRef = outcome.ParkedRef
+			conflict.Parked = outcome.Parked
+			result.Conflicts = append(result.Conflicts, conflict)
 		}
 	}
 
 	if err := r.moveFetchedTaskRefs(ctx, config, canonicalRefs, updates); err != nil {
+		// The conflicts name the parked refs this transaction would have
+		// created. It created none, so a conflict must not point anyone, or a
+		// watcher deciding whether the edit is still parked, at a ref that was
+		// never written.
+		//
+		// A comment-removed report goes altogether: no ref moved, so the edit
+		// it describes was not dropped and is still on the task's own ref.
+		kept := result.Conflicts[:0]
+		for _, conflict := range result.Conflicts {
+			if !conflict.StopsReplay() {
+				continue
+			}
+			conflict.ParkedRef = ""
+			conflict.Parked = ""
+			kept = append(kept, conflict)
+		}
+		result.Conflicts = kept
 		result.Tasks = sortedSyncOutcomes(state.Outcomes)
 		result, err = failedSyncPhase(result, "fetch failed before completion", err)
 		return state, result, err
@@ -1120,8 +1180,10 @@ func (r *Repository) fetch(
 	if err := relicStage.newerWriterError(); err != nil {
 		return state, result, err
 	}
-	if len(result.Conflicts) > 0 {
-		return state, result, core.ConflictError(result.Conflicts)
+	// A comment-removed report stays in the list but is not a failure: the
+	// replay it describes completed (see core.Conflict.StopsReplay).
+	if stopping := core.StoppingConflicts(result.Conflicts); len(stopping) > 0 {
+		return state, result, core.ConflictError(stopping)
 	}
 	if err := relicStage.conflictError(); err != nil {
 		return state, result, err
@@ -1179,10 +1241,15 @@ func reconciledSyncOutcome(outcome reconcileOutcome) SyncTaskResult {
 			Detail: core.ConflictDetail(*outcome.Conflict),
 		}
 	}
+	detail := fmt.Sprintf("replayed %d local operation(s); %d already applied upstream", outcome.Replayed, outcome.Skipped)
+	if outcome.Dropped != nil {
+		detail += fmt.Sprintf("; %d comment edit(s) dropped because %s removed the comment",
+			len(outcome.Dropped.CommentRemoved.Edits), core.ConflictRemoteName(outcome.Dropped.Remote))
+	}
 	return SyncTaskResult{
 		TaskID: outcome.TaskID,
 		Status: SyncReconciled,
-		Detail: fmt.Sprintf("replayed %d local operation(s); %d already applied upstream", outcome.Replayed, outcome.Skipped),
+		Detail: detail,
 	}
 }
 
