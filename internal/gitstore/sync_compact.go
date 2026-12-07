@@ -279,6 +279,11 @@ func awaitsCheckpointPublication(local, remote core.Snapshot) bool {
 // block publishing them.
 func (r *Repository) PushTasks(ctx context.Context, config core.ProjectConfig, taskIDs []string) (SyncResult, error) {
 	result := SyncResult{Remote: r.remote(), Tasks: []SyncTaskResult{}}
+	ctx, unlock, err := r.acquireSyncLock(ctx)
+	if err != nil {
+		return failedSyncPhase(result, "push failed before completion", err)
+	}
+	defer unlock()
 	if err := r.verifyIdentity(ctx); err != nil {
 		return failedSyncPhase(result, "push failed before completion", err)
 	}

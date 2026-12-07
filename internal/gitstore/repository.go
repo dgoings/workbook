@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,8 +38,15 @@ type Repository struct {
 	// Now, when set, is the clock configuration packs are stamped with in
 	// place of the system clock, so a caller importing a project's past can
 	// date its configuration changes the way its task operations are dated.
-	Now     func() time.Time
-	gitPath string
+	Now func() time.Time
+	// SyncNotices, when set, receives the lines a synchronization writes while
+	// it waits for another synchronization of this repository, or goes on
+	// without waiting (see acquireSyncLock). A command sets it to its standard
+	// error and a watcher to its terminal.
+	SyncNotices io.Writer
+	gitPath     string
+	// syncLock holds the knobs and the once-only warning of acquireSyncLock.
+	syncLock syncLockState
 
 	metadataMu       sync.RWMutex
 	identityVerified bool
