@@ -47,10 +47,12 @@ import (
 //	TestPrepareProjectionValidatesRebuildEnvelope — scenarios_test.go
 //	TestMeasureCommandOutputPreservesStreamsAndCompatibilityWrapper — command_test.go
 //
-// The first observes a real `workbook sync --watch` daemon across two
-// 1500 ms windows and requires the steady window to complete more than one
-// synchronization while the idle window completes exactly one; a starved
-// daemon makes those counts equal and fails the test. The last two allow a
+// The first observes a real `workbook sync --watch` daemon across two windows
+// of at least 1500 ms and requires the steady window to complete more than one
+// synchronization while the idle window completes exactly one. The steady
+// window now waits for its scheduled synchronization rather than failing when
+// a starved daemon misses a fixed window, so serial is a courtesy to its
+// timing rather than what keeps it passing. The last two allow a
 // /bin/sh stub to start and print a line.
 // TestMeasureCommandTerminatesTimedOutDescendant used to be on this list, for
 // the 100 ms it gave a shell to fork a descendant and record its pid. Serial or
