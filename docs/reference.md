@@ -1832,10 +1832,17 @@ an outside watcher dies the board's own loop publishes instead. A save that meet
 by the round that follows: the outcome is the same, the teammate's text kept
 and the board's shown on the task page as a set-aside edit.
 
+It also runs fewer local listings than that release did, which are not
+checks. One `for-each-ref` reads the task refs and `origin`'s tracking task
+refs together wherever the release before listed them one after the other,
+and a command reuses its own read of the configuration ledger where the
+release before read the ledger again: to classify its first ref listing, and
+to refresh its configuration after a fetch, or when it did not fetch.
+
 A test records the Git commands of a scripted session, including one command
 handed to a watcher, against a build from before the setting and fails on any
-difference beyond the first three; the board's two are covered by their own
-tests. Measured against a local remote, an inline `workbook update` goes from
+difference beyond the first three and those fewer listings; the board's two
+are covered by their own tests. Measured against a local remote, an inline `workbook update` goes from
 two connections to the remote to three (the listing after the push), and an
 inline board save from one to three (the listings before and after). A command
 handed to a watcher opens none, as before; a board save handed to one goes
@@ -1855,8 +1862,8 @@ lists the return recorded on its identity ref rather than the identity commit
 itself; a checkout that has read that return to be live, in this command or
 by an earlier fetch into its tracking ref, takes it as agreement without
 fetching it again. What it does cost is local: reading the return's commits
-adds a few Git processes to a command (21 rather than 17 for a handed update,
-42 rather than 38 inline, when measured). A test measures every one of these,
+adds a few Git processes to a command (17 rather than 14 for a handed update,
+39 rather than 35 inline, when measured). A test measures every one of these,
 logs the processes and fails only on a difference in connections.
 Comparing operations by content as well as ID, below, runs no Git command.
 
