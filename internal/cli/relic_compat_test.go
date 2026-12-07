@@ -126,8 +126,8 @@ var supportedGeneration = regexp.MustCompile(`(?m)^const SupportedFormatGenerati
 // declare, found by what its internal/core/operation.go claims rather than by a
 // commit named here. Only that generation will do: a build from further back
 // may lack what the test asks of it, such as relic commands. A history that
-// holds no such commit, as after a squash merge of the work that added both
-// generations, skips the test.
+// holds no such commit on its first-parent line builds the one
+// preMergeRevisions names.
 func preMergeBinary(t *testing.T, wanted int) string {
 	t.Helper()
 	for _, tool := range []string{"git", "tar"} {
@@ -165,8 +165,31 @@ func preMergeBinary(t *testing.T, wanted int) string {
 	if err != nil || strings.TrimSpace(string(shallow)) != "false" {
 		testenv.MissingCapability(t, "this checkout is shallow; fetch the full history to run the older-build interop test")
 	}
-	t.Skipf("no first-parent ancestor of HEAD reads generation %d, the one just before the format under test", wanted)
-	return ""
+	// The work that added generations 8 to 10 reached main in one merge
+	// commit, so no first-parent ancestor reads 8 or 9 and the search above
+	// finds nothing. The last commit of that work at each, named here, is the
+	// build the test wants; it is checked to claim the generation all the same.
+	revision, pinned := preMergeRevisions[wanted]
+	if !pinned {
+		t.Fatalf("no first-parent ancestor of HEAD reads generation %d, and no commit that does is named in preMergeRevisions", wanted)
+	}
+	operations, err := exec.Command("git", "-C", root, "show", revision+":internal/core/operation.go").Output()
+	if err != nil {
+		testenv.MissingCapability(t, "commit %s is not in this checkout; fetch the full history to run the older-build interop test", revision)
+	}
+	if claimed := supportedGeneration.FindSubmatch(operations); claimed == nil || string(claimed[1]) != strconv.Itoa(wanted) {
+		t.Fatalf("commit %s does not claim generation %d", revision, wanted)
+	}
+	t.Logf("building %s, which reads generation %d", revision, wanted)
+	return revisionBinary(t, revision, "commit "+revision+" is not in this checkout")
+}
+
+// preMergeRevisions names, for each generation a pre-merge interop test
+// builds, the last commit that reads it: the parent of the commit that raised
+// the generation for relic body merges (8) and for task description merges (9).
+var preMergeRevisions = map[int]string{
+	8: "1b46bf6b379ef01354b1a7e8413930336ea492b6",
+	9: "05f44c5b753414bbbb9240b9cc0063bc08b4a88e",
 }
 
 // A build from before relic body merges meets a relic this build merged. It
