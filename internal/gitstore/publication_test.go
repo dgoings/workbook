@@ -2,6 +2,7 @@ package gitstore
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -126,5 +127,29 @@ func TestPushTaskOnAHandleThatPublishedBeforeTheMoveAsksAgain(t *testing.T) {
 	}
 	if after := syncGit(t, fixture.origin, "for-each-ref", "--format=%(refname) %(objectname)", taskRefPrefix); after != before {
 		t.Fatalf("the handle published to the marked old place:\nbefore %s\nafter  %s", before, after)
+	}
+}
+
+// The warning for a publication that could not be checked afterwards carries
+// Git's reason, and no credential from any address in it: Git leaves the
+// userinfo in some of its messages.
+func TestPublicationUnconfirmedWarningCarriesNoCredential(t *testing.T) {
+	t.Parallel()
+	repo := &Repository{}
+	repo.noteUnconfirmed("tasks", []string{"W-1"}, errors.New(
+		"git ls-remote failed: error: no DAV locking support on https://reviewer:s3cr3t@git.example/team/tasks.git/"))
+	warnings := repo.PublicationWarnings()
+	if len(warnings) != 1 || warnings[0].Code != core.WarningPublicationUnconfirmed {
+		t.Fatalf("warnings = %+v, want one unconfirmed publication", warnings)
+	}
+	message := warnings[0].Message
+	if strings.Contains(message, "s3cr3t") || strings.Contains(message, "reviewer") {
+		t.Fatalf("warning %q carries the credential", message)
+	}
+	if !strings.Contains(message, "no DAV locking support on https://git.example/team/tasks.git/") {
+		t.Fatalf("warning %q lacks Git's reason", message)
+	}
+	if again := repo.PublicationWarnings(); len(again) != 0 {
+		t.Fatalf("warnings asked for again = %+v, want none", again)
 	}
 }

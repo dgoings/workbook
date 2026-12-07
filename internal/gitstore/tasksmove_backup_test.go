@@ -140,7 +140,7 @@ func TestMoveTasksBackStoppedBeforeReplacingASetAsideCopyReportsItOnce(t *testin
 		!strings.Contains(err.Error(), reconciledRefPrefix+task+"/0") {
 		t.Fatalf("MoveTasks() rerun = %v, want the set-aside refusal naming the parked ref", err)
 	}
-	if !result.Verified || len(result.SetAside) != 1 || result.SetAside[0].ParkedRef != reconciledRefPrefix+task+"/0" ||
+	if result.Verified || !result.Finished || len(result.SetAside) != 1 || result.SetAside[0].ParkedRef != reconciledRefPrefix+task+"/0" ||
 		len(result.Replaced) != 1 {
 		t.Fatalf("MoveTasks() rerun = %+v", result)
 	}

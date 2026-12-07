@@ -223,8 +223,10 @@ was set up. Setup accepts that address without the `git config` step, because
 the markers name it: it reads the folder's own place (fetching the folder's
 origin identity ref first, when it can) and follows each marker by the address
 it records, accepting any address on the way, so a folder can also be pointed
-at a place it was on before and the tasks have come back to. It points `origin`
-at the new address, reads the tasks from there and publishes the edits saved in
+at a place it was on before and the tasks have come back to. Whichever of those
+addresses it is given, it points `origin` at the last place the markers lead
+to, so a command printed before a later move still needs only one run; it
+reads the tasks from there and publishes the edits saved in
 the folder that the old place refused. Nothing is lost and the command is safe
 to run again. Any address the markers do not name is still refused as a
 different remote, and the `git config` step above is the way to insist on one. The result's `tasksOnly` object gains `movedFrom`, the old
@@ -282,7 +284,11 @@ because no documentation is installed:
 
 `initialized` is true only for the run that made the folder a Git folder.
 `movedFrom`, present only on the run that repointed a folder after a move, is
-the address it used before.
+the address it used before. A repoint stopped after it changed the address and
+before its synchronization completed keeps that address in the folder's own
+Git setting `workbook.tasksOnlyMovedFrom`, so the run that finishes it, plain
+`workbook setup` included, reports `movedFrom` too; a completed
+synchronization removes the setting.
 `changed` names each Git setting the run wrote, and is `[]` on a rerun that
 changed nothing. `actor` is the address edits will be recorded under, or `""`.
 `unavailable` lists the commands that refuse in this folder. The text report
@@ -398,7 +404,8 @@ workbook update WB-01K0M6B8 --clear-due
 
 `--due` takes a date as `YYYY-MM-DD`, `today`, `tomorrow`, or `+Nd` for N days
 from today, where N is decimal digits from 0 to 36500 and leading zeros are
-allowed (`+07d` is `+7d`). The relative forms are worked out against this
+allowed (`+07d` is `+7d`). `today`, `tomorrow` and the `d` are accepted in either
+case (`Today`, `+7D`). The relative forms are worked out against this
 machine's local date when the command runs, and only the date they come to is
 recorded: the confirmation prints it, and the task holds `2026-12-04`, never
 `+3d`. A migration that sets `WORKBOOK_NOW` to record a project's past resolves
@@ -1998,8 +2005,9 @@ repository and one filled beforehand are both accepted, and the same repository
 shows it through any spelling, link or case of its address.
 
 That namespace is the command's own. A run removes, with its own probe, every
-probe an earlier run left at the new place, which a stopped run leaves; those
-are the ones whose names sort before its own. A new place that refuses to delete
+probe an earlier run left at the new place, which a stopped run leaves,
+whatever its name sorts as (one drawn on a machine whose clock ran fast sorts
+after a later run's). A new place that refuses to delete
 refs, as a host's rule against deletions does, is refused, exit 1, saying which
 probe could not be removed and that deleting refs under `refs/workbook/probes/`
 must be allowed there or the probe removed by hand. A run that then finds that
@@ -2041,7 +2049,8 @@ the command's help say the same. Then:
 Carrying is by operation identity. A task the new place holds at the old
 place's commit is `identical`; one whose every operation it holds under other
 commits, because it was edited there after the copy or because an edit was
-carried onto its history, is `carried`. An operation the new place lacks is
+carried onto its history, is `carried`; one whose operations it holds except
+those set aside in this checkout is counted in `aside`. An operation the new place lacks is
 applied once on top of its history by the ordinary replay, which skips every
 pack that history already records, so a rerun never writes an operation twice.
 One that conflicts with the new place's history is set aside instead: the old
@@ -2088,7 +2097,7 @@ a time. Two runs at the same moment can leave two places live until
 `workbook move-tasks` is run again.
 
 ```json
-{"format":"workbook.result","version":1,"command":"move-tasks","data":{"from":{"remote":"origin","url":"git@github.com:team/code.git"},"to":{"remote":"tasks","url":"git@github.com:team/tasks.git"},"remote":"added","marked":"already","tasks":42,"identical":41,"carried":1,"stragglers":{"operations":1,"tasks":["WB-01M…"],"actors":["sam@example.com"]},"config":"unchanged","copy":{…},"recopy":{…},"verified":true}}
+{"format":"workbook.result","version":1,"command":"move-tasks","data":{"from":{"remote":"origin","url":"git@github.com:team/code.git"},"to":{"remote":"tasks","url":"git@github.com:team/tasks.git"},"remote":"added","marked":"already","tasks":42,"identical":41,"carried":1,"aside":0,"stragglers":{"operations":1,"tasks":["WB-01M…"],"actors":["sam@example.com"]},"config":"unchanged","copy":{…},"recopy":{…},"verified":true}}
 ```
 
 `remote` is `added` or `kept`, as setup reports it. `returned`, present only
@@ -2108,8 +2117,11 @@ when this run took the old place's configuration ledger, or `not-carried` when
 it holds changes this checkout's ledger has diverged from, which a move does not
 combine; make those changes again with `workbook config set`. `copy` and
 `recopy` are the two synchronizations, in the shape `workbook sync --json`
-reports, and `verified` says step 7 passed. A run that stops reports only its
-error; the old place keeps every ref it had, and nothing is deleted anywhere.
+reports, and `verified` says step 7 passed with nothing set aside: a run that
+set edits aside, or finds some set aside by an earlier run, reports `false`,
+since the new place lacks them, and its text `Tasks:` line counts those tasks
+as lacking the edits set aside rather than as holding every operation. A run
+that stops reports only its error; the old place keeps every ref it had, and nothing is deleted anywhere.
 
 What is guaranteed and what is not:
 
@@ -2166,11 +2178,13 @@ What is guaranteed and what is not:
   may have moved back there since. So a board, and a
   command handed to a watcher, learns of a move within one interval of the
   synchronization that fetches it, or at once when another command here fetched
-  it first; a save handed over before then is refused by the watcher, which
-  logs the refusal once. A hosted board shows the warning in its own words,
-  without the server's paths, and the board's background synchronization logs
-  the refusal once. Restart it from a folder set up for the new place. A new
-  `workbook serve` refuses to start.
+  it first. A save handed over before then, in the first seconds after the old
+  place was marked, gets no warning: it is kept in this checkout, the round it
+  starts is refused by the watcher, which logs the refusal once and publishes
+  nothing there, and saves made after that round carry the warning. A hosted
+  board shows the warning in its own words, without the server's paths, and the
+  board's background synchronization logs the refusal once. Restart it from a
+  folder set up for the new place. A new `workbook serve` refuses to start.
 - A checkout on any earlier generation of the settings is refused and told the
   place the tasks are now. Its refusal follows the markers from its own tasks
   remote, through this checkout's remote of each name when it has one and at
@@ -2191,7 +2205,10 @@ What is guaranteed and what is not:
   settings name, at the place the tasks are, or at any place those markers lead
   to names the place the settings name as where the tasks went. Otherwise it is
   told to pull and run setup, and the message adds that whoever changed the
-  settings runs `workbook move-tasks` first. The checks read each of those
+  settings runs `workbook move-tasks` first. A second change to a remote the
+  tasks have been to before, committed before its move has run, is one of
+  those: nothing tells it from stale settings, so `workbook setup` repeats the
+  refusal until `workbook move-tasks` has run. The checks read each of those
   places once, and only on the way to a refusal.
 
 ### Setup and the refusals
@@ -2459,6 +2476,13 @@ operation ID for different content is not that operation: the task is refused
 as `corrupt-data`, exit 7, naming the task, the operation ID and both commits,
 and nothing is changed, so neither value is taken silently. `workbook
 move-tasks` makes the same comparison when it carries and when it verifies.
+
+Two cases compare by ID alone, because there is no content to compare: an
+operation a [compaction](#task-archive-compaction) checkpoint summarizes, which the
+checkpoint lists by ID only, and the replays a synchronization makes across a
+compaction, onto a teammate's checkpoint or of a remote's older generation onto
+this clone's checkpoint, which choose what to replay by which IDs the other
+history lacks.
 
 Exactly three situations stop a task's replay. A comment edit dropped because
 `origin` removed the comment is reported in the same `conflict` list but stops
@@ -3260,9 +3284,10 @@ it is not. Workbook does not read bundles back, delete them or rotate them.
 A reset stopped part way, before or during its bundle, after the refs went at a
 checkout, or partway through the deletions at a remote, is finished by running
 it again once. Each run writes a bundle of what is left, if anything is. A run
-killed while writing its bundle can leave a `<bundle>.tmp` file beside where
-the bundle was going. That file is not a backup, the next run does not read it,
-and it can be deleted.
+killed while writing its bundle can leave a `<bundle>.tmp` or
+`<bundle>.tmp.lock` file beside where the bundle was going. Neither is a backup
+and neither is read: a run asked for the same `--backup` file removes Git's
+leftover lock and writes over them, and both can be deleted.
 
 ### The reset's JSON result
 
