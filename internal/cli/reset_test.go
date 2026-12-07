@@ -126,9 +126,7 @@ func TestResetRebuildsADamagedCheckoutToMatchAFreshClone(t *testing.T) {
 			if got := refsUnder(t, clone, "refs/workbook/"); got != "" {
 				t.Fatalf("refs left after the reset:\n%s", got)
 			}
-			if _, err := os.Stat(filepath.Join(commonDir, "workbook")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("the cache directory is still there: %v", err)
-			}
+			requireOnlySyncLockLeft(t, commonDir)
 			if _, err := os.Stat(filepath.Join(clone, ".workbook", ".config-1.tmp")); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("Workbook's temporary file under .workbook is still there: %v", err)
 			}
@@ -542,9 +540,7 @@ func TestResetStopsThisCheckoutsWatcherFirst(t *testing.T) {
 	if got := refsUnder(t, clone, "refs/workbook/"); got != "" {
 		t.Fatalf("refs left after the reset:\n%s", got)
 	}
-	if _, err := os.Stat(filepath.Join(commonDir, "workbook")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the cache directory is still there: %v", err)
-	}
+	requireOnlySyncLockLeft(t, commonDir)
 }
 
 // The flags that make no sense together are refused before anything is read.
@@ -630,5 +626,24 @@ func TestResetAfterTheSettingsWereRemovedSuggestsNothingMore(t *testing.T) {
 	summary := resetJSON(t, project.seed)
 	if summary.Tasks != len(project.ids) || len(summary.Next) != 0 {
 		t.Fatalf("reset without settings = %+v, want no next step", summary)
+	}
+}
+
+// requireOnlySyncLockLeft fails unless reset removed the Git directory's
+// workbook/ folder, or left it holding nothing but the synchronization lock,
+// which reset keeps because another process may hold it.
+func requireOnlySyncLockLeft(t *testing.T, commonDir string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(commonDir, "workbook"))
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() != "sync.lock" {
+			t.Fatalf("the cache directory still holds %s", entry.Name())
+		}
 	}
 }

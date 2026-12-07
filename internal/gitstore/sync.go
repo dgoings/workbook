@@ -138,6 +138,11 @@ type fetchState struct {
 // prevent unrelated tasks from publishing.
 func (r *Repository) Push(ctx context.Context, config core.ProjectConfig) (SyncResult, error) {
 	result := SyncResult{Remote: r.remote(), Tasks: []SyncTaskResult{}}
+	ctx, unlock, err := r.acquireSyncLock(ctx)
+	if err != nil {
+		return failedSyncPhase(result, "push failed before completion", err)
+	}
+	defer unlock()
 	if err := r.verifyIdentity(ctx); err != nil {
 		return failedSyncPhase(result, "push failed before completion", err)
 	}
@@ -360,6 +365,11 @@ func (r *Repository) PushTaskAfterFetch(ctx context.Context, config core.Project
 }
 
 func (r *Repository) pushTask(ctx context.Context, config core.ProjectConfig, taskID string, afterFetch bool) (SyncTaskResult, error) {
+	ctx, unlock, err := r.acquireSyncLock(ctx)
+	if err != nil {
+		return SyncTaskResult{TaskID: taskID}, err
+	}
+	defer unlock()
 	result := SyncTaskResult{TaskID: taskID}
 	if err := r.verifyIdentity(ctx); err != nil {
 		return result, err
@@ -511,6 +521,13 @@ func (r *Repository) Sync(ctx context.Context, config core.ProjectConfig) (SyncR
 		Fetch:  r.skippedSyncPhase("fetch not run"),
 		Push:   r.skippedSyncPhase("push not run"),
 	}
+	ctx, unlock, err := r.acquireSyncLock(ctx)
+	if err != nil {
+		result.Fetch, err = failedSyncPhase(result.Fetch, "fetch failed before completion", err)
+		result.Push = r.skippedSyncPhase("push skipped because fetch failed")
+		return result, err
+	}
+	defer unlock()
 
 	state, fetched, fetchErr := r.fetch(ctx, config, true, true)
 	result.Fetch = fetched
@@ -555,6 +572,11 @@ func failedSyncPhase(result SyncResult, detail string, err error) (SyncResult, e
 // It runs the identity stage but never publishes: a download is not the moment
 // to write to origin. Sync, which already has a publication phase, is.
 func (r *Repository) Fetch(ctx context.Context, config core.ProjectConfig) (SyncResult, error) {
+	ctx, unlock, err := r.acquireSyncLock(ctx)
+	if err != nil {
+		return failedSyncPhase(SyncResult{Remote: r.remote(), Tasks: []SyncTaskResult{}}, "fetch failed before completion", err)
+	}
+	defer unlock()
 	_, result, err := r.fetch(ctx, config, false, false)
 	return result, err
 }
