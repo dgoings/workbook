@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dgoings/workbook/internal/core"
 )
@@ -30,6 +31,12 @@ func openSecondHandle(t *testing.T, repo *Repository, config core.ProjectConfig)
 func raceFetchBefore(t *testing.T, repo *Repository, config core.ProjectConfig, marker string) *bool {
 	t.Helper()
 	other := openSecondHandle(t, repo, config)
+	// repo holds the clone's synchronization lock while its transaction
+	// waits here, so the other fetch would wait out the lock's full patience
+	// (30 seconds) before going ahead. It goes ahead at once instead: this is
+	// the fetch the ref-move retry is for, one that runs without the lock.
+	other.syncLock.notice = time.Hour
+	other.syncLock.patience = time.Millisecond
 	raced := false
 	repo.commandObserver = func(args []string) {
 		if raced || len(args) == 0 || args[0] != "update-ref" || !strings.Contains(strings.Join(args, " "), marker) {
