@@ -591,18 +591,33 @@ func TestBrowserFocusesTheDependencyRetryWhenADependencyAndAnAssignmentFailAtCre
 		Script: `
 (async () => {
 ` + sidebarFocusHelpers + `
+  // The board's reads of the task list, counted as they are answered, so the
+  // check after them waits on the polls themselves rather than on a clock.
+  let polls = 0;
+  const realFetch = window.fetch;
+  window.fetch = async (url, options = {}) => {
+    const response = await realFetch(url, options);
+    if ((options.method || "GET") === "GET" && /^\/api\/tasks(\?|$)/.test(String(url))) polls++;
+    return response;
+  };
   const retry = () => document.querySelector("[data-relationship-row][data-relationship-draft] .relationship-retry");
   await waitFor(() => location.pathname === "/tasks/` + focusCreatedID + `" && retry() &&
     document.querySelector('[data-task-panel="assignments"] [data-assignment-draft]'),
     "the created task's page with its failed rows");
-  await waitFor(() => document.activeElement && document.activeElement !== document.body, "the caret to land");
-  await frames();
-  await pause(150);
+  // The caret is placed a microtask after the page is drawn. Waiting for it
+  // to reach the Retry, and reporting where it is if it never does, rather
+  // than reading it after a fixed pause.
+  try {
+    await waitFor(() => document.activeElement === retry(), "the caret to reach the dependency's Retry");
+  } catch (_) {
+    return { focus: describeFocus(), dependency: false, later: false };
+  }
   const focus = describeFocus();
-  const dependency = document.activeElement === retry();
-  // Two more of the board's once-a-second polls.
-  await pause(2300);
-  return { focus, dependency, later: document.activeElement === retry() };
+  // Two more of the board's polls answered and a frame drawn after them.
+  const seen = polls;
+  await waitFor(() => polls >= seen + 2, "two more polls");
+  await frames();
+  return { focus, dependency: true, later: document.activeElement === retry() };
 })()`,
 	}, &result)
 	if !result.Dependency {

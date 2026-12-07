@@ -30,13 +30,29 @@
       // the document, so a control inside it keeps its focus, its caret and
       // any composition an input method has open in it, which taking it out
       // and putting it back, as replaceChildren does, would end.
+      //
+      // The child holding the caret is never moved at all, even when the
+      // order around it changes — two open edit rows trading places, say —
+      // because moving either one of a pair is enough to put them in order
+      // and only one of the two choices leaves the reader's box alone. The
+      // rest are placed before and after it.
       function placeChildren(parent, nodes) {
         const keep = new Set(nodes);
         [...parent.children].forEach((child) => { if (!keep.has(child)) child.remove(); });
-        nodes.forEach((node, index) => {
+        const caret = document.activeElement;
+        const pinned = caret ? nodes.find((node) => node.parentElement === parent && node.contains(caret)) : null;
+        const at = pinned ? nodes.indexOf(pinned) : nodes.length;
+        // Everything before the pinned child, from the first position on.
+        for (let index = 0; index < at; index++) {
           const here = parent.children[index];
-          if (here !== node) parent.insertBefore(node, here || null);
-        });
+          if (here !== nodes[index]) parent.insertBefore(nodes[index], here || null);
+        }
+        // Everything after it, each straight after the one before.
+        for (let index = at + 1; index < nodes.length; index++) {
+          const previous = Array.prototype.indexOf.call(parent.children, nodes[index - 1]);
+          const here = parent.children[previous + 1];
+          if (here !== nodes[index]) parent.insertBefore(nodes[index], here || null);
+        }
       }
       // Where the caret goes once a sidebar write has been drawn. Each list is
       // rebuilt from what the write answered, and a button disabled while the

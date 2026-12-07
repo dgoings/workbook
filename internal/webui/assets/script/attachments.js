@@ -1100,13 +1100,16 @@
           // one that takes the task over the total. The refused file is named
           // and everything staged before it stays staged: a reader who chose a
           // folder is told which one is the problem rather than losing all of
-          // them.
+          // them. The refused file and those after it stay chosen, as they do
+          // on a task's page, so none of them goes without a word.
+          const staged = [];
           for (const chosen of files) {
             const refusal = attachmentFileRefusal(chosen, stagedFileBytes(draftState));
             if (refusal) {
               panel.report(refusal);
               break;
             }
+            staged.push(chosen);
             draftState.items.push({
               key: "staged-" + (++draftState.sequence),
               kind: "file",
@@ -1116,7 +1119,7 @@
               error: ""
             });
           }
-          adder.clearFile(files);
+          adder.clearFile(staged);
           render();
         }
         function acceptLink(destination, label) {

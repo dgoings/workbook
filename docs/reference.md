@@ -4809,11 +4809,13 @@ label on its own line. Enter in either box attaches. Each row has the same red
 chosen file is listed by name with a × that takes it back out before anything
 is sent, and the chooser gives way to an **Add file** button until the list is
 empty again; the New Task form's staged list works the same way, its chooser
-reading **Choose files**. While an upload or a link is being sent the chooser
-is disabled with **Add file** and **Add**, as a drop or a paste is refused
-then. A file that is refused stays in the chosen list with the caret back on
-**Add file**, and a dropped or pasted file leaves anything already chosen
-there. An empty
+reading **Choose files**. While an upload or a link is being sent, or a New
+Task form's create is walking its staged list, the chooser is disabled with
+**Add file** and **Add**, as a drop or a paste is refused then. On either
+surface a run of files stops at the first one refused: the files before it are
+attached or staged, and the refused file and any chosen after it stay in the
+chosen list with the caret back on **Add file**. A dropped or pasted file
+leaves anything already chosen there. An empty
 list draws only its heading and controls. The
 thread is drawn oldest first, each comment carrying its author, when it was
 written, and whether it has been edited since — and by whom, when that was not

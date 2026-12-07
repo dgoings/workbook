@@ -51,6 +51,20 @@ function stageFiles(files) {
   chooseFiles(chooser, files);
   return submitForm(attachmentForm("file"));
 }
+// What is chosen and not yet staged, by name, and taking it all back out with
+// each file's ×.
+function pendingList() {
+  return findElement(panelSection("attachments"), (element) => hasDataKey(element, "attachmentPending"));
+}
+function pendingNames() {
+  return pendingList().children.map((row) => row.children[0].textContent);
+}
+function unchooseAll() {
+  while (pendingList().children.length) {
+    const row = pendingList().children[0];
+    row.children[row.children.length - 1].eventListeners.click();
+  }
+}
 function stageLink(destination, label = "") {
   const panel = panelSection("attachments");
   findElement(panel, (element) => element.id === "attachment-url").value = destination;
@@ -278,6 +292,11 @@ setTimeout(async () => {
   }
   if (stagedRows().length !== 0) throw new Error("an over-sized file was staged anyway");
   if (readCalls.length !== 0) throw new Error("an over-sized file was read anyway");
+  // It stays chosen, as a refused file does on a task's page.
+  if (JSON.stringify(pendingNames()) !== JSON.stringify(["enormous.bin"])) {
+    throw new Error("the refused file left the chosen list: " + JSON.stringify(pendingNames()));
+  }
+  unchooseAll();
 
   // An empty file is refused for a different reason and says so.
   await stageFiles([new TestFile("empty.log", 0, "")]);
@@ -285,9 +304,12 @@ setTimeout(async () => {
     throw new Error("an empty file was described as " + JSON.stringify(panelStatusText("attachments")));
   }
   if (stagedRows().length !== 0) throw new Error("an empty file was staged anyway");
+  unchooseAll();
 
   // The refusal stops the run at the file that caused it and keeps everything
-  // chosen before it, which is what makes choosing several at once safe.
+  // chosen before it, which is what makes choosing several at once safe. The
+  // refused file and the ones after it stay chosen rather than vanishing
+  // unmentioned.
   await stageFiles([
     new TestFile("first.log", 1024, "a"),
     new TestFile("enormous.bin", `+strconv.Itoa(core.MaxAttachmentFileBytes+1)+`, "x"),
@@ -296,6 +318,9 @@ setTimeout(async () => {
   const names = stagedNames();
   if (names.length !== 1 || names[0] !== "first.log") {
     throw new Error("a refusal mid-run left " + JSON.stringify(names));
+  }
+  if (JSON.stringify(pendingNames()) !== JSON.stringify(["enormous.bin", "third.log"])) {
+    throw new Error("a refusal mid-run left chosen " + JSON.stringify(pendingNames()));
   }
 }, 0);
 `)
@@ -390,6 +415,8 @@ setTimeout(async () => {
   }
   if (stagedRows().length !== 0) throw new Error("a file with an unstorable name was staged");
   if (readCalls.length !== 0) throw new Error("a file with an unstorable name was read");
+  // Taken back out of the chosen list, where a refused file stays.
+  unchooseAll();
 
   // A name that is long in characters and inside the ceiling in bytes is fine,
   // which is the half of this rule a byte count is needed to get right.
