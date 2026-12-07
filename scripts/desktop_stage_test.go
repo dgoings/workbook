@@ -255,9 +255,6 @@ func TestDesktopStageSkipsTheBannerForAnotherArchitecture(t *testing.T) {
 
 func TestDesktopStageCrossCompilesAndSkipsTheBanner(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("cross-compiles the CLI for another architecture; skipped in -short mode")
-	}
 	root, _ := desktopStagePaths(t)
 	stageForAnotherArchitecture(t, goEnv(t, root, "GOHOSTOS"), goEnv(t, root, "GOHOSTARCH"), os.Environ())
 }
@@ -327,9 +324,6 @@ func TestDesktopStageNamesAWindowsBinary(t *testing.T) {
 
 func TestDesktopStageCrossCompilesAWindowsBinary(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("cross-compiles the CLI for Windows; skipped in -short mode")
-	}
 	staged := stageForWindows(t, os.Environ())
 	if !bytes.HasPrefix(staged, []byte("MZ")) {
 		t.Fatalf("staged workbook.exe starts %q, want a Windows executable", staged[:min(len(staged), 4)])

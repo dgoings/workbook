@@ -1,10 +1,11 @@
 #!/bin/sh
-# Run the whole test suite, without -short, at the package and test caps
-# measured to leave a laptop usable, and keep the `go test -json` stream so a
-# slow run leaves numbers behind. Arguments after the script name are passed
-# to `go test` before the package pattern, e.g.:
+# Run the whole test suite at the package and test caps measured to leave a
+# laptop usable, and keep the `go test -json` stream so a slow run leaves
+# numbers behind. Arguments after the script name are passed to `go test`
+# before the package pattern, e.g.:
 #
 #   scripts/full-suite.sh                  # whole tree at the measured caps
+#   scripts/full-suite.sh -short           # the short suite, under the same lock
 #   scripts/full-suite.sh -run TestSync    # extra go test flags
 #   WORKBOOK_TEST_P=18 WORKBOOK_TEST_PARALLEL=18 scripts/full-suite.sh
 #
@@ -24,7 +25,7 @@ if ! command -v go >/dev/null 2>&1; then
 fi
 
 # Measured on an 18-core M5 Pro with 64 GB; see "Running the full suite
-# locally" in AGENTS.md before changing them.
+# locally" in CONTRIBUTING.md before changing them.
 packages=${WORKBOOK_TEST_P:-2}
 tests=${WORKBOOK_TEST_PARALLEL:-4}
 
@@ -38,7 +39,7 @@ lock=${WORKBOOK_FULL_SUITE_LOCK:-${TMPDIR:-/tmp}/workbook-full-suite.lock}
 if ! mkdir -- "${lock}" 2>/dev/null; then
 	holder=$(cat -- "${lock}/pid" 2>/dev/null || true)
 	if [ -n "${holder}" ] && kill -0 "${holder}" 2>/dev/null; then
-		echo "workbook full-suite: another full run (pid ${holder}) holds ${lock}; run one at a time" >&2
+		echo "workbook full-suite: another run (pid ${holder}) holds ${lock}; run one at a time" >&2
 		exit 1
 	fi
 	echo "workbook full-suite: taking over ${lock} from a run that is gone" >&2
@@ -56,7 +57,7 @@ mkdir -p -- "${report_directory}"
 report=${report_directory}/$(date -u +%Y%m%dT%H%M%SZ)-${short_commit}.json
 
 cd -- "${repository_root}"
-echo "workbook full-suite: go test -p ${packages} -parallel ${tests} ./... -> ${report}" >&2
+echo "workbook full-suite: go test -p ${packages} -parallel ${tests}${*:+ $*} ./... -> ${report}" >&2
 started=$(date +%s)
 
 # POSIX sh has no pipefail, so go test's status travels through a file.

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -290,13 +291,32 @@ func costsOf(t *testing.T, binary string, project tasksRemoteProject, clone stri
 // update published inline, one handed to a watcher and the watcher's round,
 // and a board save published inline and one handed to the watcher with the
 // watcher's round. Git processes are logged, not compared.
+//
+// The two projects share nothing, and most of a measurement is waiting for a
+// traced process to go quiet, so both are measured at once. Their subtests are
+// not t.Parallel: Run is called from two goroutines, which starts both now,
+// where a parallel subtest would queue for a slot behind every test of the
+// package still waiting for one.
 func TestTasksRemoteMovedAndBackCostsWhatANeverMovedProjectCosts(t *testing.T) {
 	t.Parallel()
 	binary := buildWorkbookBinary(t)
-	never, neverClone := costProject(t, false)
-	back, backClone := costProject(t, true)
-	neverCosts := costsOf(t, binary, never, neverClone)
-	backCosts := costsOf(t, binary, back, backClone)
+	var neverCosts, backCosts map[string]gitCost
+	measure := func(movedAndBack bool, costs *map[string]gitCost) func(*testing.T) {
+		return func(t *testing.T) {
+			project, clone := costProject(t, movedAndBack)
+			*costs = costsOf(t, binary, project, clone)
+		}
+	}
+	var measured sync.WaitGroup
+	measured.Go(func() { t.Run("never moved", measure(false, &neverCosts)) })
+	measured.Go(func() { t.Run("moved and back", measure(true, &backCosts)) })
+	measured.Wait()
+	if t.Failed() {
+		return
+	}
+	if neverCosts == nil || backCosts == nil {
+		t.Fatal("the comparison needs both projects measured; run the test without a subtest filter")
+	}
 	for _, name := range []string{
 		"update inline", "update handed to a watcher", "watcher round",
 		"board save inline", "board save deferred", "board save's watcher round",

@@ -241,9 +241,6 @@ func TestAGenerationFourReaderMeetsADueDate(t *testing.T) {
 }
 
 func TestReleasedV061MeetsADueDate(t *testing.T) {
-	if testing.Short() {
-		t.Skip("compiles the v0.6.1 release; skipped in -short mode")
-	}
 	t.Parallel()
 	binary := v0061Binary(t)
 	t.Run("published date", func(t *testing.T) {

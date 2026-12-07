@@ -34,9 +34,6 @@ func TestBenchmarkRequiresGoInPath(t *testing.T) {
 // exits zero without both report files has measured nothing.
 func TestBenchmarkWritesDatedReportPairAndPrintsMarkdownPath(t *testing.T) {
 	t.Parallel()
-	if testing.Short() {
-		t.Skip("end-to-end benchmark run is slow")
-	}
 	root, script := benchmarkScriptPaths(t)
 	command := exec.Command(script, "--tasks", "10", "--operations", "4", "--samples", "1", "--scenario", "cli-list")
 	command.Dir = root

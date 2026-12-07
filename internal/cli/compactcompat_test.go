@@ -47,9 +47,6 @@ func sharedCompactedTask(t *testing.T) (first, second string, task core.Task, ch
 // its sync fails asking for an upgrade, and publishes nothing over origin's
 // checkpoint.
 func TestAGenerationThreeBuildRefusesCompactedTask(t *testing.T) {
-	if testing.Short() {
-		t.Skip("compiles a patched Workbook binary; skipped in -short mode")
-	}
 	t.Parallel()
 	binary := buildPatchedGenerationBinary(t, 3)
 	first, second := cliSyncRepositories(t)
@@ -137,9 +134,6 @@ func v0061Binary(t *testing.T) string {
 // hook installed a code push from that clone fails too. Origin keeps the
 // checkpoint throughout.
 func TestReleasedV061FailsSafelyOnCompactedTask(t *testing.T) {
-	if testing.Short() {
-		t.Skip("compiles the v0.6.1 release; skipped in -short mode")
-	}
 	t.Parallel()
 	binary := v0061Binary(t)
 	_, second, task, checkpoint := sharedCompactedTask(t)
