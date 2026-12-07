@@ -34,7 +34,7 @@ func liftedMarkdownRenderer(t *testing.T) string {
 		return preferences[start : start+end+len("\n      }\n")]
 	}
 	return "\nconst inlineImageMedia = new Set();\nfunction shownFileName(name) { return String(name); }\n" +
-		function("withoutDirectionControls") + function("shownLine") + read("markdown.js")
+		function("drawnText") + function("shownLine") + read("markdown.js")
 }
 
 // relicMarkdownCase is one source drawn once with a relic's context and once

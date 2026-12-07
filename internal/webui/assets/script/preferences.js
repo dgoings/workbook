@@ -1,14 +1,23 @@
-      // Text drawn into the page, without its direction controls.
+      // Text drawn into the page: drawnText in handler.go, which draws the
+      // served page, and this must agree with it.
       //
       // Nearly everything this board draws is text somebody else typed — a
-      // title, a label, a comment, an author, a file or link name — and U+202E
-      // RIGHT-TO-LEFT OVERRIDE and the other bidi controls that open a run (the
-      // overrides U+202D and U+202E, the embeddings U+202A and U+202B with
-      // U+202C closing them, and the isolates U+2066 to U+2069) redraw
-      // whatever follows them in its paragraph: "invoice<U+202E>fdp.exe" reads
-      // as "invoiceexe.pdf". Each becomes a space. Line breaks and every other
-      // character are kept, so a multi-line value still draws as written. The
-      // stored text is untouched.
+      // title, a label, a comment, an author, a file or link name — and three
+      // kinds of character in it become a space:
+      //
+      // - U+202E RIGHT-TO-LEFT OVERRIDE and the other bidi controls that open
+      //   a run (the overrides U+202D and U+202E, the embeddings U+202A and
+      //   U+202B with U+202C closing them, and the isolates U+2066 to U+2069)
+      //   redraw whatever follows them in its paragraph:
+      //   "invoice<U+202E>fdp.exe" reads as "invoiceexe.pdf".
+      // - Every other control character but a tab, a line feed and a carriage
+      //   return: a raw ESC or BEL draws as nothing, or as a box.
+      // - U+3164 HANGUL FILLER, and U+115F HANGUL CHOSEONG FILLER unless a
+      //   vowel jamo follows it and makes it part of a syllable: both draw as
+      //   blank space without being a space, so a title of them draws empty.
+      //
+      // Line breaks and every other character are kept, so a multi-line value
+      // still draws as written. The stored text is untouched.
       //
       // The three directional marks — U+200E LEFT-TO-RIGHT MARK, U+200F
       // RIGHT-TO-LEFT MARK and U+061C ARABIC LETTER MARK — are kept, which is
@@ -21,17 +30,16 @@
       // The pattern is written in the function rather than held in a constant
       // beside it: boot.js, which runs before this file, cleans the board's
       // name with it, and a constant declared here would not exist yet.
-      function withoutDirectionControls(value) {
-        return String(value).replace(/[\u202A-\u202E\u2066-\u2069]/g, " ");
+      function drawnText(value) {
+        return String(value).replace(/[\u202A-\u202E\u2066-\u2069\u3164\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]|\u115F(?![\u1161-\u11A7\uD7B0-\uD7C6])/g, " ");
       }
       // One line of text somebody typed — a file's name, a link's label or
-      // address — as this board draws it: control characters and the
-      // direction controls above become spaces and runs of space collapse.
-      // That is core.DisplayLine but for the directional marks, which are kept
-      // for the reason given above.
+      // address — as this board draws it: drawnText, and then every line
+      // break and run of space collapses to one space. That is
+      // core.DisplayLine but for the directional marks, which are kept for
+      // the reason given above, and the Hangul fillers, which are blanked.
       function shownLine(value) {
-        return String(value == null ? "" : value).replace(/[\p{Cc}\u202A-\u202E\u2066-\u2069]/gu, " ")
-          .split(/\s+/).filter(Boolean).join(" ");
+        return drawnText(value == null ? "" : value).split(/\s+/).filter(Boolean).join(" ");
       }
       // A one-line field the reader sees before choosing to edit anything — a
       // task's title, the project's name, a status's or a priority's label —
@@ -41,7 +49,7 @@
       // honestly. Paired with storedUnlessEdited, which is what keeps a save
       // from rewriting the stored text to this.
       function shownField(value) {
-        return withoutDirectionControls(value == null ? "" : value);
+        return drawnText(value == null ? "" : value);
       }
       // What a save sends for a field that shownField filled: the stored text
       // exactly, when the field still holds what it was shown with, and what
@@ -51,7 +59,7 @@
         const held = stored == null ? "" : String(stored);
         return fieldValue === shownField(held) ? held : fieldValue;
       }
-      function text(element, value) { element.textContent = withoutDirectionControls(value || ""); return element; }
+      function text(element, value) { element.textContent = drawnText(value || ""); return element; }
 
       // How long ago the board last read the repository successfully.
       //

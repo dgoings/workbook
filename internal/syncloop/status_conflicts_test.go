@@ -25,7 +25,7 @@ func TestRelicConflictSetKeepsOneConflictPerPart(t *testing.T) {
 	if got := set.list(); len(got) != 2 || got[0].Part != "p" || got[1].Part != "q" {
 		t.Fatalf("list() = %+v, want both parts", got)
 	}
-	if !set.acknowledge(relicID) || len(set.list()) != 0 {
+	if !set.acknowledge(relicID, nil) || len(set.list()) != 0 {
 		t.Fatalf("acknowledge() left %+v, want both dropped", set.list())
 	}
 

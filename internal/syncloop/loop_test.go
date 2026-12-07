@@ -274,6 +274,127 @@ func TestConflictEntryExpiresWhenTheTaskHeadMoves(t *testing.T) {
 	}
 }
 
+// Dismissing a set-aside edit on the board deletes its parked ref and moves
+// no tip, so the watcher lets a conflict go when the ref it named is gone,
+// and only that conflict: one whose edit is still parked stays for the next
+// command to report.
+func TestConflictEntryExpiresWhenItsParkedRefIsDismissed(t *testing.T) {
+	const dismissed = "WB-01K0M6B8A4FTT8C39MXXYTW7D1"
+	const kept = "WB-01K0M6B8A4FTT8C39MXXYTW7D2"
+	syncer := &fakeSyncer{
+		origin: true,
+		heads:  map[string]string{dismissed: "head-1", kept: "head-1"},
+		conflicts: []core.Conflict{
+			{TaskID: dismissed, Type: core.ConflictDescription, Description: &core.DescriptionConflict{},
+				ParkedRef: "refs/workbook/reconciled/" + dismissed + "/0"},
+			{TaskID: kept, Type: core.ConflictDescription, Description: &core.DescriptionConflict{},
+				ParkedRef: "refs/workbook/reconciled/" + kept + "/0"},
+		},
+	}
+	directory, output := startWatcher(t, syncer, func(options *Options) {
+		options.Interval = time.Hour
+		options.Quiet = 10 * time.Millisecond
+	})
+	waitForOutput(t, output, ReadyPrefix)
+	waitForPublished(t, syncer, 1)
+	if entries := readStatus(t, directory).Conflicts; len(entries) != 2 || entries[0].ParkedRef == "" {
+		t.Fatalf("conflicts after the reporting sync = %#v, want two naming their parked refs", entries)
+	}
+
+	syncer.setConflicts(nil)
+	syncer.dismiss("refs/workbook/reconciled/" + dismissed + "/0")
+	nudge(t, directory)
+	waitForPublished(t, syncer, 2)
+
+	entries := readStatus(t, directory).Conflicts
+	if len(entries) != 1 || entries[0].TaskID != kept {
+		t.Fatalf("conflicts after dismissing %s = %#v, want only %s", dismissed, entries, kept)
+	}
+}
+
+// A command reads the held set, decides, and acknowledges on a second
+// connection. A round that replaces the task's conflict in between records one
+// nobody has seen, and the acknowledgement of the one that was read must not
+// drop it.
+func TestAcknowledgementOfAReplacedConflictKeepsTheNewOne(t *testing.T) {
+	const taskID = "WB-01K0M6B8A4FTT8C39MXXYTW7D1"
+	set := newConflictSet[ConflictEntry]()
+	seen := ConflictEntry{
+		Conflict: core.Conflict{TaskID: taskID, Type: core.ConflictDescription,
+			ParkedRef: "refs/workbook/reconciled/" + taskID + "/0", Parked: "parked-a"},
+		Head: "head-1",
+	}
+	set.add(seen)
+	replacement := ConflictEntry{
+		Conflict: core.Conflict{TaskID: taskID, Type: core.ConflictDescription,
+			ParkedRef: "refs/workbook/reconciled/" + taskID + "/0", Parked: "parked-b"},
+		Head: "head-2",
+	}
+	set.add(replacement)
+
+	key := seen.Key()
+	if set.acknowledge(taskID, &key) {
+		t.Fatal("acknowledging the conflict that was read dropped the one that replaced it")
+	}
+	if held := set.list(); len(held) != 1 || held[0].Parked != "parked-b" {
+		t.Fatalf("held = %#v, want the replacement", held)
+	}
+	key = replacement.Key()
+	if !set.acknowledge(taskID, &key) || len(set.list()) != 0 {
+		t.Fatalf("acknowledging the held conflict itself left %#v", set.list())
+	}
+
+	// A command from before acknowledgements named their entry sends the
+	// task alone, and drops whatever the task holds, as it always did.
+	set.add(seen)
+	if !set.acknowledge(taskID, nil) || len(set.list()) != 0 {
+		t.Fatalf("a task-only acknowledgement left %#v", set.list())
+	}
+}
+
+// The same holds across the socket: an acknowledgement naming an entry the
+// task no longer holds leaves the task's current conflict for the next command.
+func TestWatcherKeepsAConflictRecordedAfterTheAcknowledgedOneWasRead(t *testing.T) {
+	const taskID = "WB-01K0M6B8A4FTT8C39MXXYTW7D1"
+	syncer := &fakeSyncer{
+		origin: true,
+		heads:  map[string]string{taskID: "head-1"},
+		conflicts: []core.Conflict{{TaskID: taskID, Type: core.ConflictDescription, Description: &core.DescriptionConflict{},
+			ParkedRef: "refs/workbook/reconciled/" + taskID + "/0", Parked: "parked-a"}},
+	}
+	directory, output := startWatcher(t, syncer, func(options *Options) {
+		options.Interval = time.Hour
+		options.Quiet = 10 * time.Millisecond
+	})
+	waitForOutput(t, output, ReadyPrefix)
+	waitForPublished(t, syncer, 1)
+	read := readStatus(t, directory).Conflicts
+	if len(read) != 1 {
+		t.Fatalf("held = %#v, want one", read)
+	}
+
+	// A round meets a new conflict on the task before the acknowledgement.
+	syncer.setHead(taskID, "head-2")
+	syncer.setConflicts([]core.Conflict{{TaskID: taskID, Type: core.ConflictDescription, Description: &core.DescriptionConflict{},
+		ParkedRef: "refs/workbook/reconciled/" + taskID + "/1", Parked: "parked-b"}})
+	nudge(t, directory)
+	waitForPublished(t, syncer, 2)
+
+	client, err := Dial(directory, probeDeadline)
+	if err != nil {
+		t.Fatalf("Dial() error = %v", err)
+	}
+	if err := client.AcknowledgeEntry(read[0]); err != nil {
+		t.Fatalf("AcknowledgeEntry() error = %v", err)
+	}
+	client.Close()
+
+	held := readStatus(t, directory).Conflicts
+	if len(held) != 1 || held[0].Parked != "parked-b" {
+		t.Fatalf("held after acknowledging the replaced conflict = %#v, want the new one", held)
+	}
+}
+
 func TestAcknowledgementRemovesOneConflict(t *testing.T) {
 	const reported = "WB-01K0M6B8A4FTT8C39MXXYTW7D1"
 	const other = "WB-01K0M6B8A4FTT8C39MXXYTW7D2"
@@ -306,6 +427,101 @@ func TestAcknowledgementRemovesOneConflict(t *testing.T) {
 	entries := readStatus(t, directory).Conflicts
 	if len(entries) != 1 || entries[0].TaskID != other {
 		t.Fatalf("conflicts after acknowledging %s = %#v, want only %s", reported, entries, other)
+	}
+}
+
+// A comment-removed report is held apart from the conflicts: a stopping
+// conflict on the same task neither hides it nor is hidden by it, it survives
+// the task moving on, a second drop on the task is folded into it, an
+// acknowledgement of the notice as it was before that drop leaves it, the
+// current one's acknowledgement leaves the conflict in place, and a notice
+// whose set-aside edit was dismissed expires.
+func TestWatcherKeepsADroppedEditReportBesideAConflict(t *testing.T) {
+	const taskID = "WB-01K0M6B8A4FTT8C39MXXYTW7D1"
+	dropped := func(index int, operation, body string) core.Conflict {
+		parked := fmt.Sprintf("refs/workbook/reconciled/%s/%d", taskID, index)
+		return core.Conflict{TaskID: taskID, Type: core.ConflictCommentRemoved, CommentRemoved: &core.CommentRemovedConflict{
+			ParkedRef: parked,
+			Edits:     []core.DroppedCommentEdit{{CommentID: "C", OperationID: operation, Body: body}},
+		}, ParkedRef: parked, Parked: fmt.Sprintf("parked-%d", index)}
+	}
+	acknowledgeNotice := func(directory string, entry ConflictEntry) {
+		t.Helper()
+		client, err := Dial(directory, probeDeadline)
+		if err != nil {
+			t.Fatalf("Dial() error = %v", err)
+		}
+		defer client.Close()
+		if err := client.AcknowledgeNotice(entry); err != nil {
+			t.Fatalf("AcknowledgeNotice() error = %v", err)
+		}
+	}
+	syncer := &fakeSyncer{
+		origin: true,
+		heads:  map[string]string{taskID: "head-1"},
+		conflicts: []core.Conflict{
+			dropped(0, "O1", "first text"),
+			{TaskID: taskID, Type: core.ConflictDescription, Description: &core.DescriptionConflict{}},
+		},
+	}
+	directory, output := startWatcher(t, syncer, func(options *Options) {
+		options.Interval = time.Hour
+		options.Quiet = 10 * time.Millisecond
+	})
+	waitForOutput(t, output, ReadyPrefix)
+	waitForOutput(t, output, "comment edit dropped on "+taskID)
+	waitForOutput(t, output, "conflict on "+taskID)
+
+	status := readStatus(t, directory)
+	if len(status.Conflicts) != 1 || status.Conflicts[0].Type != core.ConflictDescription {
+		t.Fatalf("conflicts = %#v, want the description conflict", status.Conflicts)
+	}
+	if len(status.Notices) != 1 || status.Notices[0].Type != core.ConflictCommentRemoved {
+		t.Fatalf("notices = %#v, want the dropped edit", status.Notices)
+	}
+
+	before := status.Notices[0]
+	syncer.setConflicts([]core.Conflict{dropped(1, "O2", "second text")})
+	syncer.setHead(taskID, "head-2")
+	nudge(t, directory)
+	waitForSyncs(t, syncer, 2)
+	status = readStatus(t, directory)
+	if len(status.Conflicts) != 0 {
+		t.Fatalf("conflicts after the head moved = %#v, want none", status.Conflicts)
+	}
+	if len(status.Notices) != 1 || len(status.Notices[0].CommentRemoved.Edits) != 2 {
+		t.Fatalf("notices after a second drop = %#v, want both edits in one report", status.Notices)
+	}
+
+	acknowledgeNotice(directory, before)
+	if status = readStatus(t, directory); len(status.Notices) != 1 {
+		t.Fatalf("notices after acknowledging the earlier notice = %#v, want the merged one kept", status.Notices)
+	}
+
+	syncer.setConflicts([]core.Conflict{{TaskID: taskID, Type: core.ConflictTombstone, Tombstone: &core.TombstoneConflict{}}})
+	nudge(t, directory)
+	waitForSyncs(t, syncer, 3)
+	status = readStatus(t, directory)
+	acknowledgeNotice(directory, status.Notices[0])
+	status = readStatus(t, directory)
+	if len(status.Notices) != 0 || len(status.Conflicts) != 1 || status.Conflicts[0].Type != core.ConflictTombstone {
+		t.Fatalf("after acknowledging the notice: conflicts %#v, notices %#v", status.Conflicts, status.Notices)
+	}
+
+	// A new drop whose set-aside edit is then dismissed expires on the next
+	// round, though the task has not moved.
+	syncer.setConflicts([]core.Conflict{dropped(2, "O3", "third text")})
+	nudge(t, directory)
+	waitForSyncs(t, syncer, 4)
+	if status = readStatus(t, directory); len(status.Notices) != 1 {
+		t.Fatalf("notices = %#v, want the third drop", status.Notices)
+	}
+	syncer.setConflicts(nil)
+	syncer.dismiss(fmt.Sprintf("refs/workbook/reconciled/%s/2", taskID))
+	nudge(t, directory)
+	waitForSyncs(t, syncer, 5)
+	if status = readStatus(t, directory); len(status.Notices) != 0 {
+		t.Fatalf("notices after the set-aside edit was dismissed = %#v, want none", status.Notices)
 	}
 }
 
@@ -779,6 +995,7 @@ type fakeSyncer struct {
 	origin         bool
 	block          chan struct{}
 	heads          map[string]string
+	dismissed      map[string]bool
 	conflicts      []core.Conflict
 	ignored        []gitstore.IgnoredRef
 	err            error
@@ -911,6 +1128,22 @@ func (f *fakeSyncer) InspectTaskHead(_ context.Context, _ core.ProjectConfig, ta
 		return gitstore.TaskHead{}, false, nil
 	}
 	return gitstore.TaskHead{TaskID: taskID, ObjectID: head}, true, nil
+}
+
+// ParkedRefHolds reports every parked ref present until dismiss removes it.
+func (f *fakeSyncer) ParkedRefHolds(_ context.Context, _ core.ProjectConfig, _, name, _ string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.dismissed[name], nil
+}
+
+func (f *fakeSyncer) dismiss(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.dismissed == nil {
+		f.dismissed = make(map[string]bool)
+	}
+	f.dismissed[name] = true
 }
 
 func (f *fakeSyncer) HasTasksRemote(context.Context) bool {

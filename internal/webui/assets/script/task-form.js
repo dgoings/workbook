@@ -271,8 +271,14 @@
 		          navigate(boardAddress(true, boardFilters));
 		          return;
 		        }
+		        // Busy only while the refresh found the version this delete
+		        // named: a task someone changed meanwhile is a change, whatever
+		        // the refusal said.
+		        const busy = cacheWasBusy(error) && (!rebase.boardRead || rebase.head === expectedHead);
 		        if (rebase.head) expectedHead = rebase.head;
-		        text(result, rebase.boardRead
+		        text(result, busy
+		          ? "The board was busy, so the task was not deleted. Press Delete again."
+		          : rebase.boardRead
 		          ? "That task changed elsewhere, so it was not deleted. Press Delete again to delete the version the server now holds."
 		          : "That task changed elsewhere, so it was not deleted, and the latest version could not be loaded. Try again once the board is current.");
 		        return;
@@ -374,7 +380,7 @@
           // has ever followed the title field's keystrokes — so they follow the
           // task the board holds even while the field carries an edit.
           text(heading, held.title || "");
-          document.title = withoutDirectionControls((held.title || "") + boardTitleSuffix);
+          document.title = drawnText((held.title || "") + boardTitleSuffix);
           if (!("status" in edited)) showStatus(controls.status, held.status);
           // Both vocabulary fields are always showable: each builds a
           // placeholder naming a value this project cannot resolve, so the
@@ -763,6 +769,13 @@
                 reportDetachedSaveFailure(task.id, error, deleted);
                 return;
               }
+              // A busy refusal names nobody else's change, but someone can
+              // still make one before the refresh that follows it. When the
+              // refresh found a version other than the one this save named,
+              // the form is re-based onto it below, and saying nobody changed
+              // the task would send the next save onto someone else's version
+              // unannounced; so it says the task changed elsewhere.
+              const busy = cacheWasBusy(error) && (!rebase.boardRead || rebase.head === expectedHead);
               if (rebase.head) expectedHead = rebase.head;
               // Only a refresh that read the board can invite the retry.
               // Without one this form is still proposing the head the server
@@ -786,8 +799,14 @@
               // machinery that hands values back creates a *different* task,
               // which is a decision for the reader and not a consolation to
               // hand them mid-sentence.
+              // A busy cache refuses with the same category and nobody changed
+              // the task (see cacheWasBusy), so the form says what happened.
               text(result, deleted
                 ? "That task was deleted elsewhere, so the server holds no version of it to save to. Your edits are kept here, but another save would be refused too; copy anything you want to keep before you leave this form."
+                : busy
+                ? (rebase.boardRead
+                  ? "The board was busy; nothing was saved. Your edits are kept; save again."
+                  : "The board was busy; nothing was saved, and the board could not be refreshed. Your edits are kept; save again once the board is current.")
                 : rebase.boardRead
                   ? "That task changed elsewhere. Your edits are kept; save again to apply them to the version the server holds."
                   : "That task changed elsewhere, and the latest version could not be loaded. Your edits are kept; save again once the board is current.");

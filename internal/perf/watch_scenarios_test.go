@@ -206,12 +206,12 @@ func TestRunWatcherSteadyStatePropagatesObservationFailures(t *testing.T) {
 // synchronizations have to grow with the interval, and the kernel has to report
 // CPU and a peak resident set for the process.
 //
-// It deliberately carries no `-short` guard. `-short` skips exactly three
-// build-heavy release and setup tests, and every other live-process test in this
-// package runs under it; hiding the one test that distinguishes a real daemon
-// from a mock would leave `go test -short ./...` unable to catch a watcher
-// observation that measures nothing. Its two 1.5-second windows are the whole
-// cost, against a package that already spends minutes building fixtures.
+// It deliberately carries no `-short` guard. AGENTS.md lists what `-short`
+// skips, and every other live-process test in this package runs under it;
+// hiding the one test that distinguishes a real daemon from a mock would leave
+// `go test -short ./...` unable to catch a watcher observation that measures
+// nothing. Its two 1.5-second windows are the whole cost, against a package
+// that already spends minutes building fixtures.
 func TestObserveWatcherWindowMeasuresARunningDaemon(t *testing.T) {
 	binary := buildWorkbookBinary(t)
 	root := filepath.Join(t.TempDir(), "fixture")

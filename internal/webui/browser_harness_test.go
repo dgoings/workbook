@@ -1,7 +1,6 @@
 package webui
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,7 +12,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -99,6 +100,11 @@ type browserPage struct {
 	// after Setup and Keys and before Script, so Script reads what a reader
 	// coming back to the board finds.
 	Reload bool
+	// Typing gives the page's scripts the keyboard half of touchInput on a
+	// desktop page: touchInput({ text }), touchInput({ key: "Enter" }) and
+	// touchInput({ compose }), with no touch emulation and no phone viewport.
+	// A phone page has it already.
+	Typing bool
 	// Manifest asks the browser for the page's web manifest before Script
 	// runs, the way it does when a reader adds the page to a home screen, and
 	// answers what it found beside the script's own result: the result is
@@ -120,14 +126,37 @@ type openedPage struct {
 	Then   string
 }
 
-// browserLaunches caps how many Chromes the package runs at once. The layout
+// browserSlots caps how many Chromes the package runs at once. The layout
 // tests are parallel, and a dozen browsers starting together on a loaded
-// machine is slow enough to look like a hang.
-var browserLaunches = make(chan struct{}, 4)
+// machine is slow enough to look like a hang. The cap is half the machine's
+// CPUs, from one to four: a three-CPU CI runner, which also runs every other
+// package's tests beside these, gets two.
+var browserSlots = make(chan struct{}, browserSlotCount(runtime.NumCPU()))
 
-// browserDeadline is how long one page load may take, Chrome's start included,
+func browserSlotCount(cpus int) int {
+	return min(max((cpus+1)/2, 1), 4)
+}
+
+// holdBrowserSlot waits for a turn to run a Chrome and returns the function
+// that gives it back.
+func holdBrowserSlot() (release func()) {
+	browserSlots <- struct{}{}
+	return func() { <-browserSlots }
+}
+
+// browserDeadline is how long one page load may take once Chrome is up,
 // before the test gives up on it rather than waiting for the package timeout.
 const browserDeadline = 60 * time.Second
+
+// browserStartDeadline is how long one Chrome may take to write its DevTools
+// port, and browserStartAttempts how many Chromes are tried before the test
+// fails. A Chrome on an idle machine writes it in well under a second and on
+// a heavily loaded one in a few; one that has not in 30 seconds has stalled,
+// and a fresh one is started in its place rather than waited on further.
+const (
+	browserStartDeadline = 30 * time.Second
+	browserStartAttempts = 2
+)
 
 // openInBrowser serves handler, loads page in headless Chrome, and decodes
 // what the page's script resolved to into result.
@@ -137,7 +166,9 @@ func openInBrowser(t *testing.T, handler http.Handler, page browserPage, result 
 	chrome := requireChrome(t)
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
+	release := holdBrowserSlot()
 	output, err := driveBrowser(node, chrome, browserProfile(t), server.URL, page, browserDeadline)
+	release()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,14 +202,8 @@ func browserProfile(t *testing.T) string {
 	return profile
 }
 
-// driveBrowser starts Chrome on profile, has the node driver load page from
-// the server at base, and returns what the page's script resolved to as JSON.
-// Chrome has exited by the time it returns, whatever happened, and a driver
-// still running at deadline is killed with it.
-func driveBrowser(node, chrome, profile, base string, page browserPage, deadline time.Duration) ([]byte, error) {
-	browserLaunches <- struct{}{}
-	defer func() { <-browserLaunches }()
-
+// browserArguments are the arguments one Chrome is started with on profile.
+func browserArguments(profile string) []string {
 	arguments := []string{
 		"--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
 		"--disable-extensions", "--disable-background-networking", "--disable-sync",
@@ -200,26 +225,151 @@ func driveBrowser(node, chrome, profile, base string, page browserPage, deadline
 		// container usually runs.
 		arguments = append([]string{"--no-sandbox"}, arguments...)
 	}
-	browser := exec.Command(chrome, arguments...)
-	// Chrome's helper processes hold its stderr too, and can outlive it for a
-	// moment; the wait for Chrome does not wait longer than this for them.
-	var browserSaid bytes.Buffer
-	browser.Stderr = &browserSaid
-	browser.WaitDelay = 2 * time.Second
-	if err := browser.Start(); err != nil {
-		return nil, fmt.Errorf("start Chrome: %w", err)
+	return arguments
+}
+
+// browserCommand is the one command a browser launch runs: Chrome, or in the
+// launch tests a stand-in for a Chrome that never comes up.
+func browserCommand(path string, arguments ...string) *exec.Cmd {
+	return exec.Command(path, arguments...)
+}
+
+// startBrowser starts a browser on profile with command and, once it has
+// written its DevTools port, returns the function that stops it: that kills
+// it and returns when it has exited. A launch that has not written the port
+// within startDeadline, or that exits first, is killed and the next starts on
+// an emptied profile, up to attempts launches. On an error no launch is left
+// running.
+func startBrowser(profile string, startDeadline time.Duration, attempts int, command func(arguments []string) *exec.Cmd) (stop func(), err error) {
+	launched, err := startWatchedBrowser(profile, startDeadline, attempts, command)
+	if err != nil {
+		return nil, err
+	}
+	return launched.stop, nil
+}
+
+// launchedBrowser is a Chrome startWatchedBrowser has up: stop kills it and
+// returns once it has exited, exited is closed when it exits, by itself or
+// stopped, and said keeps the end of what it printed.
+type launchedBrowser struct {
+	stop   func()
+	exited <-chan struct{}
+	said   *boundedBuffer
+}
+
+// startWatchedBrowser is startBrowser, keeping hold of the Chrome's exit and
+// output so that a driver that fails can say whether Chrome went away under
+// it: a Chrome that crashed or was killed by the system is the machine's
+// failure, not the page's.
+func startWatchedBrowser(profile string, startDeadline time.Duration, attempts int, command func(arguments []string) *exec.Cmd) (*launchedBrowser, error) {
+	portFile := filepath.Join(profile, "DevToolsActivePort")
+	var failures []string
+	for attempt := 1; attempt <= attempts; attempt++ {
+		if attempt > 1 {
+			if err := emptyDirectory(profile); err != nil {
+				return nil, fmt.Errorf("empty Chrome's profile for another launch: %w", err)
+			}
+		}
+		browser := command(browserArguments(profile))
+		// Chrome's helper processes hold its output too, and can outlive it
+		// for a moment; the wait for Chrome does not wait longer than this
+		// for them.
+		browser.WaitDelay = 2 * time.Second
+		var stderr boundedBuffer
+		browser.Stdout = &stderr
+		browser.Stderr = &stderr
+		if err := browser.Start(); err != nil {
+			return nil, fmt.Errorf("start Chrome: %w", err)
+		}
+		exited := make(chan struct{})
+		go func() {
+			_ = browser.Wait()
+			close(exited)
+		}()
+		started := time.Now()
+		failure := ""
+		for failure == "" {
+			if port, err := os.ReadFile(portFile); err == nil && strings.TrimSpace(strings.SplitN(string(port), "\n", 2)[0]) != "" {
+				return &launchedBrowser{
+					stop: func() {
+						_ = browser.Process.Kill()
+						<-exited
+					},
+					exited: exited,
+					said:   &stderr,
+				}, nil
+			}
+			select {
+			case <-exited:
+				failure = fmt.Sprintf("exited after %s", time.Since(started).Round(time.Millisecond))
+			case <-time.After(startDeadline - time.Since(started)):
+				failure = fmt.Sprintf("was still silent after %s", startDeadline)
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+		_ = browser.Process.Kill()
+		<-exited
+		if output := strings.TrimSpace(stderr.String()); output != "" {
+			failure += ": " + output
+		}
+		failures = append(failures, fmt.Sprintf("launch %d %s", attempt, failure))
+	}
+	return nil, fmt.Errorf("Chrome never wrote its DevTools port on any of %d launches:\n%s", attempts, strings.Join(failures, "\n"))
+}
+
+// emptyDirectory removes what is in directory and keeps the directory.
+func emptyDirectory(directory string) error {
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := os.RemoveAll(filepath.Join(directory, entry.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// boundedBuffer keeps the last few kilobytes written to it: what a Chrome that
+// failed to start printed, without holding all a chatty one says.
+type boundedBuffer struct {
+	mu   sync.Mutex
+	data []byte
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.data = append(b.data, p...)
+	if extra := len(b.data) - 4096; extra > 0 {
+		b.data = append(b.data[:0], b.data[extra:]...)
+	}
+	return len(p), nil
+}
+
+func (b *boundedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.data)
+}
+
+// driveBrowser starts Chrome on profile, has the node driver load page from
+// the server at base, and returns what the page's script resolved to as JSON.
+// Chrome's start has its own deadline and one more launch (see startBrowser);
+// deadline is the driver's, and runs from when Chrome is up. Chrome has exited
+// by the time it returns, whatever happened, and a driver still running at
+// deadline is killed with it. The caller holds a browser slot.
+func driveBrowser(node, chrome, profile, base string, page browserPage, deadline time.Duration) ([]byte, error) {
+	browser, err := startWatchedBrowser(profile, browserStartDeadline, browserStartAttempts, func(arguments []string) *exec.Cmd {
+		return browserCommand(chrome, arguments...)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("measure %s at %dx%d: %w", page.Path, page.Width, page.Height, err)
 	}
 	// Stopped before this returns, and so before the profile directory is
 	// removed: Windows cannot remove it while Chrome still holds it open.
-	browserGone := make(chan error, 1)
-	go func() { browserGone <- browser.Wait() }()
-	reaped := false
-	defer func() {
-		if !reaped {
-			_ = browser.Process.Kill()
-			<-browserGone
-		}
-	}()
+	defer browser.stop()
 
 	request, err := json.Marshal(map[string]any{
 		"portFile":   filepath.Join(profile, "DevToolsActivePort"),
@@ -235,6 +385,7 @@ func driveBrowser(node, chrome, profile, base string, page browserPage, deadline
 		"reload":     page.Reload,
 		"manifest":   page.Manifest,
 		"opened":     page.Opened,
+		"typing":     page.Typing,
 	})
 	if err != nil {
 		return nil, err
@@ -245,31 +396,24 @@ func driveBrowser(node, chrome, profile, base string, page browserPage, deadline
 	command.Stdin = strings.NewReader(devtoolsDriver)
 	command.Env = append(os.Environ(), "WORKBOOK_BROWSER_REQUEST="+string(request))
 	command.WaitDelay = 5 * time.Second
-	var driverSaid bytes.Buffer
-	command.Stderr = &driverSaid
+	var stderr boundedBuffer
+	command.Stderr = &stderr
 	output, err := command.Output()
-	steps, complaint := driverSteps(driverSaid.String())
+	steps, complaint := driverSteps(stderr.String())
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return nil, fmt.Errorf("measure %s at %dx%d: the browser driver did not finish within %s, so it and Chrome were killed; it got as far as:\n%s",
-			page.Path, page.Width, page.Height, deadline, steps)
+		return nil, fmt.Errorf("measure %s at %dx%d: the browser driver did not finish within %s, so it and Chrome were killed; its last step was %s, and it got as far as:\n%s",
+			page.Path, page.Width, page.Height, deadline, lastDriverStep(stderr.String()), steps)
 	}
 	if err != nil {
-		stderr := complaint
+		said := complaint
 		// A driver that failed because Chrome went away fails a moment before
-		// Chrome's exit can be collected, so it is given that moment. A Chrome
-		// that crashed or was killed by the system is the machine's failure,
-		// not the page's, and the report has to let a reader tell the two apart.
+		// Chrome's exit can be collected, so it is given that moment.
 		select {
-		case gone := <-browserGone:
-			reaped = true
-			said := browserSaid.String()
-			if len(said) > 4000 {
-				said = said[len(said)-4000:]
-			}
-			stderr += fmt.Sprintf("\nChrome had exited by itself (%v); its last words were:\n%s", gone, said)
+		case <-browser.exited:
+			said += fmt.Sprintf("\nChrome had exited by itself; its last words were:\n%s", browser.said.String())
 		case <-time.After(2 * time.Second):
 		}
-		return nil, fmt.Errorf("measure %s at %dx%d: %w\n%s", page.Path, page.Width, page.Height, err, stderr)
+		return nil, fmt.Errorf("measure %s at %dx%d: %w\n%s", page.Path, page.Width, page.Height, err, said)
 	}
 	return output, nil
 }
@@ -292,6 +436,8 @@ func TestBrowserDriverWaitsForAnOpenedPageThatArrivesSlowly(t *testing.T) {
 		_, _ = response.Write([]byte("<!doctype html><title>opener</title>"))
 	}))
 	t.Cleanup(server.Close)
+	release := holdBrowserSlot()
+	defer release()
 	output, err := driveBrowser(node, chrome, browserProfile(t), server.URL, browserPage{
 		Width: 800, Height: 600, Path: "/",
 		Script: `(() => { window.open("/slow", "_blank", "noopener"); return "opened"; })()`,
@@ -326,6 +472,22 @@ func driverSteps(said string) (steps, complaint string) {
 	return strings.Join(logged, ""), strings.Join(rest, "")
 }
 
+// lastDriverStep is the last step the driver reported on stderr, without the
+// time it was reported at, so a driver killed at its deadline says where it
+// was.
+func lastDriverStep(stderr string) string {
+	last := "none: it never reached Chrome"
+	for _, line := range strings.Split(stderr, "\n") {
+		if step, found := strings.CutPrefix(line, "step: "); found {
+			if elapsed, rest, timed := strings.Cut(step, " ms "); timed && elapsed != "" && strings.Trim(elapsed, "0123456789") == "" {
+				step = rest
+			}
+			last = strconv.Quote(step)
+		}
+	}
+	return last
+}
+
 // A page that never answers does not hold the test until the package times
 // out: the driver is stopped at its deadline, the failure says so, and Chrome
 // is gone by then rather than left running behind the test.
@@ -339,16 +501,23 @@ func TestBrowserDriverStopsAPageThatNeverAnswersAtItsDeadline(t *testing.T) {
 	t.Cleanup(server.Close)
 	profile := browserProfile(t)
 	const deadline = 5 * time.Second
+	// The clock starts once the slot is held: time spent queued behind other
+	// browser tests is not the driver's.
+	release := holdBrowserSlot()
 	started := time.Now()
 	_, err := driveBrowser(node, chrome, profile, server.URL, browserPage{
 		Width: 800, Height: 600, Path: "/", Script: "new Promise(() => {})",
 	}, deadline)
 	elapsed := time.Since(started)
+	release()
 	if err == nil {
 		t.Fatal("a page whose script never resolves was reported as answered")
 	}
 	if !strings.Contains(err.Error(), "did not finish within "+deadline.String()) {
 		t.Errorf("the failure does not name the deadline: %v", err)
+	}
+	if !strings.Contains(err.Error(), `its last step was "run the page script"`) {
+		t.Errorf("the failure does not name the step the driver stopped in: %v", err)
 	}
 	if elapsed > deadline+15*time.Second {
 		t.Errorf("the driver took %s to give up on a %s deadline", elapsed, deadline)
@@ -379,7 +548,10 @@ const step = (what) => process.stderr.write("step: " + (Date.now() - driverStart
 // touchInput({ x, y, dx, dy, steps }) strokes from there by dx, dy, after
 // holding still for press milliseconds when one is given,
 // touchInput({ text }) types into the focused control as a phone's keyboard
-// does, and touchInput({ key: "Enter" }) presses its Enter key. Each resolves
+// does, touchInput({ compose }) sets the text an input method is still
+// composing in the focused control, the way a Japanese or Chinese keyboard
+// shows a word before it is committed (a later { text } commits it), and
+// touchInput({ key: "Enter" }) presses its Enter key. Each resolves
 // once the browser has taken every event of the gesture.
 const phoneInput = ` + "`" + `
 (() => {
@@ -465,6 +637,7 @@ async function evaluateInOpened(port, openerID, opened) {
 }
 (async () => {
   if (typeof WebSocket !== "function") throw new Error("this node has no WebSocket client; node 22 or later is needed");
+  step("read Chrome's DevTools port");
   let port = "";
   for (let attempt = 0; attempt < 400 && !port; attempt++) {
     // The file is there before Chrome has written the port into it, so an
@@ -474,6 +647,7 @@ async function evaluateInOpened(port, openerID, opened) {
   }
   if (!port) throw new Error("Chrome never wrote " + request.portFile);
   step("Chrome wrote its DevTools port");
+  step("find Chrome's page");
   let target = null;
   for (let attempt = 0; attempt < 100 && !target; attempt++) {
     try {
@@ -483,6 +657,7 @@ async function evaluateInOpened(port, openerID, opened) {
     if (!target) await sleep(50);
   }
   if (!target) throw new Error("Chrome has no page to drive");
+  step("open the DevTools socket");
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = () => reject(new Error("the DevTools socket did not open")); });
   let next = 0;
@@ -532,6 +707,12 @@ async function evaluateInOpened(port, openerID, opened) {
         await send("Input.insertText", { text: request.text });
         throw null;
       }
+      if (typeof request.compose === "string") {
+        await send("Input.imeSetComposition", {
+          text: request.compose, selectionStart: request.compose.length, selectionEnd: request.compose.length
+        });
+        throw null;
+      }
       if (request.key === "Enter") {
         const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
         await send("Input.dispatchKeyEvent", Object.assign({ type: "keyDown", text: "\r" }, enter));
@@ -558,6 +739,7 @@ async function evaluateInOpened(port, openerID, opened) {
     }
     await send("Runtime.evaluate", { expression: "window.__workbookTouched(" + JSON.stringify(request.id) + ", " + JSON.stringify(failure) + ")" });
   }
+  step("set up the page");
   await send("Page.enable");
   await send("Emulation.setDeviceMetricsOverride", { width: request.width, height: request.height, deviceScaleFactor: request.phone ? 3 : 1, mobile: !!request.phone });
   if (request.phone) {
@@ -566,11 +748,14 @@ async function evaluateInOpened(port, openerID, opened) {
       userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
       platform: "Linux armv8l"
     });
+  }
+  if (request.phone || request.typing) {
     await send("Runtime.enable");
     await send("Runtime.addBinding", { name: "__workbookTouch" });
     await send("Page.addScriptToEvaluateOnNewDocument", { source: phoneInput });
   }
   if (request.beforeLoad) await send("Page.addScriptToEvaluateOnNewDocument", { source: request.beforeLoad });
+  step("load " + request.url);
   const loaded = once("Page.loadEventFired");
   await send("Page.navigate", { url: request.url });
   await loaded;
@@ -583,7 +768,7 @@ async function evaluateInOpened(port, openerID, opened) {
     }
     return evaluated;
   };
-  if (request.setup) await evaluate(request.setup);
+  if (request.setup) { step("run the setup script"); await evaluate(request.setup); }
   const keyCodes = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Tab: 9, Space: 32, Enter: 13 };
   // Keys that type a character are sent as keyDown with their text, which is
   // what makes Chrome run the key's default action: a space toggles, and an
@@ -598,14 +783,17 @@ async function evaluateInOpened(port, openerID, opened) {
     await send("Input.dispatchKeyEvent", Object.assign({ type: "keyUp" }, event));
   }
   if (request.reload) {
+    step("reload the page");
     const reloaded = once("Page.loadEventFired");
     await send("Page.reload", {});
     await reloaded;
   }
   const manifest = request.manifest ? await send("Page.getAppManifest", {}) : null;
+  step("run the page script");
   const evaluated = await evaluate(request.expression, !!request.opened);
   step("the page's script answered");
   if (request.screenshot) {
+    step("take the screenshot");
     const shot = await send("Page.captureScreenshot", { format: "png" });
     fs.writeFileSync(request.screenshot, Buffer.from(shot.data, "base64"));
   }

@@ -272,7 +272,7 @@ tasks-remote` and `workbook move-tasks`. Add `--clean-up` to remove the copies o
 move leaves at the old place, keeping the marker that points to the new one
 and any other project's task and relic refs there. See [Keep the tasks in their own repository](docs/hosting.md#keep-the-tasks-in-their-own-repository).
 
-The board works on a phone. On a screen that narrow it shows one column at a
+The board works on a phone, held upright or sideways. It shows one column at a
 time, under a row of the columns' names and counts, and a task's page takes
 every change by touch: status, priority, due date, labels, assignment and comments. To
 reach a hosted board from a phone, open its address in the phone's browser and

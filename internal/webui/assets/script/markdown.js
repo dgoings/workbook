@@ -88,8 +88,8 @@
       // attached to anything built here.
 
       // Every character of a rendering is drawn without its direction controls;
-      // see withoutDirectionControls.
-      function markdownText(value) { return document.createTextNode(withoutDirectionControls(value)); }
+      // see drawnText.
+      function markdownText(value) { return document.createTextNode(drawnText(value)); }
       // Children go in one at a time: a call that spread them as arguments
       // would fail past some hundred thousand, and a long body of short lines
       // draws that many at one level.

@@ -117,7 +117,7 @@
           radio.name = "relic-pick-" + side;
           radio.value = version;
           radio.dataset.relicPick = side;
-          radio.setAttribute("aria-label", withoutDirectionControls(label + ": " + what));
+          radio.setAttribute("aria-label", drawnText(label + ": " + what));
           radio.addEventListener("change", choose);
           wrapper.append(radio, relicElement("span", "", label));
           return wrapper;
@@ -140,7 +140,7 @@
         const relicID = relic.id || current.id;
         const part = history_.part || "";
         const title = relic.title || relicID;
-        document.title = withoutDirectionControls("History of " + title + boardTitleSuffix);
+        document.title = drawnText("History of " + title + boardTitleSuffix);
         const lines = [relicBackLine(relicID, part)];
         if (part) {
           const line = relicElement("p", "relic-view__note", "Changes to part ");

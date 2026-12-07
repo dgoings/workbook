@@ -14,6 +14,13 @@ import (
 // holding thousands of tasks is not limited by the length of a command line.
 const resetPushBatch = 500
 
+func (r *Repository) pushBatchSize() int {
+	if r.resetBatchSize > 0 {
+		return r.resetBatchSize
+	}
+	return resetPushBatch
+}
+
 // RemoteResetPlan is what a reset of one remote would remove there.
 type RemoteResetPlan struct {
 	Remote string
@@ -166,8 +173,9 @@ func (r *Repository) ResetRemote(ctx context.Context, projectID string, plan Rem
 	}
 	var refused []string
 	var reasons, messages []string
-	for start := 0; start < len(plan.Refs); start += resetPushBatch {
-		end := min(start+resetPushBatch, len(plan.Refs))
+	batch := r.pushBatchSize()
+	for start := 0; start < len(plan.Refs); start += batch {
+		end := min(start+batch, len(plan.Refs))
 		deleted, rejected, message, err := r.pushDeletions(ctx, plan.Remote, plan.Refs[start:end])
 		result.Removed = append(result.Removed, deleted...)
 		if err != nil {

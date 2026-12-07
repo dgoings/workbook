@@ -629,8 +629,10 @@ still at the tip it read, the move is tried again; already at the tip it was
 going to write, the other writer made the same move and nothing is left to do;
 anywhere else, something the fetch did not plan wrote the ref, and the fetch
 fails with `stale-write` as before. The transaction is tried at most three
-times. The fetches do not take turns, so a fetch never waits on a board or
-watcher, and one that is not running changes nothing.
+times. Fetches of one clone also take turns under the synchronization lock
+(see [Concurrency and synchronization](#concurrency-and-synchronization)), so
+this retry is for the fetch that goes ahead without the lock, after its wait
+runs out or where the file system cannot lock.
 
 **A task command moves no relic ref.** The synchronization a task command
 such as `create`, `update` or `next` runs before and after its change fetches
@@ -1573,12 +1575,37 @@ Recording who removed and edited in the checkpoint itself would need a format
 change, and is left for a later release.
 
 Two clones racing an edit and a removal of the same comment converge on the
-removal in either order. If the removal reaches `origin` first, the edit
-replays onto a task whose comment is gone, changes nothing, and so records no
-commit; the clone that made it keeps its pre-replay tip parked under
-`refs/workbook/reconciled/` for a while, as every reconciliation does. If the
-edit reaches `origin` first, the removal replays after it and both stay in
-history.
+removal in either order. If the removal reaches `origin` first, the replay
+leaves the edit out of the pack it writes: the fold would drop it anyway, and
+the rest of the pack replays under its own operation IDs, recording a commit
+only if something else in it changed the task. The clone that made the edit
+keeps its pre-replay tip, edit included, parked under
+`refs/workbook/reconciled/`, as every reconciliation does. If the edit reaches
+`origin` first, the removal replays after it and both stay in history.
+
+```text
+bob's clone (local)          origin after alice's sync     bob's clone after sync
+L1 comment.edit C "rev"      R1 comment.remove C           R1 comment.remove C
+   field.set title "new"                                   R2 field.set title "new"   (same op ID; edit left out)
+                                                           refs/workbook/reconciled/T/0 → L1 (still holds "rev")
+```
+
+The first order loses an intent, so it is reported rather than counted as
+already applied: the fetch that drops the edit lists a `comment-removed` entry
+in its conflict list, carrying the dropped text and the parked ref. It is a
+report, not a stop: replay goes on, no command is refused or fails because of
+it, and a watcher holds it apart from its conflicts and delivers it once to
+the next command on the task. An edit whose own clone later removed the
+comment too is not reported. The text is kept only on that clone's parked
+ref. Keeping it there rather than somewhere shared is deliberate, and the
+smallest change that keeps it both recoverable and visible: the set-aside
+reader never counts an edit of a comment the task no longer holds as carried,
+so that parked ref is exempt from the retention bound and the board shows the
+edit until it is copied back or dismissed (or a manual compact or reset bundles
+and deletes the ref). Leaving an operation out of a replayed pack changes no
+format: a replay already skips whole packs whose effect origin holds. Writing
+the text into shared history would publish words their author never chose to
+publish over a removal somebody else chose to make.
 
 The SQLite projection is unchanged. The operation rows it already keeps for
 `show --history` are what the derivation reads, so an existing cache serves it
@@ -2116,6 +2143,42 @@ conflicts described in
 last-syncer-wins, and multi-value status conflicts remain proposed. Due dates are last-syncer-wins the same way, and the same date set on two
 clones is no conflict at all; see [Due dates](#due-dates).
 
+The main synchronizations of one clone take turns: `fetch`, `push`, `sync`,
+the fetch a synchronizing command runs before its change and the push that
+publishes it, a relic command's push of its relic, the fetch and push of every `sync --watch` round (and so of a
+board's), and the synchronizations `move-tasks` runs. Each holds an exclusive
+lock on `workbook/sync.lock` under the common Git directory while it runs, and
+records its process ID, subcommand and start time in the file. Two of them at
+once would move the same remote-tracking and canonical refs, and Git checks
+each ref's old value under its lock, so the slower one failed with `cannot lock
+ref ...: is at X but expected Y`, or with `stale-write`, though the refs already
+held what it was fetching. That happened whenever a board's watcher was still
+on its opening synchronization when the first save arrived, or when someone ran
+`workbook fetch` in a folder a board was serving. Now the second one waits and
+then finds the work done.
+
+The wait is bounded, so the lock can never leave a command worse off than it
+was without one. After a second the waiting command writes `workbook: waiting
+for process <pid> (workbook <subcommand>, since <time>) to finish synchronizing
+this repository; going ahead without it after 30s` to standard error (a
+watcher's or board's to its log; never to a `--json` document). Thirty seconds
+is many times a normal fetch and push, so a slow but working holder is still
+waited for, while a holder stuck on an unreachable host or a credential prompt
+nobody sees costs half a minute rather than forever. Past it the command warns
+`workbook: warning: ... going ahead without waiting` and synchronizes without
+the lock, exactly as every synchronization ran before the lock existed: it may
+fail on a ref the holder is also moving, as it could then. Ctrl-C ends the wait.
+A file system that cannot lock files (some network and FUSE mounts), or a lock
+file that cannot be opened, gets the same treatment at once: the handle warns
+once and synchronizes without the lock. The lock is advisory and released when
+its holder exits, so a crashed process never holds it.
+
+Smaller fetches still run outside the lock: the identity and move-marker reads
+of the tasks-remote checks, adopting origin's identity ref, the verification at
+the end of `move-tasks`, the fetches `reset` makes, and a hand-run `git fetch`.
+A mutation's own compare-and-swap is unchanged. `workbook reset` leaves
+`sync.lock` in place, since another process may hold it; it holds no task data.
+
 Every reconciliation parks the old local tip under
 `refs/workbook/reconciled/<id>/<n>`, a local ref that is never pushed. Most hold
 nothing the task lacks; the board judges each one settled or not from Git
@@ -2142,6 +2205,44 @@ looks the same — so only the task's current state can settle an edit, and an
 edit copied back and changed again is shown again until it is dismissed.
 Recording the parking point would close that gap; it is local bookkeeping,
 not a format change, and is not done yet.
+
+A task this clone compacted without publishing the checkpoint is reconciled
+the other way round: `origin`'s edits to the older copy are replayed onto the
+checkpoint, and a description conflict applies `origin`'s text over this
+clone's. The parked tip is then an ancestor of the task:
+
+```text
+origin:  R ── O1                  (O1 rewrites the description)
+local:   C ── L1                  C compacts R; L1 rewrites the description
+after:   C ── L1 ── O1'           parked at refs/workbook/reconciled/<id>/0
+```
+
+`L1`'s operation is in the history, but `O1'` overrode it. The replay
+records that by creating `refs/workbook/reconciled/<id>/0-overridden` at `O1'`
+beside the parked ref, in the same ref transaction. The board reports the
+description the task held just before that commit, as the edit that set it
+(`L1` here, or the checkpoint `C` when the text was edited before the
+compaction), until a state from `O1'` on holds the text again or somebody
+dismisses it. Everything else on the parked tip, and any parked tip on the
+history without that record, is settled. The record is local bookkeeping, not
+a format: a commit ID under a name every parked-ref enumeration skips, which
+goes wherever its parked ref goes. Together the two refs keep `O1'`, its
+parent and the parked chain, so the same rule holds after `origin` compacts
+the task again and this clone adopts that checkpoint: the task is then off the
+history `O1'` is on and the new checkpoint lists `L1`'s operation as
+compacted, but neither settles the record, and adopting keeps the parked ref
+and its record while the text is still not the task's.
+
+A sync watcher, including the one a board runs, keeps in memory each conflict
+its rounds meet until the next command on the task reports it. The conflict
+names its parked ref and the commit parked there, and the held entry lasts only
+while that ref holds that commit (names are reused once dismissed): a
+dismissal on the board deletes the ref and nothing else, and both the command
+and the watcher read the ref rather than waiting for a message from whoever
+dismissed it. That was chosen over having the board clear the watcher's memory
+because a board need not be the watcher (an outside `workbook sync --watch`
+keeps ownership), and because the ref is already the record the board's own
+set-aside listing trusts.
 
 Exclusive claims are different. When `--remote-required` is used, a claim succeeds only after the remote accepts a fast-forward update based on the task ref that was fetched. If another agent claimed the task first, Workbook refetches and reports that the claim failed instead of merging two exclusive claims. Offline claims, if supported, must be visibly tentative.
 
@@ -2297,6 +2398,27 @@ while the index holds a damaged task, because it chooses among every task. The
 damage this protects against is hand-edited data, so the design keeps to the
 smallest change that lets reads carry on: the record lives only in the
 disposable cache, and deleting the cache rebuilds it from the refs.
+
+A rebuild's temporary database is `.cache.sqlite-<random>.tmp` beside the
+cache, with a `.cache.sqlite-<random>.lock` file that the rebuild holds locked
+(`flock(2)`; an exclusive open on Windows) until it has installed or discarded
+the database. A rebuild killed part-way, by SIGKILL or a power cut, runs no
+cleanup of its own, so every open of the cache removes the temporary files
+whose lock nobody holds, together with their SQLite journals. The operating
+system releases the lock when its holder dies, so a rebuild still running in
+another process, such as the sync watcher or `workbook serve`, keeps its files.
+Within one process, a rebuild's files are also skipped by name, whatever the
+lock says: on Linux NFS `flock(2)` is emulated with per-process locks, so a
+second open in the same process (a long-running `workbook serve` or watcher)
+would otherwise be granted the lock of its own running rebuild. Between
+processes the lock works on NFS as elsewhere. Where the file system refuses
+locks altogether, a rebuild builds without one, as before, and its file is
+then treated as a lock-less one below.
+A temporary database with no lock file beside it was left by an earlier
+release, which wrote none; it is removed once none of its files has changed for
+an hour, since that release may still be running. The history validation cache
+(`validation.sqlite`) is built only under its initialization lock, so its next
+build removes any `.validation.sqlite-*.tmp` file it finds.
 
 An `operations` table alongside the task tables materializes each task's recorded
 operations for `workbook show --history`, `--compare`, and web
@@ -2783,7 +2905,15 @@ weeks, so it cannot remove an object a running command has just written; see
 [Git's automatic maintenance](reference.md#gits-automatic-maintenance). The
 tradeoff is a process that outlives the command: a script that deletes a
 checkout right after a command can meet it still writing there, which the
-benchmark harness now waits out and the test suites turn off.
+benchmark harness now waits out and the test suites turn off. Workbook's
+pushes run with `maintenance.auto=false` (v0.7.1), so only the fetch starts a
+check. A second tradeoff is Git 2.54.0 and 2.54.1, whose detached maintenance
+drops its lock, so two runs can repack one checkout at once, the race that
+damaged a shared bare remote (see
+[A bare repository you host yourself](hosting.md#a-bare-repository-you-host-yourself)).
+Synchronizations of one clone take turns, but a detached run outlives its
+command, so a watcher's checkout on those versions wants
+`maintenance.autoDetach false`.
 `fetch.hideRefs` helps only a fetch that receives something, which is when Git
 runs the connectivity check, and the push still reads every ref.
 
@@ -2990,7 +3120,10 @@ be replayed onto the checkpoint over later text. Any other
 partly recorded pack is refused, since writing it would record an ID twice.
 Identity is checked by content as well as ID: a pack that
 reuses a recorded ID for a different change is refused as corrupt, naming both
-commits, because skipping it would take one value silently. Every publication
+commits, because skipping it would take one value silently. An operation a
+compaction checkpoint summarizes is the exception, matched by ID alone: the
+checkpoint lists only the IDs it replaces, and the content is gone with the
+commits it replaced. Every publication
 also refuses a history that records an operation ID twice, wherever it came
 from.
 

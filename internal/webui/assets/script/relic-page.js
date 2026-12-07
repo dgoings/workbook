@@ -35,7 +35,7 @@
         const group = relicElement("span", "task-id-copy-group");
         const control = relicElement("button", "task-id-copy");
         control.type = "button";
-        control.setAttribute("aria-label", withoutDirectionControls("Copy full relic ID " + relicID));
+        control.setAttribute("aria-label", drawnText("Copy full relic ID " + relicID));
         control.append(relicElement("code", "", relicID));
         const status = relicElement("span", "copy-status");
         status.setAttribute("role", "status");
@@ -84,7 +84,7 @@
           const anchor = relicElement("a", "", "History of this part");
           anchor.href = relicHistoryAddress(relic.id, part.id, false);
           anchor.dataset.relicPartHistory = "";
-          anchor.setAttribute("aria-label", withoutDirectionControls("History of the part " + relicPartCaption(part)));
+          anchor.setAttribute("aria-label", drawnText("History of the part " + relicPartCaption(part)));
           past.append(anchor);
           section.append(past);
         }
@@ -101,7 +101,7 @@
             open.target = "_blank";
             open.rel = "noopener noreferrer";
             open.dataset.relicBodyOpen = "";
-            open.setAttribute("aria-label", withoutDirectionControls("Open the body of " + relicPartCaption(part) + " in a new tab"));
+            open.setAttribute("aria-label", drawnText("Open the body of " + relicPartCaption(part) + " in a new tab"));
             footer.append(open);
             section.append(footer);
           }
@@ -430,7 +430,7 @@
         const parts = Array.isArray(relic.parts) ? relic.parts : [];
         const links = Array.isArray(relic.links) ? relic.links : [];
         const title = relic.title || relic.id || "Untitled relic";
-        document.title = withoutDirectionControls(title + boardTitleSuffix);
+        document.title = drawnText(title + boardTitleSuffix);
         const readonly = relicElement("p", "relic-view__note", "Relics are changed with ");
         readonly.dataset.relicReadonly = "";
         readonly.append(relicElement("code", "", "workbook relic update"), document.createTextNode("."));

@@ -280,6 +280,11 @@ func awaitsCheckpointPublication(local, remote core.Snapshot) bool {
 // block publishing them.
 func (r *Repository) PushTasks(ctx context.Context, config core.ProjectConfig, taskIDs []string) (SyncResult, error) {
 	result := SyncResult{Remote: r.remote(), Tasks: []SyncTaskResult{}}
+	ctx, unlock, err := r.acquireSyncLock(ctx)
+	if err != nil {
+		return failedSyncPhase(result, "push failed before completion", err)
+	}
+	defer unlock()
 	if err := r.verifyIdentity(ctx); err != nil {
 		return failedSyncPhase(result, "push failed before completion", err)
 	}
@@ -759,11 +764,12 @@ func (r *Repository) replayOntoLocalCheckpoint(
 	case replay.overridden != nil:
 		conflict := fromLocalSide(*replay.overridden)
 		outcome.Update = &canonicalRefUpdate{
-			TaskID:     request.TaskID,
-			Next:       replay.parent.Head,
-			Expected:   request.Local.Head,
-			ParkedRef:  fmt.Sprintf("%s%s/%d", reconciledRefPrefix, request.TaskID, parkedIndex),
-			ParkedHead: request.Local.Head,
+			TaskID:         request.TaskID,
+			Next:           replay.parent.Head,
+			Expected:       request.Local.Head,
+			ParkedRef:      fmt.Sprintf("%s%s/%d", reconciledRefPrefix, request.TaskID, parkedIndex),
+			ParkedHead:     request.Local.Head,
+			OverriddenHead: replay.overriddenDescription,
 		}
 		outcome.Snapshot = replay.parent
 		outcome.Conflict = &conflict

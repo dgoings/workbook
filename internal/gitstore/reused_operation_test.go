@@ -90,7 +90,8 @@ func TestSyncRefusesAnOperationIDReusedWithOtherContent(t *testing.T) {
 // The move carries by operation identity, so a commit at the old place that
 // reuses the ID of this checkout's edit with other content must not count as
 // held: the run is refused as corrupt, naming the task, the operation and both
-// commits, and this checkout's edit stays as it was.
+// commits, and this checkout's edit stays as it was. The carry step refuses it,
+// before the old place is marked, rather than leaving it to verification.
 func TestMoveTasksRefusesAnOperationIDReusedWithOtherContentAtTheOldPlace(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -100,10 +101,24 @@ func TestMoveTasksRefusesAnOperationIDReusedWithOtherContentAtTheOldPlace(t *tes
 	mine := currentSnapshot(t, fixture.first, fixture.config, taskID)
 	forged := forgeReusedOperation(t, fixture.second, fixture.stale, taskID, mine, "Forged")
 	syncGit(t, fixture.second.Root, "push", "--quiet", "origin", forged+":"+taskRefPrefix+taskID)
+	identityBefore := refListing(t, fixture.origin, identityRef)
+	var reached []string
+	fixture.first.moveStepHook = func(at string) error {
+		reached = append(reached, at)
+		return nil
+	}
 
 	result, err := fixture.first.MoveTasks(ctx, fixture.config, MoveTasksOptions{})
 	if core.CategoryOf(err) != core.CategoryCorruptData || result.Verified {
 		t.Fatalf("MoveTasks() = %+v, %v (category %q), want a corrupt-data refusal", result, err, core.CategoryOf(err))
+	}
+	if after := refListing(t, fixture.origin, identityRef); after != identityBefore {
+		t.Fatalf("the refused move marked the old place:\nbefore %s\nafter  %s", identityBefore, after)
+	}
+	for _, step := range reached {
+		if step == "mark" || step == "verify" {
+			t.Fatalf("the run reached %q (steps %v); the carry should have refused the forgery first", step, reached)
+		}
 	}
 	for _, want := range []string{taskID, mine.Operation.Operations[0].ID, mine.Head, forged, "different content"} {
 		if !strings.Contains(err.Error(), want) {

@@ -981,6 +981,13 @@ func (r *Repository) PushRelicAfterFetch(ctx context.Context, config core.Projec
 
 func (r *Repository) pushRelic(ctx context.Context, config core.ProjectConfig, relicID string, afterFetch bool) (SyncRelicResult, error) {
 	result := SyncRelicResult{RelicID: relicID}
+	// A relic's push takes its turn with the clone's other synchronizations,
+	// as a task's does (acquireSyncLock).
+	ctx, unlock, err := r.acquireSyncLock(ctx)
+	if err != nil {
+		return result, err
+	}
+	defer unlock()
 	if err := r.verifyIdentity(ctx); err != nil {
 		return result, err
 	}

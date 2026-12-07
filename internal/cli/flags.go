@@ -607,8 +607,9 @@ var commandSchemas = map[string]commandMetadata{
 		Synopsis: "workbook create <title> [options]",
 		Description: "Create a task.\n\n" +
 			"--due takes a date as YYYY-MM-DD, or today, tomorrow, or +Nd for N days\n" +
-			"from today on this machine. A relative date is resolved when the command\n" +
-			"runs, the task records the date it resolved to, and the output names it.",
+			"from today on this machine, in either case (+3d or +3D). A relative date is\n" +
+			"resolved when the command runs, the task records the date it resolved to,\n" +
+			"and the output names it.",
 		Positionals: []string{"<title>"},
 		Options: []optionMetadata{
 			{Name: "description", Kind: stringFlag, Value: "<text>", Description: "task description"},

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/dgoings/workbook/internal/core"
 	"github.com/dgoings/workbook/internal/presentation"
@@ -59,27 +60,53 @@ const securityPolicy = "default-src 'none'; img-src 'self'; style-src 'unsafe-in
 // already arrives on presentation.TaskView for exactly that reason.
 //
 // The other is shown, which every piece of text somebody typed passes through
-// on its way into the page: it is the client's withoutDirectionControls, so a
+// on its way into the page: it is the client's drawnText, so a
 // title or a label drawn by the server reads as the client will redraw it.
-var pageFuncs = template.FuncMap{"cardAssignees": assignmentRow, "shown": withoutDirectionControls}
+var pageFuncs = template.FuncMap{"cardAssignees": assignmentRow, "shown": drawnText}
 
-// withoutDirectionControls draws each direction control that opens or closes
-// a run — the overrides, embeddings and isolates — as a space. U+202E
-// RIGHT-TO-LEFT OVERRIDE in a title would otherwise redraw the rest of its
-// line backwards for every reader. Everything else, line breaks included, is
-// kept; html/template escapes the result as it escapes any text.
+// drawnText is text somebody typed as the board draws it. Three kinds of
+// character become a space; everything else, line breaks and tabs included,
+// is kept, and html/template escapes the result as it escapes any text.
+//
+//   - Each direction control that opens or closes a run — the overrides,
+//     embeddings and isolates. U+202E RIGHT-TO-LEFT OVERRIDE in a title would
+//     otherwise redraw the rest of its line backwards for every reader.
+//   - Every other control character but a tab, a line feed and a carriage
+//     return. A raw ESC or BEL draws as nothing, or as a box, and says
+//     nothing a reader can use.
+//   - The two Hangul fillers that draw as blank space without being a space:
+//     U+3164 HANGUL FILLER always, and U+115F HANGUL CHOSEONG FILLER unless a
+//     vowel jamo follows it, which makes it part of a syllable with no initial
+//     consonant. A title of nothing but fillers would otherwise draw as an
+//     empty card.
 //
 // The directional marks U+200E, U+200F and U+061C are kept, as the client
 // keeps them, which is where the board differs from core.DisplayLine: a mark
 // places neighboring punctuation in Hebrew and Arabic text and cannot reverse
 // a run of letters.
-func withoutDirectionControls(value string) string {
-	return strings.Map(func(r rune) rune {
-		if isDirectionOverride(r) {
-			return ' '
+func drawnText(value string) string {
+	if strings.IndexFunc(value, func(r rune) bool {
+		return isDirectionOverride(r) || unicode.IsControl(r) || r == 0x3164 || r == 0x115F
+	}) < 0 {
+		return value
+	}
+	runes := []rune(value)
+	for index, r := range runes {
+		switch {
+		case isDirectionOverride(r),
+			unicode.IsControl(r) && r != '\t' && r != '\n' && r != '\r',
+			r == 0x3164,
+			r == 0x115F && (index+1 == len(runes) || !isVowelJamo(runes[index+1])):
+			runes[index] = ' '
 		}
-		return r
-	}, value)
+	}
+	return string(runes)
+}
+
+// isVowelJamo reports a conjoining Hangul vowel, which a choseong filler
+// before it joins into a syllable: U+1161 to U+11A7 and U+D7B0 to U+D7C6.
+func isVowelJamo(r rune) bool {
+	return (r >= 0x1161 && r <= 0x11A7) || (r >= 0xD7B0 && r <= 0xD7C6)
 }
 
 // isDirectionOverride reports the direction controls that redraw the text
@@ -1011,7 +1038,12 @@ type Options struct {
 	// server runs: `workbook serve` is bound to one worktree, and a checkout that
 	// moved out from under it has taken every other answer with it. A board built
 	// without one keeps the generic eyebrow every board carried before this.
-	RepoName     string
+	RepoName string
+	// ProjectID is the ID setup minted for this project. The board uses it
+	// only to name where a phone keeps the column it was last looking at
+	// (see phoneColumnStorageKey); a board given none falls back to the
+	// project's first key and name.
+	ProjectID    string
 	List         TaskLister
 	Create       TaskCreator
 	Update       TaskUpdater
@@ -1173,6 +1205,12 @@ type pageData struct {
 	// serve` uses the same default one — keep a column each. See
 	// phoneColumnStorageKey for what it is made of.
 	PhoneColumnKey string
+	// StatusRenames maps every status name a rename retired to the live status
+	// it now resolves to, as JSON. A phone remembers its column by the
+	// status's name, and this is what takes a phone that was looking at a
+	// column since renamed back to that column rather than to the opening
+	// one. See phoneStatusRenames.
+	StatusRenames string
 	// VocabularyHead is the ledger tip these columns were built from, so the
 	// poll can tell that the columns it is looking at have been superseded.
 	VocabularyHead string
@@ -2170,7 +2208,8 @@ func (handler *handler) serveBoard(writer http.ResponseWriter, request *http.Req
 		PriorityInk:           priorityInk(vocabulary.Priorities),
 		DefaultStatus:         vocabulary.Vocabulary.Default(),
 		OpeningStatus:         openingStatus(vocabulary.Vocabulary),
-		PhoneColumnKey:        phoneColumnStorageKey(vocabulary.Keys, projectName(vocabulary.Display)),
+		PhoneColumnKey:        phoneColumnStorageKey(handler.ProjectID, vocabulary.Keys, projectName(vocabulary.Display)),
+		StatusRenames:         phoneStatusRenames(vocabulary.Vocabulary),
 		VocabularyHead:        vocabulary.Head,
 		VocabularyShape:       vocabularyShape(vocabulary),
 		Priorities:            pagePriorities(vocabulary.Priorities),
@@ -2225,20 +2264,22 @@ func openingStatus(vocabulary core.Vocabulary) core.Status {
 }
 
 // phoneColumnStorageKey is where a phone keeps the column it was last looking
-// at on this project's board. It names the project by the two things the page
-// already carries about it: the key the project's first tasks were minted
-// under, which no later change renames or removes (a key is only ever added,
-// and retiring it keeps it in the list, first), and the project's name. The
+// at on this project's board. It names the project by the ID setup minted for
+// it, which nothing renames and no two projects share: every local board is
+// served at the same address, so one storage holds them all, and two projects
+// with the same derived key and the default name are still two projects. The
 // checkout's folder is not part of it: two worktrees of one project are one
 // project, and a hosted board's folder is nothing a reader knows about.
 //
-// The name can be changed, and a phone then opens the renamed project once on
-// the column `workbook next` draws from before it remembers again; two
-// projects that share both a first key and a name — two unnamed projects with
-// the default key — still share one remembered column. The page carries no
-// identity for a project that is both stable and unique, and these two are
-// the nearest it has.
-func phoneColumnStorageKey(keys core.KeySet, name string) string {
+// A board built without a project ID (a test's, or a caller that predates
+// it) falls back to what the page carries about the project: the key its
+// first tasks were minted under, which no later change renames or removes,
+// and its name. That fallback is shared by two unnamed projects with the
+// default key, and forgets a project that is renamed.
+func phoneColumnStorageKey(projectID string, keys core.KeySet, name string) string {
+	if projectID != "" {
+		return "workbook.board.phoneColumn:" + url.QueryEscape(projectID)
+	}
 	founding := keys.Current()
 	if definitions := keys.Keys(); len(definitions) > 0 {
 		founding = definitions[0].Key
@@ -2247,6 +2288,33 @@ func phoneColumnStorageKey(keys core.KeySet, name string) string {
 		founding = core.DefaultProjectKey
 	}
 	return "workbook.board.phoneColumn:" + url.QueryEscape(founding) + ":" + url.QueryEscape(name)
+}
+
+// phoneStatusRenames is every status name a rename retired, mapped to the
+// live status it resolves to now, following a chain of renames to its end.
+// A name whose chain ends in a removal, or nowhere live, is left out: the
+// column it named is gone, and a phone that remembered it opens where a
+// first visit does.
+func phoneStatusRenames(vocabulary core.Vocabulary) string {
+	renames := map[core.Status]core.Status{}
+	for _, alias := range vocabulary.Document().Aliases {
+		status, renamed := alias.From, true
+		for steps := 0; renamed && !vocabulary.Has(status) && steps <= len(vocabulary.Document().Aliases); steps++ {
+			next, how, ok := vocabulary.Forwarding(status)
+			renamed = ok && how == core.ConfigStatusRename
+			status = next
+		}
+		if renamed && vocabulary.Has(status) {
+			renames[alias.From] = status
+		}
+	}
+	encoded, err := json.Marshal(renames)
+	if err != nil {
+		// A map of status names to status names; nothing here can fail to
+		// encode, and no renames is a safe answer to the impossible case.
+		return "{}"
+	}
+	return string(encoded)
 }
 
 // serveConfig answers the configuration route, which is the board's page under

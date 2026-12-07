@@ -430,22 +430,33 @@ versions below.
   refs from the connectivity check Git runs on what it received
   (`fetch.hideRefs`, Git 2.41 or later, given only to that Git process). See
   [Git's automatic maintenance](docs/reference.md#gits-automatic-maintenance).
+  Workbook's pushes still start none, as in v0.7.1. On Git 2.54.0 or 2.54.1,
+  whose background maintenance can run twice at once in one repository, set
+  `maintenance.autoDetach false` in a checkout a watcher or the board
+  synchronizes from, or upgrade Git.
+- **Relic synchronizations take turns too.** A relic command's push and a task
+  command's fetch wait for another synchronization of the same clone, as
+  v0.7.1 made `fetch`, `push`, `sync` and a task's push do.
+- **`workbook move-tasks` is verified only with no relic change set aside.**
+  As v0.7.1 did for tasks, `verified` is false when the run parked a relic's
+  change, or when a relic is carried only by counting a change parked in this
+  checkout, which the new `relicsAside` counts.
 
 ### Compatibility across versions
 - **A task with a merged description needs a build with this change to be
   changed.** A merge is written at writer-format generation 10. v0.5.0 through
-  v0.7.0, and any build from before merged descriptions, show the task with the
+  v0.7.1, and any build from before merged descriptions, show the task with the
   merged text and refuse to change it (exit 9, `newer-writer`), until they are
   upgraded. One that holds its own unpublished change to the task reports
   `needs-upgrade` and moves nothing, and publishes the change after the upgrade,
   so nothing is lost. A task that never had a merge is written as before, and
   compacting a merged task makes it changeable again by a build that reads
-  compacted tasks, v0.7.0 included.
+  compacted tasks, v0.7.0 and v0.7.1 included.
 - **A merged relic needs a build with this change to be changed.** A merge is
   written at writer-format generation 9. A build from before merging shows the
   relic from its stored state, refuses `relic update` and `relic diff` as
   `newer-writer`, and reports a clone that holds its own change to the relic as
-  `needs-upgrade`, moving nothing. v0.7.0 and earlier never fetch relics.
+  `needs-upgrade`, moving nothing. v0.7.1 and earlier never fetch relics.
 - **Upgrade every Workbook on the machine before creating relics.** A Workbook
   from before relics does not know the refs that hold them. Its `workbook reset
   --no-backup` deletes the relic refs without writing a bundle, and the restore
@@ -455,10 +466,10 @@ versions below.
 - **A retired or compacted relic needs a build with this change to be
   changed.** Both are written at writer-format generation 7. A build from before
   retiring and compaction reads them and refuses to change them as
-  `newer-writer`; v0.7.0 and earlier never fetch relics.
+  `newer-writer`; v0.7.1 and earlier never fetch relics.
 - **A project's first relic schema makes its settings read-only to an older
   Workbook.** `schema put` marks the settings history as writer-format
-  generation 6. A release from before relics, v0.6.1 and v0.7.0 among them,
+  generation 6. A release from before relics, v0.6.1, v0.7.0 and v0.7.1 among them,
   still reads the settings, tasks and statuses, and is told to upgrade when it
   tries to change a status, a priority, a key or another setting kept there.
   Upgrade every clone before saving a schema.
@@ -466,13 +477,89 @@ versions below.
   changed.** It is written at writer-format generation 8. A build from before the
   built-ins reads it, refuses to change it as `newer-writer` and never pushes
   over it; such a build creates `spec` and `plan` relics as open
-  ones. v0.7.0 and earlier never fetch relics.
+  ones. v0.7.1 and earlier never fetch relics.
 - **Releases can disagree about `--behind`.** A later release can add a newer
   built-in, and a relic on the older one is behind only for whoever runs it.
-- **A Workbook from before relics works beside them otherwise.** v0.6.1 and
-  v0.7.0 read, change and synchronize tasks in a checkout that holds relics,
+- **A Workbook from before relics works beside them otherwise.** v0.6.1, v0.7.0
+  and v0.7.1 read, change and synchronize tasks in a checkout that holds relics,
   and leave the relics at a remote alone. A task with a merged description is the
   exception to changing them, as above.
+
+## v0.7.1 — 2026-12-07
+
+Fixes and rough edges found after v0.7.0, mostly in synchronization, the
+tasks remote and the web board. Nothing changes a stored format, and no clone
+has to upgrade before another. A script that reads `verified` from
+`workbook move-tasks --json` should read Changed below.
+
+### Changed
+- **`workbook move-tasks --json` reports `verified` as true only when no edit
+  was set aside.** A new `aside` count holds the tasks that lack a set-aside
+  edit, and the text output names them on its `Tasks:` line. Exit codes are
+  unchanged (#244).
+- **Synchronizations of one clone take turns.** `fetch`, `push`, `sync`, the
+  fetch and push a command runs around a change, and a watcher's or board's
+  background sync no longer fail one another with "cannot lock ref" or a
+  stale-write error. A command that waits more than a second names the process
+  it is waiting for, and after 30 seconds it goes ahead as before (#235).
+- **A comment edit dropped because someone else removed the comment is
+  reported.** `sync`, the background sync and other commands show the text and
+  where it is kept, and the board lists it as a set-aside edit until it is
+  copied back or dismissed. The report never stops or fails a command (#238).
+- **The board works on a phone held sideways.** It shows one column at a time
+  with that column's cards side by side. A task created without choosing a
+  column is shown in the column it went to, and the board remembers its column
+  per project across renames (#242).
+- **Workbook's own pushes no longer start automatic Git maintenance.** The
+  [hosting guide][git-maintenance] explains how background maintenance in Git
+  2.54 can leave a self-hosted bare remote with a task pointing at a missing
+  commit, how to prevent it and how to repair it (#233).
+
+### Fixed
+- A CLI edit is no longer refused for a conflict whose set-aside edit was
+  already dismissed on the board. When a background sync did set an edit aside,
+  the refusal says so, where to see it, and that running the command again
+  proceeds (#237).
+- The board shows a description edit as set aside when a sync replaced it with
+  origin's text on a task this clone had compacted but not yet published, and
+  keeps showing it after origin compacts the task again. Before, the edit was
+  silently treated as settled (#240).
+- `workbook setup --tasks-only` takes a folder straight to where the tasks are
+  after more than one move, and reports the repoint again if it was
+  interrupted. `move-tasks` removes every probe ref a stopped earlier run left
+  behind (#244).
+- A `reset`, `compact` or `move-tasks` killed while writing its backup bundle
+  no longer makes every later run with the same `--backup` file fail with Git's
+  "File exists" (#243).
+- A `workbook rebuild` that is killed no longer leaves its temporary cache file
+  behind; the next command removes it (#233).
+- On the board, a change refused only because the board was busy says so,
+  instead of saying the task changed elsewhere (#242, #246).
+- Typing in a comment's edit box with an input method no longer commits a
+  half-composed word when someone else's comment arrives. The task page's file
+  controls keep the caret through uploads, and a refused file stays chosen
+  along with any chosen after it (#241).
+- The board draws control characters and the blank Hangul fillers U+3164 and
+  U+115F as spaces in titles, labels and text, and keeps its notices off the
+  row of columns on short phone screens (#240, #242).
+- `workbook-bench` no longer waits five seconds past a metadata command's
+  timeout when the command leaves a process behind (#239).
+- The documentation says relative due dates such as `+3D` are accepted in
+  either case (#243).
+
+### Tests and development
+- `go test -short ./...` no longer cross-compiles, each `internal/cli` test
+  binary is built once, and the release-script tests run twice in parallel
+  rather than three times in turn (#231, #232, #234).
+- Tests that failed under load or behind a proxy are fixed: the watcher
+  helper, browser launches, the hostile-markdown and benchmark metadata tests,
+  and the board's due-mark test (#231, #235, #236, #239).
+- `scripts/full-suite.sh` runs the full suite at caps measured to leave a
+  laptop usable, one run at a time; see [Running the full suite
+  locally][full-suite] (#247).
+
+[git-maintenance]: https://github.com/dgoings/workbook/blob/v0.7.1/docs/hosting.md#why-a-task-ref-on-a-missing-commit
+[full-suite]: https://github.com/dgoings/workbook/blob/v0.7.1/CONTRIBUTING.md#running-the-full-suite-locally
 
 ## v0.7.0 — 2026-11-23
 

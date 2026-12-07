@@ -218,7 +218,7 @@ func runMoveTasks(ctx context.Context, args []string, cwd string, stdout, stderr
 	result, err := repository.MoveTasks(ctx, config, gitstore.MoveTasksOptions{
 		From: *from, AllowBranches: *allowBranches, NoBackup: *noBackup, Backup: *backup, Flags: given,
 	})
-	if err != nil && !result.Verified {
+	if err != nil && !result.Finished {
 		// A bundle written before the run stopped is said where it is, on
 		// standard error beside the error, since nothing else names it.
 		for _, bundle := range result.Bundles {
@@ -271,11 +271,18 @@ func runMoveTasks(ctx context.Context, args []string, cwd string, stdout, stderr
 	}
 	writeRelicWarnings(stderr, moveWarnings(result))
 	fmt.Fprintf(stdout, "Moved:\t%s (%s)\t->\t%s (%s)\n", result.From.Remote, result.From.URL, result.To.Remote, result.To.URL)
-	fmt.Fprintf(stdout, "Tasks:\t%d\t(%d at the same commit, %d holding every operation under other commits)\n",
-		result.Tasks, result.Identical, result.Carried)
+	held := fmt.Sprintf("%d at the same commit, %d holding every operation under other commits", result.Identical, result.Carried)
+	if result.Aside > 0 {
+		held += fmt.Sprintf(", %d lacking the edits set aside below", result.Aside)
+	}
+	fmt.Fprintf(stdout, "Tasks:\t%d\t(%s)\n", result.Tasks, held)
 	if result.Relics > 0 {
-		fmt.Fprintf(stdout, "Relics:\t%d\t(%d at the same commit, %d holding every operation under other commits or parked in this checkout)\n",
-			result.Relics, result.RelicsIdentical, result.RelicsCarried)
+		relicsHeld := fmt.Sprintf("%d at the same commit, %d holding every operation under other commits or parked in this checkout",
+			result.RelicsIdentical, result.RelicsCarried)
+		if result.RelicsAside > 0 {
+			relicsHeld += fmt.Sprintf(", %d of them lacking the changes parked here", result.RelicsAside)
+		}
+		fmt.Fprintf(stdout, "Relics:\t%d\t(%s)\n", result.Relics, relicsHeld)
 	}
 	switch result.Marked {
 	case "marked":

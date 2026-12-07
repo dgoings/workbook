@@ -109,8 +109,16 @@ func TestResetLocalResumesAfterAnInterruptionAtEveryStep(t *testing.T) {
 			if got := workbookRefs(t, first.Root); len(got) != 0 {
 				t.Fatalf("refs left after the resumed reset: %v", got)
 			}
-			if _, err := os.Stat(filepath.Join(first.CommonGitDir, "workbook")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("the cache directory is still there: %v", err)
+			// Only the synchronization lock may stay: reset leaves it for
+			// whichever process may hold it.
+			if entries, err := os.ReadDir(filepath.Join(first.CommonGitDir, "workbook")); err == nil {
+				for _, entry := range entries {
+					if entry.Name() != syncLockFilename {
+						t.Fatalf("the cache directory still holds %s", entry.Name())
+					}
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
 			}
 			if got := otherRefs(t, first.Root); got != outside {
 				t.Fatalf("refs outside refs/workbook/ changed:\n%s\nwant\n%s", got, outside)
@@ -726,4 +734,82 @@ func TestResetBundlesCompactedRelic(t *testing.T) {
 			t.Fatalf("the restored checkpoint has parents %q, want none", parents[1:])
 		}
 	})
+}
+
+// A remote's reset stopped between two of its deleting pushes leaves the
+// remote holding only part of its Workbook refs, the identity among those
+// already gone. Running it again deletes the rest, and the first run's bundle
+// still holds everything the remote held.
+func TestResetRemoteResumesAfterAStopBetweenTwoPushBatches(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first, _, config := syncRepositories(t)
+	for _, title := range []string{"One", "Two", "Three", "Four"} {
+		createSyncTask(t, first, config, title)
+	}
+	if _, err := first.Sync(ctx, config); err != nil {
+		t.Fatal(err)
+	}
+	origin := strings.TrimSpace(syncGit(t, first.Root, "remote", "get-url", "origin"))
+	held := workbookRefs(t, origin)
+	outside := otherRefs(t, origin)
+	plan, err := first.PlanRemoteReset(ctx, "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Refs) != len(held) || len(held) < 5 {
+		t.Fatalf("plan = %+v, want all of %v, enough for three batches of two", plan.Refs, held)
+	}
+
+	first.resetBatchSize = 2
+	pushes := 0
+	first.resetStepHook = func(at string) error {
+		if at != "push" {
+			return nil
+		}
+		pushes++
+		return errResetInterrupted
+	}
+	interrupted, err := first.ResetRemote(ctx, config.ProjectID, plan, ResetOptions{})
+	if !errors.Is(err, errResetInterrupted) {
+		t.Fatalf("ResetRemote() error = %v, want the interruption after the first push", err)
+	}
+	if pushes != 1 || len(interrupted.Removed) != 2 {
+		t.Fatalf("after %d push(es) removed = %v, want one push of two refs", pushes, interrupted.Removed)
+	}
+	if got := workbookRefs(t, origin); len(got) != len(held)-2 || got[identityRef] != "" {
+		t.Fatalf("origin holds %v, want all but the first two of %v", got, held)
+	}
+	bundled := bundleHeads(t, first.Root, interrupted.Bundle)
+	if len(bundled) != len(held) {
+		t.Fatalf("the interrupted run's bundle holds %v, want %v", bundled, held)
+	}
+	for name, objectID := range held {
+		tracking := remoteTrackingPrefix("origin") + strings.TrimPrefix(name, workbookRefRoot)
+		if bundled[tracking] != objectID {
+			t.Fatalf("the bundle holds %s at %q, want %s", tracking, bundled[tracking], objectID)
+		}
+	}
+
+	first.resetStepHook = nil
+	plan, err = first.PlanRemoteReset(ctx, "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Refs) != len(held)-2 {
+		t.Fatalf("the second plan names %+v, want only what is left", plan.Refs)
+	}
+	resumed, err := first.ResetRemote(ctx, config.ProjectID, plan, ResetOptions{})
+	if err != nil {
+		t.Fatalf("resumed ResetRemote() = %v", err)
+	}
+	if len(resumed.Removed) != len(held)-2 {
+		t.Fatalf("resumed removed = %v, want the %d left", resumed.Removed, len(held)-2)
+	}
+	if got := workbookRefs(t, origin); len(got) != 0 {
+		t.Fatalf("origin still holds %v", got)
+	}
+	if got := otherRefs(t, origin); got != outside {
+		t.Fatalf("origin's refs outside refs/workbook/ changed:\n%s\nwant\n%s", got, outside)
+	}
 }

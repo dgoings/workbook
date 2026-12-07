@@ -239,8 +239,11 @@ func (launch nodeLaunch) String() string {
 // talks to it, which is not a client program: what it runs is the page in a
 // real browser, its answer must arrive as JSON before a deadline, and a page
 // that never answers fails at that deadline
-// (TestBrowserDriverStopsAPageThatNeverAnswersAtItsDeadline).
-var guardedLaunchers = map[string]bool{"nodeCommandContext": true, "driveBrowser": true}
+// (TestBrowserDriverStopsAPageThatNeverAnswersAtItsDeadline). browserCommand
+// is the command one browser launch runs, Chrome or a stand-in for a Chrome
+// that never comes up; startBrowser gives each launch its own deadline
+// (TestBrowserLaunchThatNeverComesUpFailsSayingSo).
+var guardedLaunchers = map[string]bool{"nodeCommandContext": true, "driveBrowser": true, "browserCommand": true}
 
 func TestEveryClientProgramStartsBehindTheGuard(t *testing.T) {
 	t.Parallel()

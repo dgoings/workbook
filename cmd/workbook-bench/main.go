@@ -738,10 +738,29 @@ func commandOutput(ctx context.Context, timeout time.Duration, binary string, ar
 		return err
 	}
 	command.WaitDelay = commandWaitDelay
-	output, err := command.CombinedOutput()
+	// The output goes to a file rather than a pipe. A pipe is held open by
+	// every descendant that inherited it, and os/exec waits for the pipe as
+	// well as for the command, so a descendant that escaped the group kill —
+	// darwin can let one forked while the kill is in flight miss it — kept
+	// this call waiting out the whole WaitDelay after the command itself was
+	// dead. A file is read once the command is waited on, whoever else still
+	// holds it, and the reap below then ends any descendant left in the group.
+	capture, err := os.CreateTemp("", "workbook-bench-output-")
+	if err != nil {
+		return "", fmt.Errorf("%s %s: capture output: %w", binary, strings.Join(args, " "), err)
+	}
+	defer os.Remove(capture.Name())
+	defer capture.Close()
+	command.Stdout = capture
+	command.Stderr = capture
+	err = command.Run()
 	// This helper reports no duration, so the reap has no stamp to follow and
 	// runs as soon as the command is waited on.
 	perf.ReapProcessGroup(command.Process)
+	output, readErr := os.ReadFile(capture.Name())
+	if readErr != nil && err == nil {
+		err = readErr
+	}
 	if commandContext.Err() == context.DeadlineExceeded {
 		return "", fmt.Errorf("%s %s timed out after %s", binary, strings.Join(args, " "), timeout)
 	}
