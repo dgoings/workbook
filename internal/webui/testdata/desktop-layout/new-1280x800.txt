@@ -42,6 +42,10 @@ body display:flex flex-direction:column overflow-x:hidden overflow-y:hidden heig
        div.field display:grid align-items:center grid-template-columns:72px minmax(0px, 1fr) row-gap:7.2px column-gap:7.2px box-sizing:border-box
         label display:block box-sizing:border-box font-size:12.48px font-weight:750
         select display:block align-items:center overflow-x:clip overflow-y:clip width:100% padding-top:8px padding-right:9.28px padding-bottom:8px padding-left:9.28px box-sizing:border-box border-top-width:1px border-right-width:1px border-bottom-width:1px border-left-width:1px white-space:pre
+       div.field display:grid align-items:center grid-template-columns:72px minmax(0px, 1fr) row-gap:7.2px column-gap:7.2px box-sizing:border-box
+        label display:block box-sizing:border-box font-size:12.48px font-weight:750
+        div.due-field display:grid row-gap:4.8px column-gap:4.8px box-sizing:border-box
+         input display:block overflow-x:clip overflow-y:clip width:100% padding-top:8px padding-right:9.28px padding-bottom:8px padding-left:9.28px box-sizing:border-box border-top-width:1px border-right-width:1px border-bottom-width:1px border-left-width:1px
        div.field.field--wide.field--labels display:grid align-items:start grid-template-columns:72px minmax(0px, 1fr) grid-column-start:1 grid-column-end:-1 row-gap:7.2px column-gap:7.2px box-sizing:border-box
         label display:block padding-top:10.4px box-sizing:border-box font-size:12.48px font-weight:750
         div.label-editor display:grid row-gap:5.6px column-gap:5.6px box-sizing:border-box

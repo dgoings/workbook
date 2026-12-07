@@ -110,6 +110,9 @@ type browserPage struct {
 	// answers what it found beside the script's own result: the result is
 	// then {"page": <the script's value>, "manifest": <Page.getAppManifest>}.
 	Manifest bool
+	// ColorScheme, when set to "light" or "dark", is the prefers-color-scheme
+	// the page is shown with, in place of the machine's own setting.
+	ColorScheme string
 }
 
 // browserSlots caps how many Chromes the package runs at once. The layout
@@ -148,13 +151,14 @@ const (
 // what the page's script resolved to into result.
 func openInBrowser(t *testing.T, handler http.Handler, page browserPage, result any) {
 	t.Helper()
-	node := requireNode(t)
+	node := requireBrowserNode(t)
 	chrome := requireChrome(t)
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	release := holdBrowserSlot()
-	output, err := driveBrowser(node, chrome, browserProfile(t), server.URL, page, browserDeadline)
+	output, times, err := driveBrowser(node, chrome, browserProfile(t), server.URL, page, browserDeadline)
 	release()
+	times.log(t)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,24 +212,51 @@ func browserArguments(profile string) []string {
 }
 
 // browserCommand is the one command a browser launch runs: Chrome, or in the
-// launch tests a stand-in for a Chrome that never comes up.
+// launch tests a stand-in for a Chrome that never comes up. It runs in
+// testProcessEnvironment, so the machine's proxy settings do not reach it.
 func browserCommand(path string, arguments ...string) *exec.Cmd {
-	return exec.Command(path, arguments...)
+	command := exec.Command(path, arguments...)
+	command.Env = testProcessEnvironment(os.Environ())
+	return command
+}
+
+// browserTimes is how long one page load spent in each part, for the log a
+// browser test leaves: CI runners differ by an order of magnitude in how long
+// Chrome takes to come up, and that is not visible in a test's total.
+type browserTimes struct {
+	// Launch is from the first Chrome being started to one writing its
+	// DevTools port, across Launches launches; zero when none came up.
+	Launch   time.Duration
+	Launches int
+	// Driver is from Chrome being up to the driver finishing or being killed,
+	// not counting the time Chrome takes to stop afterwards.
+	Driver time.Duration
+}
+
+func (times browserTimes) log(t *testing.T) {
+	t.Helper()
+	if times.Launches == 0 {
+		return
+	}
+	t.Logf("Chrome came up in %s (launch %d of %d); the driver ran for %s",
+		times.Launch.Round(time.Millisecond), times.Launches, browserStartAttempts, times.Driver.Round(time.Millisecond))
 }
 
 // startBrowser starts a browser on profile with command and, once it has
 // written its DevTools port, returns the function that stops it: that kills
 // it and returns when it has exited. A launch that has not written the port
 // within startDeadline, or that exits first, is killed and the next starts on
-// an emptied profile, up to attempts launches. On an error no launch is left
-// running.
-func startBrowser(profile string, startDeadline time.Duration, attempts int, command func(arguments []string) *exec.Cmd) (stop func(), err error) {
+// an emptied profile, up to attempts launches. launches is how many were
+// started and took how long the whole start took, from the first launch to the
+// port. On an error no launch is left running.
+func startBrowser(profile string, startDeadline time.Duration, attempts int, command func(arguments []string) *exec.Cmd) (stop func(), launches int, took time.Duration, err error) {
 	portFile := filepath.Join(profile, "DevToolsActivePort")
 	var failures []string
+	begun := time.Now()
 	for attempt := 1; attempt <= attempts; attempt++ {
 		if attempt > 1 {
 			if err := emptyDirectory(profile); err != nil {
-				return nil, fmt.Errorf("empty Chrome's profile for another launch: %w", err)
+				return nil, attempt - 1, time.Since(begun), fmt.Errorf("empty Chrome's profile for another launch: %w", err)
 			}
 		}
 		browser := command(browserArguments(profile))
@@ -233,7 +264,7 @@ func startBrowser(profile string, startDeadline time.Duration, attempts int, com
 		browser.Stdout = &stderr
 		browser.Stderr = &stderr
 		if err := browser.Start(); err != nil {
-			return nil, fmt.Errorf("start Chrome: %w", err)
+			return nil, attempt, time.Since(begun), fmt.Errorf("start Chrome: %w", err)
 		}
 		exited := make(chan struct{})
 		go func() {
@@ -247,7 +278,7 @@ func startBrowser(profile string, startDeadline time.Duration, attempts int, com
 				return func() {
 					_ = browser.Process.Kill()
 					<-exited
-				}, nil
+				}, attempt, time.Since(begun), nil
 			}
 			select {
 			case <-exited:
@@ -264,7 +295,7 @@ func startBrowser(profile string, startDeadline time.Duration, attempts int, com
 		}
 		failures = append(failures, fmt.Sprintf("launch %d %s", attempt, failure))
 	}
-	return nil, fmt.Errorf("Chrome never wrote its DevTools port on any of %d launches:\n%s", attempts, strings.Join(failures, "\n"))
+	return nil, attempts, time.Since(begun), fmt.Errorf("Chrome never wrote its DevTools port on any of %d launches:\n%s", attempts, strings.Join(failures, "\n"))
 }
 
 // emptyDirectory removes what is in directory and keeps the directory.
@@ -304,58 +335,70 @@ func (b *boundedBuffer) String() string {
 	return string(b.data)
 }
 
+// driverWaitDelay is how long the driver's pipes are waited on once it has
+// been killed at its deadline, before its run is given up on regardless.
+const driverWaitDelay = 5 * time.Second
+
 // driveBrowser starts Chrome on profile, has the node driver load page from
-// the server at base, and returns what the page's script resolved to as JSON.
+// the server at base, and returns what the page's script resolved to as JSON,
+// with how long Chrome took to come up and the driver took to run.
 // Chrome's start has its own deadline and one more launch (see startBrowser);
 // deadline is the driver's, and runs from when Chrome is up. Chrome has exited
 // by the time it returns, whatever happened, and a driver still running at
 // deadline is killed with it. The caller holds a browser slot.
-func driveBrowser(node, chrome, profile, base string, page browserPage, deadline time.Duration) ([]byte, error) {
-	stopBrowser, err := startBrowser(profile, browserStartDeadline, browserStartAttempts, func(arguments []string) *exec.Cmd {
+func driveBrowser(node browserNode, chrome, profile, base string, page browserPage, deadline time.Duration) ([]byte, browserTimes, error) {
+	var times browserTimes
+	stopBrowser, launches, took, err := startBrowser(profile, browserStartDeadline, browserStartAttempts, func(arguments []string) *exec.Cmd {
 		return browserCommand(chrome, arguments...)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("measure %s at %dx%d: %w", page.Path, page.Width, page.Height, err)
+		return nil, times, fmt.Errorf("measure %s at %dx%d: %w", page.Path, page.Width, page.Height, err)
 	}
+	times.Launch, times.Launches = took, launches
 	// Stopped before this returns, and so before the profile directory is
 	// removed: Windows cannot remove it while Chrome still holds it open.
 	defer stopBrowser()
 
 	request, err := json.Marshal(map[string]any{
-		"portFile":   filepath.Join(profile, "DevToolsActivePort"),
-		"url":        base + page.Path,
-		"width":      page.Width,
-		"height":     page.Height,
-		"setup":      page.Setup,
-		"keys":       page.Keys,
-		"expression": page.Script,
-		"screenshot": page.Screenshot,
-		"phone":      page.Phone,
-		"beforeLoad": page.BeforeLoad,
-		"reload":     page.Reload,
-		"manifest":   page.Manifest,
-		"typing":     page.Typing,
+		"portFile":    filepath.Join(profile, "DevToolsActivePort"),
+		"url":         base + page.Path,
+		"width":       page.Width,
+		"height":      page.Height,
+		"setup":       page.Setup,
+		"keys":        page.Keys,
+		"expression":  page.Script,
+		"screenshot":  page.Screenshot,
+		"phone":       page.Phone,
+		"beforeLoad":  page.BeforeLoad,
+		"reload":      page.Reload,
+		"manifest":    page.Manifest,
+		"typing":      page.Typing,
+		"colorScheme": page.ColorScheme,
 	})
 	if err != nil {
-		return nil, err
+		return nil, times, err
 	}
+	driverStarted := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
-	command := exec.CommandContext(ctx, node, "-")
+	// The flags the node's version needs come before "-", which reads the
+	// program from stdin.
+	command := exec.CommandContext(ctx, node.path, append(append([]string{}, node.flags...), "-")...)
 	command.Stdin = strings.NewReader(devtoolsDriver)
-	command.Env = append(os.Environ(), "WORKBOOK_BROWSER_REQUEST="+string(request))
-	command.WaitDelay = 5 * time.Second
+	command.Env = testProcessEnvironment(os.Environ(), "WORKBOOK_BROWSER_REQUEST="+string(request))
+	command.WaitDelay = driverWaitDelay
 	var stderr boundedBuffer
 	command.Stderr = &stderr
 	output, err := command.Output()
+	times.Driver = time.Since(driverStarted)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return nil, fmt.Errorf("measure %s at %dx%d: the browser driver did not finish within %s, so it and Chrome were killed; its last step was %s",
+		return nil, times, fmt.Errorf("measure %s at %dx%d: the browser driver did not finish within %s, so it and Chrome were killed; its last step was %s",
 			page.Path, page.Width, page.Height, deadline, lastDriverStep(stderr.String()))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("measure %s at %dx%d: %w\n%s", page.Path, page.Width, page.Height, err, stderr.String())
+		return nil, times, fmt.Errorf("measure %s at %dx%d: on node %s: %w\n%s", page.Path, page.Width, page.Height, node.version, err, stderr.String())
 	}
-	return output, nil
+	return output, times, nil
 }
 
 // lastDriverStep is the last step the driver reported starting on stderr, so
@@ -371,38 +414,45 @@ func lastDriverStep(stderr string) string {
 }
 
 // A page that never answers does not hold the test until the package times
-// out: the driver is stopped at its deadline, the failure says so, and Chrome
-// is gone by then rather than left running behind the test.
+// out: the driver is stopped at its deadline, the failure says so and names
+// the step it was stopped in, and Chrome is gone by then rather than left
+// running behind the test.
+//
+// Nothing here is a stopwatch on the machine. The deadline runs from when
+// Chrome is up, so the time Chrome takes to start, which on a loaded macOS
+// runner has been 18 to 77 seconds, is neither the driver's nor this test's to
+// bound; startBrowser holds it to its own deadline. The driver's run is bounded
+// by construction, by the context that kills it at deadline and the
+// driverWaitDelay after that, and the limit below is that sum with a margin
+// that is a hang guard, not a measurement. Which step the driver was in is
+// whatever the machine's speed made it: the step is named either way.
 func TestBrowserDriverStopsAPageThatNeverAnswersAtItsDeadline(t *testing.T) {
 	t.Parallel()
-	node := requireNode(t)
+	node := requireBrowserNode(t)
 	chrome := requireChrome(t)
 	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
 		_, _ = response.Write([]byte("<!doctype html><title>silent</title>"))
 	}))
 	t.Cleanup(server.Close)
 	profile := browserProfile(t)
-	const deadline = 5 * time.Second
-	// The clock starts once the slot is held: time spent queued behind other
-	// browser tests is not the driver's.
+	const deadline = 10 * time.Second
 	release := holdBrowserSlot()
-	started := time.Now()
-	_, err := driveBrowser(node, chrome, profile, server.URL, browserPage{
+	_, times, err := driveBrowser(node, chrome, profile, server.URL, browserPage{
 		Width: 800, Height: 600, Path: "/", Script: "new Promise(() => {})",
 	}, deadline)
-	elapsed := time.Since(started)
 	release()
+	times.log(t)
 	if err == nil {
 		t.Fatal("a page whose script never resolves was reported as answered")
 	}
 	if !strings.Contains(err.Error(), "did not finish within "+deadline.String()) {
-		t.Errorf("the failure does not name the deadline: %v", err)
+		t.Fatalf("the failure does not name the deadline: %v", err)
 	}
-	if !strings.Contains(err.Error(), `its last step was "run the page script"`) {
-		t.Errorf("the failure does not name the step the driver stopped in: %v", err)
+	if !namesADriverStep(err.Error()) {
+		t.Errorf("the failure does not say where the driver stopped: %v", err)
 	}
-	if elapsed > deadline+15*time.Second {
-		t.Errorf("the driver took %s to give up on a %s deadline", elapsed, deadline)
+	if limit := deadline + driverWaitDelay + 30*time.Second; times.Driver > limit {
+		t.Errorf("the driver ran for %s on a %s deadline; killing it at the deadline bounds that at %s plus the time to reap it", times.Driver, deadline, deadline+driverWaitDelay)
 	}
 	port, readErr := os.ReadFile(filepath.Join(profile, "DevToolsActivePort"))
 	if readErr != nil {
@@ -415,10 +465,37 @@ func TestBrowserDriverStopsAPageThatNeverAnswersAtItsDeadline(t *testing.T) {
 	}
 }
 
+// driverSteps are the steps the driver names on stderr as it starts each one,
+// in the order it takes them, except the steps that name what they load.
+var driverSteps = []string{
+	"read Chrome's DevTools port", "find Chrome's page", "open the DevTools socket", "set up the page",
+	"run the setup script", "reload the page", "run the page script", "take the screenshot",
+}
+
+// namesADriverStep reports whether a deadline failure says where the driver
+// was: a step the driver takes, or that it had not reached Chrome at all.
+func namesADriverStep(failure string) bool {
+	_, step, found := strings.Cut(failure, "its last step was ")
+	if !found {
+		return false
+	}
+	if strings.HasPrefix(step, `"load `) || strings.HasPrefix(step, lastDriverStep("")) {
+		return true
+	}
+	for _, name := range driverSteps {
+		if strings.HasPrefix(step, strconv.Quote(name)) {
+			return true
+		}
+	}
+	return false
+}
+
 // devtoolsDriver is the node program that drives Chrome: it finds the port
 // Chrome wrote to its profile, sets the viewport, opens the page, evaluates
 // the script, and prints its value as JSON. node has had a WebSocket client
-// built in since version 22.
+// built in since version 22, and Node 20.10 to 21 have it behind
+// --experimental-websocket, which driveBrowser passes them (see
+// browserDriverFlags).
 const devtoolsDriver = `
 const fs = require("fs");
 const request = JSON.parse(process.env.WORKBOOK_BROWSER_REQUEST);
@@ -452,7 +529,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // deadline can be said to have stopped in it.
 const step = (name) => process.stderr.write("step: " + name + "\n");
 (async () => {
-  if (typeof WebSocket !== "function") throw new Error("this node has no WebSocket client; node 22 or later is needed");
+  if (typeof WebSocket !== "function") throw new Error("this node has no WebSocket client; node 22 or later is needed, or node 20.10 or later run with --experimental-websocket");
   step("read Chrome's DevTools port");
   let port = "";
   for (let attempt = 0; attempt < 400 && !port; attempt++) {
@@ -556,6 +633,9 @@ const step = (name) => process.stderr.write("step: " + name + "\n");
     await send("Runtime.enable");
     await send("Runtime.addBinding", { name: "__workbookTouch" });
     await send("Page.addScriptToEvaluateOnNewDocument", { source: phoneInput });
+  }
+  if (request.colorScheme) {
+    await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: request.colorScheme }] });
   }
   if (request.beforeLoad) await send("Page.addScriptToEvaluateOnNewDocument", { source: request.beforeLoad });
   step("load " + request.url);

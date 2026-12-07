@@ -219,6 +219,31 @@ func TestCIWorkflowProvisionsNodeAndFailsWhenCapabilitiesAreMissing(t *testing.T
 	}
 }
 
+// Production mutation: without the variable the desktop layout comparison
+// skips, and a phone rule written outside the phone query changes the desktop
+// board with every check green. It ran nowhere but on a developer's machine
+// until this was pinned.
+func TestCIWorkflowComparesTheDesktopLayoutOnUbuntu(t *testing.T) {
+	t.Parallel()
+	job := readCIWorkflow(t).job(t)
+	const variable = "WORKBOOK_TEST_DESKTOP_LAYOUT"
+	_, test := ciWorkflowStep(t, job, "Test")
+	if !strings.Contains(test.Run, "go test ./...") {
+		t.Fatalf("the Test step no longer runs the suite:\n%s", test.Run)
+	}
+	want := "${{ matrix.os == 'ubuntu-24.04' && '1' || '' }}"
+	if got, ok := test.Env[variable]; !ok || got != want {
+		t.Errorf("the Test step sets %s to %q, want %q, so the desktop layout comparison runs on ubuntu-24.04", variable, got, want)
+	}
+	source, err := os.ReadFile(filepath.Join(repositoryRootForCI(t), "internal", "webui", "desktop_layout_test.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(source), `os.Getenv("`+variable+`")`) {
+		t.Errorf("internal/webui/desktop_layout_test.go no longer reads %s, so setting it in CI runs nothing", variable)
+	}
+}
+
 // Production mutation: losing the skip report, or the pipefail that preserves
 // `go test`'s exit status through it, hides exactly the shrinking suite the
 // report exists to expose.
