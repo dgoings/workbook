@@ -61,6 +61,25 @@ type ConflictEntry struct {
 	Head string `json:"head"`
 }
 
+// ConflictKey identifies one held conflict among those a task can hold over
+// time: the tip it was met on, its type, and the parked tip it set aside, if
+// any. Two conflicts with the same key are the same conflict for every purpose
+// the watcher has.
+type ConflictKey struct {
+	Head      string            `json:"head"`
+	Type      core.ConflictType `json:"type"`
+	ParkedRef string            `json:"parkedRef,omitempty"`
+	Parked    string            `json:"parked,omitempty"`
+}
+
+func (e ConflictEntry) key() ConflictKey {
+	return ConflictKey{Head: e.Head, Type: e.Type, ParkedRef: e.ParkedRef, Parked: e.Parked}
+}
+
+// Key is the entry's ConflictKey, which an acknowledgement sends so that it
+// drops this entry and never one recorded after it was read.
+func (e ConflictEntry) Key() ConflictKey { return e.key() }
+
 // StaleAfter is how long a watcher may go without synchronizing before a
 // command stops trusting it. Three intervals tolerates one slow fetch and one
 // missed tick without tolerating a wedged process.
@@ -151,42 +170,50 @@ func (c *conflictSet) merge(entry ConflictEntry) bool {
 	// and each edit names its own commit.
 	detail.ParkedRef = entry.CommentRemoved.ParkedRef
 	existing.CommentRemoved = &detail
+	// The key moves with the notice, so an acknowledgement of the notice as a
+	// command read it before this merge leaves the merged one in place.
 	existing.Head = entry.Head
+	existing.ParkedRef = entry.ParkedRef
+	existing.Parked = entry.Parked
 	c.entries[entry.TaskID] = existing
 	return true
 }
 
 // acknowledge drops the entry a command just reported, reproducing the one-shot
 // semantics of the inline gate: the identical retry then proceeds.
-func (c *conflictSet) acknowledge(taskID string) bool {
+//
+// An acknowledgement naming the entry it reported drops that entry only. A
+// command reads the set, decides, and acknowledges on a second connection, and
+// a round can replace the task's entry in between with a conflict nobody has
+// seen; dropping that one by task ID would lose it unreported. One naming only
+// the task, from a build that sent nothing more, drops whatever the task holds,
+// as it always did.
+func (c *conflictSet) acknowledge(taskID string, seen *ConflictKey) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, found := c.entries[taskID]; !found {
+	current, found := c.entries[taskID]
+	if !found {
+		return false
+	}
+	if seen != nil && current.key() != *seen {
 		return false
 	}
 	delete(c.entries, taskID)
 	return true
 }
 
-// heads returns the task IDs and recorded tips, for expiry.
-func (c *conflictSet) heads() map[string]string {
+// expire drops the given entries, each only while it is still the one held
+// for its task: a newer conflict recorded on the task between the read and the
+// expiry is a different conflict and stays. It retires conflicts on tasks
+// nobody returns to, and ones whose set-aside edit was dismissed, and costs
+// nothing beyond the ref reads the watcher already performs.
+func (c *conflictSet) expire(stale []ConflictEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	heads := make(map[string]string, len(c.entries))
-	for taskID, entry := range c.entries {
-		heads[taskID] = entry.Head
-	}
-	return heads
-}
-
-// expire drops entries whose task has moved past the recorded tip. It retires
-// conflicts on tasks nobody returns to, and costs nothing beyond the ref reads
-// the watcher already performs.
-func (c *conflictSet) expire(moved []string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, taskID := range moved {
-		delete(c.entries, taskID)
+	for _, entry := range stale {
+		if current, found := c.entries[entry.TaskID]; found && current.key() == entry.key() {
+			delete(c.entries, entry.TaskID)
+		}
 	}
 }
 
@@ -286,6 +313,9 @@ type nudgeRequest struct {
 
 type ackRequest struct {
 	TaskID string `json:"taskId"`
+	// Entry names the held conflict the command reported. A watcher from
+	// before it existed ignores it and drops whatever the task holds.
+	Entry *ConflictKey `json:"entry,omitempty"`
 	// Notice acknowledges the task's held notice rather than its conflict. A
 	// watcher from before notices existed ignores it, and holds no notice.
 	Notice bool `json:"notice,omitempty"`

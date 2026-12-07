@@ -115,9 +115,9 @@ func (s *server) handle(_ context.Context, conn net.Conn) {
 		s.reply(conn, response{OK: true})
 	case message.Ack != nil:
 		if message.Ack.Notice {
-			s.notices.acknowledge(message.Ack.TaskID)
+			s.notices.acknowledge(message.Ack.TaskID, message.Ack.Entry)
 		} else {
-			s.conflicts.acknowledge(message.Ack.TaskID)
+			s.conflicts.acknowledge(message.Ack.TaskID, message.Ack.Entry)
 		}
 		s.reply(conn, response{OK: true})
 	default:

@@ -107,8 +107,16 @@ func TestResetLocalResumesAfterAnInterruptionAtEveryStep(t *testing.T) {
 			if got := workbookRefs(t, first.Root); len(got) != 0 {
 				t.Fatalf("refs left after the resumed reset: %v", got)
 			}
-			if _, err := os.Stat(filepath.Join(first.CommonGitDir, "workbook")); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("the cache directory is still there: %v", err)
+			// Only the synchronization lock may stay: reset leaves it for
+			// whichever process may hold it.
+			if entries, err := os.ReadDir(filepath.Join(first.CommonGitDir, "workbook")); err == nil {
+				for _, entry := range entries {
+					if entry.Name() != syncLockFilename {
+						t.Fatalf("the cache directory still holds %s", entry.Name())
+					}
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
 			}
 			if got := otherRefs(t, first.Root); got != outside {
 				t.Fatalf("refs outside refs/workbook/ changed:\n%s\nwant\n%s", got, outside)

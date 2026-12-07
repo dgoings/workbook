@@ -1683,9 +1683,8 @@ func runNextClaim(
 		// them.
 		session.deliverNotice(ctx, task.ID)
 		if conflict := session.conflictFor(ctx, task.ID); conflict != nil {
-			session.acknowledge(*conflict)
 			session.ackNotice()
-			return core.MutationResult{}, core.ConflictError([]core.Conflict{*conflict})
+			return core.MutationResult{}, session.refuseConflict(*conflict)
 		}
 		return session.service.UpdateMutation(ctx, task.ID, core.UpdateInput{
 			Assignments: []core.AssignmentChange{{OnlyIfUnheld: true}},
@@ -3075,6 +3074,7 @@ func openRepositoryFor(ctx context.Context, cwd string, stderr io.Writer, remote
 		return nil, core.ProjectConfig{}, err
 	}
 	repository.Now = recordedNow
+	repository.SyncNotices = stderr
 	config, err := repository.LoadConfig()
 	if err != nil {
 		return nil, core.ProjectConfig{}, err

@@ -138,6 +138,11 @@ type fetchState struct {
 // prevent unrelated tasks from publishing.
 func (r *Repository) Push(ctx context.Context, config core.ProjectConfig) (SyncResult, error) {
 	result := SyncResult{Remote: r.remote(), Tasks: []SyncTaskResult{}}
+	ctx, unlock, err := r.acquireSyncLock(ctx)
+	if err != nil {
+		return failedSyncPhase(result, "push failed before completion", err)
+	}
+	defer unlock()
 	if err := r.verifyIdentity(ctx); err != nil {
 		return failedSyncPhase(result, "push failed before completion", err)
 	}
@@ -360,6 +365,11 @@ func (r *Repository) PushTaskAfterFetch(ctx context.Context, config core.Project
 }
 
 func (r *Repository) pushTask(ctx context.Context, config core.ProjectConfig, taskID string, afterFetch bool) (SyncTaskResult, error) {
+	ctx, unlock, err := r.acquireSyncLock(ctx)
+	if err != nil {
+		return SyncTaskResult{TaskID: taskID}, err
+	}
+	defer unlock()
 	result := SyncTaskResult{TaskID: taskID}
 	if err := r.verifyIdentity(ctx); err != nil {
 		return result, err
@@ -511,6 +521,13 @@ func (r *Repository) Sync(ctx context.Context, config core.ProjectConfig) (SyncR
 		Fetch:  r.skippedSyncPhase("fetch not run"),
 		Push:   r.skippedSyncPhase("push not run"),
 	}
+	ctx, unlock, err := r.acquireSyncLock(ctx)
+	if err != nil {
+		result.Fetch, err = failedSyncPhase(result.Fetch, "fetch failed before completion", err)
+		result.Push = r.skippedSyncPhase("push skipped because fetch failed")
+		return result, err
+	}
+	defer unlock()
 
 	state, fetched, fetchErr := r.fetch(ctx, config, true, true)
 	result.Fetch = fetched
@@ -555,6 +572,11 @@ func failedSyncPhase(result SyncResult, detail string, err error) (SyncResult, e
 // It runs the identity stage but never publishes: a download is not the moment
 // to write to origin. Sync, which already has a publication phase, is.
 func (r *Repository) Fetch(ctx context.Context, config core.ProjectConfig) (SyncResult, error) {
+	ctx, unlock, err := r.acquireSyncLock(ctx)
+	if err != nil {
+		return failedSyncPhase(SyncResult{Remote: r.remote(), Tasks: []SyncTaskResult{}}, "fetch failed before completion", err)
+	}
+	defer unlock()
 	_, result, err := r.fetch(ctx, config, false, false)
 	return result, err
 }
@@ -840,7 +862,12 @@ func (r *Repository) fetch(
 			state.Outcomes[outcome.TaskID] = outcome.Result
 		}
 		if outcome.Conflict != nil {
-			result.Conflicts = append(result.Conflicts, *outcome.Conflict)
+			conflict := *outcome.Conflict
+			if outcome.Update != nil && outcome.Update.ParkedRef != "" {
+				conflict.ParkedRef = outcome.Update.ParkedRef
+				conflict.Parked = outcome.Update.ParkedHead
+			}
+			result.Conflicts = append(result.Conflicts, conflict)
 		}
 		if outcome.Withhold {
 			state.Withheld[outcome.TaskID] = struct{}{}
@@ -882,14 +909,37 @@ func (r *Repository) fetch(
 		// A dropped comment edit is listed ahead of a conflict that stopped
 		// the same task, in the order replay met them.
 		if outcome.Dropped != nil {
-			result.Conflicts = append(result.Conflicts, *outcome.Dropped)
+			dropped := *outcome.Dropped
+			dropped.ParkedRef = outcome.ParkedRef
+			dropped.Parked = outcome.Parked
+			result.Conflicts = append(result.Conflicts, dropped)
 		}
 		if outcome.Conflict != nil {
-			result.Conflicts = append(result.Conflicts, *outcome.Conflict)
+			conflict := *outcome.Conflict
+			conflict.ParkedRef = outcome.ParkedRef
+			conflict.Parked = outcome.Parked
+			result.Conflicts = append(result.Conflicts, conflict)
 		}
 	}
 
 	if err := r.updateCanonicalRefsFromValidated(ctx, config, canonicalRefs, updates); err != nil {
+		// The conflicts name the parked refs this transaction would have
+		// created. It created none, so a conflict must not point anyone, or a
+		// watcher deciding whether the edit is still parked, at a ref that was
+		// never written.
+		//
+		// A comment-removed report goes altogether: no ref moved, so the edit
+		// it describes was not dropped and is still on the task's own ref.
+		kept := result.Conflicts[:0]
+		for _, conflict := range result.Conflicts {
+			if !conflict.StopsReplay() {
+				continue
+			}
+			conflict.ParkedRef = ""
+			conflict.Parked = ""
+			kept = append(kept, conflict)
+		}
+		result.Conflicts = kept
 		result.Tasks = sortedSyncOutcomes(state.Outcomes)
 		result, err = failedSyncPhase(result, "fetch failed before completion", err)
 		return state, result, err

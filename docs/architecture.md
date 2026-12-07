@@ -851,6 +851,42 @@ conflicts described in
 last-syncer-wins, and multi-value status conflicts remain proposed. Due dates are last-syncer-wins the same way, and the same date set on two
 clones is no conflict at all; see [Due dates](#due-dates).
 
+The main synchronizations of one clone take turns: `fetch`, `push`, `sync`,
+the fetch a synchronizing command runs before its change and the push that
+publishes it, the fetch and push of every `sync --watch` round (and so of a
+board's), and the synchronizations `move-tasks` runs. Each holds an exclusive
+lock on `workbook/sync.lock` under the common Git directory while it runs, and
+records its process ID, subcommand and start time in the file. Two of them at
+once would move the same remote-tracking and canonical refs, and Git checks
+each ref's old value under its lock, so the slower one failed with `cannot lock
+ref ...: is at X but expected Y`, or with `stale-write`, though the refs already
+held what it was fetching. That happened whenever a board's watcher was still
+on its opening synchronization when the first save arrived, or when someone ran
+`workbook fetch` in a folder a board was serving. Now the second one waits and
+then finds the work done.
+
+The wait is bounded, so the lock can never leave a command worse off than it
+was without one. After a second the waiting command writes `workbook: waiting
+for process <pid> (workbook <subcommand>, since <time>) to finish synchronizing
+this repository; going ahead without it after 30s` to standard error (a
+watcher's or board's to its log; never to a `--json` document). Thirty seconds
+is many times a normal fetch and push, so a slow but working holder is still
+waited for, while a holder stuck on an unreachable host or a credential prompt
+nobody sees costs half a minute rather than forever. Past it the command warns
+`workbook: warning: ... going ahead without waiting` and synchronizes without
+the lock, exactly as every synchronization ran before the lock existed: it may
+fail on a ref the holder is also moving, as it could then. Ctrl-C ends the wait.
+A file system that cannot lock files (some network and FUSE mounts), or a lock
+file that cannot be opened, gets the same treatment at once: the handle warns
+once and synchronizes without the lock. The lock is advisory and released when
+its holder exits, so a crashed process never holds it.
+
+Smaller fetches still run outside the lock: the identity and move-marker reads
+of the tasks-remote checks, adopting origin's identity ref, the verification at
+the end of `move-tasks`, the fetches `reset` makes, and a hand-run `git fetch`.
+A mutation's own compare-and-swap is unchanged. `workbook reset` leaves
+`sync.lock` in place, since another process may hold it; it holds no task data.
+
 Every reconciliation parks the old local tip under
 `refs/workbook/reconciled/<id>/<n>`, a local ref that is never pushed. Most hold
 nothing the task lacks; the board judges each one settled or not from Git
@@ -877,6 +913,17 @@ looks the same — so only the task's current state can settle an edit, and an
 edit copied back and changed again is shown again until it is dismissed.
 Recording the parking point would close that gap; it is local bookkeeping,
 not a format change, and is not done yet.
+
+A sync watcher, including the one a board runs, keeps in memory each conflict
+its rounds meet until the next command on the task reports it. The conflict
+names its parked ref and the commit parked there, and the held entry lasts only
+while that ref holds that commit (names are reused once dismissed): a
+dismissal on the board deletes the ref and nothing else, and both the command
+and the watcher read the ref rather than waiting for a message from whoever
+dismissed it. That was chosen over having the board clear the watcher's memory
+because a board need not be the watcher (an outside `workbook sync --watch`
+keeps ownership), and because the ref is already the record the board's own
+set-aside listing trusts.
 
 Exclusive claims are different. When `--remote-required` is used, a claim succeeds only after the remote accepts a fast-forward update based on the task ref that was fetched. If another agent claimed the task first, Workbook refetches and reports that the claim failed instead of merging two exclusive claims. Offline claims, if supported, must be visibly tentative.
 
@@ -929,6 +976,27 @@ another Workbook version, or for another project. A cache written before due
 dates, which has no column for one, is such a cache: the first command run by
 this build replaces it, with no step for anyone to take. With
 `--json`, the normal result envelope contains `taskCount` and `cachePath`.
+
+A rebuild's temporary database is `.cache.sqlite-<random>.tmp` beside the
+cache, with a `.cache.sqlite-<random>.lock` file that the rebuild holds locked
+(`flock(2)`; an exclusive open on Windows) until it has installed or discarded
+the database. A rebuild killed part-way, by SIGKILL or a power cut, runs no
+cleanup of its own, so every open of the cache removes the temporary files
+whose lock nobody holds, together with their SQLite journals. The operating
+system releases the lock when its holder dies, so a rebuild still running in
+another process, such as the sync watcher or `workbook serve`, keeps its files.
+Within one process, a rebuild's files are also skipped by name, whatever the
+lock says: on Linux NFS `flock(2)` is emulated with per-process locks, so a
+second open in the same process (a long-running `workbook serve` or watcher)
+would otherwise be granted the lock of its own running rebuild. Between
+processes the lock works on NFS as elsewhere. Where the file system refuses
+locks altogether, a rebuild builds without one, as before, and its file is
+then treated as a lock-less one below.
+A temporary database with no lock file beside it was left by an earlier
+release, which wrote none; it is removed once none of its files has changed for
+an hour, since that release may still be running. The history validation cache
+(`validation.sqlite`) is built only under its initialization lock, so its next
+build removes any `.validation.sqlite-*.tmp` file it finds.
 
 An `operations` table alongside the task tables materializes each task's recorded
 operations for `workbook show --history`, `--compare`, and web

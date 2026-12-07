@@ -1623,7 +1623,19 @@ reads may repair the affected row; `workbook rebuild` recreates the projection
 from the canonical Git refs when recovery is needed and reports its task count
 and cache path.
 
+A `workbook rebuild` (or any automatic rebuild) that is killed part-way leaves
+its temporary `.cache.sqlite-*.tmp` database beside the cache. The next
+Workbook command that opens the cache removes it, and never removes one a
+rebuild still running in another process is filling (see
+[SQLite projection](architecture.md#sqlite-projection)).
+
 ## Explicit task sharing
+
+Workbook's own `git fetch` and `git push` start no automatic Git maintenance
+in the clone (`--no-auto-maintenance`, and `maintenance.auto=false` for the
+push); your own Git commands still run it as configured. See
+[A bare repository you host yourself](hosting.md#a-bare-repository-you-host-yourself)
+for why.
 
 `workbook fetch` downloads `refs/workbook/tasks/*` from `origin` into
 `refs/workbook/remotes/origin/tasks/*`, and `refs/workbook/project` into
@@ -2353,6 +2365,27 @@ repeats is written once, and again only when its message changes; the first
 round that succeeds after it writes `workbook: background sync is working
 again`. `workbook serve` runs the same loop and writes the same lines.
 
+A conflict the watcher meets with nobody present is held for the next command
+on that task, which is refused once, exit 8 with category `conflict`, and
+tells the watcher it reported it, so the identical command run again proceeds.
+When the watcher's reconciliation set the edit made here aside, the refusal
+says so: `the sync watcher set aside an edit made here because <reason>. The
+edit is kept at <parked ref>; `workbook serve` run from this checkout shows it
+on the task's page, where it can be copied or dismissed. Nothing was recorded;
+run the command again to proceed`. The watcher lets a held conflict go without
+reporting it once the task's tip moves past the one it was met on, or once the
+parked ref it names no longer holds the commit it parked. Dismissing the
+set-aside edit on the board deletes that ref, so the next command on the task
+is not refused for a conflict the person already dealt with: the command itself
+sees the ref is gone, whichever process dismissed the edit, and the watcher
+drops the conflict on its next round. The commit is compared as well as the
+name because a dismissed name is reused by the next edit parked on the task.
+A command's acknowledgement names the conflict it read, by tip, type and parked
+tip, and the watcher drops that conflict only while the task still holds it,
+so a conflict a round records on the task in between stays for the next
+command. A watcher from before this ignores the extra members and drops
+whatever the task holds.
+
 `workbook sync --status` reports whether a watcher is running, what it last did,
 any conflicts it is holding, and the refs its last synchronization skipped under
 `origin`'s task namespace. That last set is what the watcher observed rather
@@ -2361,6 +2394,27 @@ on every fetch, so a name `origin` no longer holds leaves the report on the next
 synchronization. `workbook serve` runs the same loop, so the board reflects
 other clones' work without anyone running a command; an external watcher already
 running keeps ownership and the board runs no second loop.
+
+`fetch`, `push`, `sync`, a mutation's own fetch and push, and a watcher's
+rounds take turns on one clone rather than racing on the same refs: one that
+starts while another is synchronizing waits for it and then runs. A watcher's
+opening round is the usual case, since until it lands a save on the board
+synchronizes inline. A wait longer than a second is reported on standard error,
+never in a `--json` document:
+
+```text
+workbook: waiting for process 4242 (workbook sync, since 14:03:11) to finish synchronizing this repository; going ahead without it after 30s
+```
+
+The wait is bounded at 30 seconds. Past it the command writes `workbook:
+warning: process 4242 (...) has held this repository's synchronization for over
+30s; going ahead without waiting, so this run may fail on a ref it is also
+moving` and synchronizes anyway, as it would have with no turn-taking at all, so
+a synchronization hung on an unreachable host never wedges another command.
+Ctrl-C ends the wait. Where the file system cannot lock files, Workbook warns
+once and synchronizes without taking turns. Some smaller fetches, such as the
+checks of where the tasks live, do not take turns; see
+[the architecture notes](architecture.md#concurrency-and-synchronization).
 
 Reconciliation is what makes this safe. A mutation applied to a tip a few
 seconds stale is no longer a case worth a network round trip to prevent; it is
@@ -2390,7 +2444,13 @@ last-syncer-wins.
 
 Each conflict carries a `remote` member naming the remote it was met with
 when that is not `origin`, and its wording names that remote too; for a
-project that shares its tasks through `origin`, both are as they were.
+project that shares its tasks through `origin`, both are as they were. A
+conflict whose reconciliation parked the local tip also carries a `parkedRef`
+member naming that ref, such as `refs/workbook/reconciled/WB-01K…/0`, and a
+`parked` member naming the commit parked there. A conflict carries neither when
+nothing was parked: a tombstone conflict on a task whose ref stays where it was,
+and any conflict of a fetch whose ref transaction failed, which writes no
+parked ref at all.
 
 Before writing a replayed pack, a replay checks it against the operations the
 fetched history already records, by ID and by content. A pack whose operations
@@ -2973,7 +3033,12 @@ Compaction makes the old history unreachable. It does not delete it.
 
 - **Locally**, the space comes back when `git gc` prunes unreachable objects.
   By default Git prunes only objects older than two weeks (`gc.pruneExpire`);
-  `git gc --prune=now` prunes them at once. The run removes the task's reflog
+  `git gc --prune=now` prunes them at once; run that only while no Workbook
+  command, board or sync watcher is working in the clone, since a prune with
+  no grace period can delete what a write in progress has just stored. Never
+  run it on a shared remote (see
+  [A bare repository you host yourself](hosting.md#a-bare-repository-you-host-yourself)).
+  The run removes the task's reflog
   entries and parked refs, and the remote-tracking ref moves once the push
   lands, so nothing Workbook keeps holds the old history. A backup bundle is a
   separate file and holds nothing in the repository; once Git prunes the
@@ -3031,7 +3096,9 @@ this order:
    identity, the settings ledger, the parked refs of edits a reconciliation
    set aside, and the tracking refs of every remote.
 3. It removes the caches: everything under `<git-common-dir>/workbook/`, such
-   as the SQLite projection, the identity guard and the watcher's address, and
+   as the SQLite projection, the identity guard and the watcher's address,
+   except `sync.lock`, which another process may be holding and which keeps
+   the folder in place, and
    the temporary files Workbook's own writes leave under `.workbook/`. The only
    such file is `.workbook/.config-*.tmp`, which an interrupted write of the
    settings leaves. Every other file under `.workbook/` stays: tracked files,
@@ -4902,13 +4969,19 @@ link's URL is its name's tooltip rather than a second copy in that line. Under
 the list are a **Choose file** button, which opens the browser's own file
 picker (the real file input stays the focusable control, so the keyboard,
 screen readers, multiple selection, drop and paste all work as before), and a
-form for adding a link: the URL with **Attach** beside it, then the optional
+form for adding a link: the URL with **Add** beside it, then the optional
 label on its own line. Enter in either box attaches. Each row has the same red
 × the other sidebar rows have. A
 chosen file is listed by name with a × that takes it back out before anything
 is sent, and the chooser gives way to an **Add file** button until the list is
-empty again; the New Task form's staged list works the same way, its buttons
-reading **Choose files** and **Add**. An empty
+empty again; the New Task form's staged list works the same way, its chooser
+reading **Choose files**. While an upload or a link is being sent, or a New
+Task form's create is walking its staged list, the chooser is disabled with
+**Add file** and **Add**, as a drop or a paste is refused then. On either
+surface a run of files stops at the first one refused: the files before it are
+attached or staged, and the refused file and any chosen after it stay in the
+chosen list with the caret back on **Add file**. A dropped or pasted file
+leaves anything already chosen there. An empty
 list draws only its heading and controls. The
 thread is drawn oldest first, each comment carrying its author, when it was
 written, and whether it has been edited since — and by whom, when that was not
