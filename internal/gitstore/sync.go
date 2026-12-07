@@ -840,7 +840,11 @@ func (r *Repository) fetch(
 			state.Outcomes[outcome.TaskID] = outcome.Result
 		}
 		if outcome.Conflict != nil {
-			result.Conflicts = append(result.Conflicts, *outcome.Conflict)
+			conflict := *outcome.Conflict
+			if outcome.Update != nil {
+				conflict.ParkedRef = outcome.Update.ParkedRef
+			}
+			result.Conflicts = append(result.Conflicts, conflict)
 		}
 		if outcome.Withhold {
 			state.Withheld[outcome.TaskID] = struct{}{}
@@ -880,7 +884,9 @@ func (r *Repository) fetch(
 		})
 		plannedOutcomes[outcome.TaskID] = reconciledSyncOutcome(outcome)
 		if outcome.Conflict != nil {
-			result.Conflicts = append(result.Conflicts, *outcome.Conflict)
+			conflict := *outcome.Conflict
+			conflict.ParkedRef = outcome.ParkedRef
+			result.Conflicts = append(result.Conflicts, conflict)
 		}
 	}
 

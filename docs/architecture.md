@@ -853,6 +853,16 @@ edit copied back and changed again is shown again until it is dismissed.
 Recording the parking point would close that gap; it is local bookkeeping,
 not a format change, and is not done yet.
 
+A sync watcher, including the one a board runs, keeps in memory each conflict
+its rounds meet until the next command on the task reports it. The conflict
+names its parked ref, and the held entry lasts only while that ref does: a
+dismissal on the board deletes the ref and nothing else, and both the command
+and the watcher read the ref rather than waiting for a message from whoever
+dismissed it. That was chosen over having the board clear the watcher's memory
+because a board need not be the watcher (an outside `workbook sync --watch`
+keeps ownership), and because the ref is already the record the board's own
+set-aside listing trusts.
+
 Exclusive claims are different. When `--remote-required` is used, a claim succeeds only after the remote accepts a fast-forward update based on the task ref that was fetched. If another agent claimed the task first, Workbook refetches and reports that the claim failed instead of merging two exclusive claims. Offline claims, if supported, must be visibly tentative.
 
 Workbook does not rely on Git hooks for correctness. The optional managed

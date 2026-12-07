@@ -273,6 +273,44 @@ func TestConflictEntryExpiresWhenTheTaskHeadMoves(t *testing.T) {
 	}
 }
 
+// Dismissing a set-aside edit on the board deletes its parked ref and moves
+// no tip, so the watcher lets a conflict go when the ref it named is gone,
+// and only that conflict: one whose edit is still parked stays for the next
+// command to report.
+func TestConflictEntryExpiresWhenItsParkedRefIsDismissed(t *testing.T) {
+	const dismissed = "WB-01K0M6B8A4FTT8C39MXXYTW7D1"
+	const kept = "WB-01K0M6B8A4FTT8C39MXXYTW7D2"
+	syncer := &fakeSyncer{
+		origin: true,
+		heads:  map[string]string{dismissed: "head-1", kept: "head-1"},
+		conflicts: []core.Conflict{
+			{TaskID: dismissed, Type: core.ConflictDescription, Description: &core.DescriptionConflict{},
+				ParkedRef: "refs/workbook/reconciled/" + dismissed + "/0"},
+			{TaskID: kept, Type: core.ConflictDescription, Description: &core.DescriptionConflict{},
+				ParkedRef: "refs/workbook/reconciled/" + kept + "/0"},
+		},
+	}
+	directory, output := startWatcher(t, syncer, func(options *Options) {
+		options.Interval = time.Hour
+		options.Quiet = 10 * time.Millisecond
+	})
+	waitForOutput(t, output, ReadyPrefix)
+	waitForPublished(t, syncer, 1)
+	if entries := readStatus(t, directory).Conflicts; len(entries) != 2 || entries[0].ParkedRef == "" {
+		t.Fatalf("conflicts after the reporting sync = %#v, want two naming their parked refs", entries)
+	}
+
+	syncer.setConflicts(nil)
+	syncer.dismiss("refs/workbook/reconciled/" + dismissed + "/0")
+	nudge(t, directory)
+	waitForPublished(t, syncer, 2)
+
+	entries := readStatus(t, directory).Conflicts
+	if len(entries) != 1 || entries[0].TaskID != kept {
+		t.Fatalf("conflicts after dismissing %s = %#v, want only %s", dismissed, entries, kept)
+	}
+}
+
 func TestAcknowledgementRemovesOneConflict(t *testing.T) {
 	const reported = "WB-01K0M6B8A4FTT8C39MXXYTW7D1"
 	const other = "WB-01K0M6B8A4FTT8C39MXXYTW7D2"
@@ -610,6 +648,7 @@ type fakeSyncer struct {
 	origin         bool
 	block          chan struct{}
 	heads          map[string]string
+	dismissed      map[string]bool
 	conflicts      []core.Conflict
 	ignored        []gitstore.IgnoredRef
 	err            error
@@ -688,6 +727,22 @@ func (f *fakeSyncer) InspectTaskHead(_ context.Context, _ core.ProjectConfig, ta
 		return gitstore.TaskHead{}, false, nil
 	}
 	return gitstore.TaskHead{TaskID: taskID, ObjectID: head}, true, nil
+}
+
+// HasParkedRef reports every parked ref present until dismiss removes it.
+func (f *fakeSyncer) HasParkedRef(_ context.Context, _ core.ProjectConfig, _, name string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.dismissed[name], nil
+}
+
+func (f *fakeSyncer) dismiss(name string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.dismissed == nil {
+		f.dismissed = make(map[string]bool)
+	}
+	f.dismissed[name] = true
 }
 
 func (f *fakeSyncer) HasTasksRemote(context.Context) bool {

@@ -1677,8 +1677,7 @@ func runNextClaim(
 		// put it rather than being claimed on top of a history that dropped
 		// them.
 		if conflict := session.conflictFor(ctx, task.ID); conflict != nil {
-			session.acknowledge(*conflict)
-			return core.MutationResult{}, core.ConflictError([]core.Conflict{*conflict})
+			return core.MutationResult{}, session.refuseConflict(*conflict)
 		}
 		return session.service.UpdateMutation(ctx, task.ID, core.UpdateInput{
 			Assignments: []core.AssignmentChange{{OnlyIfUnheld: true}},

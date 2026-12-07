@@ -32,6 +32,12 @@ type Conflict struct {
 	// when that is not origin. It is empty for origin, so a project that
 	// shares its tasks through origin reports exactly what it always did.
 	Remote string `json:"remote,omitempty"`
+	// ParkedRef names the ref under refs/workbook/reconciled/ that keeps
+	// the local edits the reconciliation set aside on this conflict, when it
+	// kept any. A sync watcher holding the conflict for the next command lets
+	// it go once this ref is gone: deleting it is how a person says, on the
+	// board, that the set-aside edit is dealt with.
+	ParkedRef string `json:"parkedRef,omitempty"`
 }
 
 // conflictRemote is the remote a conflict's wording names.

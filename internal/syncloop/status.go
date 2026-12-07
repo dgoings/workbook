@@ -125,25 +125,18 @@ func (c *conflictSet) acknowledge(taskID string) bool {
 	return true
 }
 
-// heads returns the task IDs and recorded tips, for expiry.
-func (c *conflictSet) heads() map[string]string {
+// expire drops the given entries, each only while it is still the one held
+// for its task: a newer conflict recorded on the task between the read and the
+// expiry is a different conflict and stays. It retires conflicts on tasks
+// nobody returns to, and ones whose set-aside edit was dismissed, and costs
+// nothing beyond the ref reads the watcher already performs.
+func (c *conflictSet) expire(stale []ConflictEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	heads := make(map[string]string, len(c.entries))
-	for taskID, entry := range c.entries {
-		heads[taskID] = entry.Head
-	}
-	return heads
-}
-
-// expire drops entries whose task has moved past the recorded tip. It retires
-// conflicts on tasks nobody returns to, and costs nothing beyond the ref reads
-// the watcher already performs.
-func (c *conflictSet) expire(moved []string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, taskID := range moved {
-		delete(c.entries, taskID)
+	for _, entry := range stale {
+		if current, found := c.entries[entry.TaskID]; found && current.Head == entry.Head && current.Type == entry.Type && current.ParkedRef == entry.ParkedRef {
+			delete(c.entries, entry.TaskID)
+		}
 	}
 }
 
