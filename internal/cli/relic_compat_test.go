@@ -173,6 +173,15 @@ func preMergeBinary(t *testing.T, wanted int) string {
 	if !pinned {
 		t.Fatalf("no first-parent ancestor of HEAD reads generation %d, and no commit that does is named in preMergeRevisions", wanted)
 	}
+	return namedGenerationBinary(t, revision, wanted)
+}
+
+// namedGenerationBinary compiles revision, a commit a test names as a build
+// that reads generation wanted, after checking that it claims to. A checkout
+// without the commit lacks the capability.
+func namedGenerationBinary(t *testing.T, revision string, wanted int) string {
+	t.Helper()
+	root := repositoryRoot(t)
 	operations, err := exec.Command("git", "-C", root, "show", revision+":internal/core/operation.go").Output()
 	if err != nil {
 		testenv.MissingCapability(t, "commit %s is not in this checkout; fetch the full history to run the older-build interop test", revision)

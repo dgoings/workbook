@@ -20,13 +20,10 @@ import (
 // SupportedFormatGeneration set back to zero, which is the reader every clone
 // running the build before generation 1 is.
 //
-// There are two ways to get such a binary and this repository now uses both.
-// The assignment work compiled one out of a `git archive` of the default
-// branch, checking that the extracted tree really still folded generation zero
-// — a genuinely older build, and one that retires itself: now that the bump is
-// on main, that helper finds no qualifying revision and its tests skip. This
-// one patches a copy of the current tree instead, so it keeps running after the
-// bump lands and does not depend on which refs a checkout happens to have.
+// There are two ways to get such a binary and this repository uses both.
+// assignmentcompat_test.go compiles the last commit that folded generation
+// zero, a genuinely older build, which needs that commit in the checkout. This
+// one patches a copy of the current tree instead, so it needs no history.
 //
 // LIMITATION, stated because it cost a review to find. This binary is not a
 // previous build; it is this build with one constant moved. Everything else in

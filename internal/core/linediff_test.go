@@ -237,9 +237,9 @@ func TestLineDiffFallsBackPastTheEditBound(t *testing.T) {
 	b := shared + unrelatedText(2, 1<<20) + "\nshared bottom\n"
 	// Processor time, not the wall clock: a loaded machine makes the diff
 	// wait for a core, which is not the diff's cost (testenv.ProcessCPUTime).
-	started := testenv.ProcessCPUTime()
+	started := testenv.ProcessCPUTime(t)
 	hunks, approximate := LineDiff([]byte(a), []byte(b), -1)
-	if elapsed := testenv.ProcessCPUTime() - started; elapsed > 2*time.Second {
+	if elapsed := testenv.ProcessCPUTime(t) - started; elapsed > 2*time.Second {
 		t.Fatalf("two unrelated 1 MiB texts took %s of processor time", elapsed)
 	}
 	if !approximate || len(hunks) != 1 {

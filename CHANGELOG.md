@@ -440,7 +440,9 @@ versions below.
 - **`workbook move-tasks` is verified only with no relic change set aside.**
   As v0.7.1 did for tasks, `verified` is false when the run parked a relic's
   change, or when a relic is carried only by counting a change parked in this
-  checkout, which the new `relicsAside` counts.
+  checkout, which the new `relicsAside` counts. A relic conflict the run meets
+  is listed as `sync` lists one, in `relicConflict` or as a `Relic conflict:`
+  line, so the output names each relic and where its change is parked.
 
 ### Compatibility across versions
 - **A task with a merged description needs a build with this change to be
