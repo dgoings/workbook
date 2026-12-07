@@ -274,9 +274,9 @@ func nestedUnderA(levels int, leaf string) string {
 func requireQuickCheck(t *testing.T, label string, check func() *RelicSchemaProblem, want string) {
 	t.Helper()
 	// Processor time, not the wall clock (testenv.ProcessCPUTime).
-	start := testenv.ProcessCPUTime()
+	start := testenv.ProcessCPUTime(t)
 	got := problemString(check())
-	if elapsed := testenv.ProcessCPUTime() - start; elapsed > time.Second {
+	if elapsed := testenv.ProcessCPUTime(t) - start; elapsed > time.Second {
 		t.Errorf("%s took %s of processor time", label, elapsed)
 	}
 	if got != want {

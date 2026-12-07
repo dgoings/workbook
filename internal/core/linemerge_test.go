@@ -560,9 +560,9 @@ func TestMergeLinesWorkBudgetIsDeterministic(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// Processor time, not the wall clock (testenv.ProcessCPUTime).
-			started := testenv.ProcessCPUTime()
+			started := testenv.ProcessCPUTime(t)
 			first := MergeLines([]byte(test.ancestor), []byte(test.current), []byte(test.other), RelicLineMergeLimits)
-			elapsed := testenv.ProcessCPUTime() - started
+			elapsed := testenv.ProcessCPUTime(t) - started
 			second := MergeLines([]byte(test.ancestor), []byte(test.current), []byte(test.other), RelicLineMergeLimits)
 			t.Logf("1 MiB merge %s: reason %q, %d bytes, %s", test.name, first.Reason, len(first.Text), elapsed)
 			if first.Reason != test.want {
