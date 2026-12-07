@@ -32,6 +32,13 @@ var findParityKeys = []string{"WB", "ZZ"}
 // strips the comments out of the script it serves.
 func TestBoardFindMatchesCoreMatcher(t *testing.T) {
 	t.Parallel()
+	checkBoardFindMatchesCoreMatcher(t)
+}
+
+// checkBoardFindMatchesCoreMatcher is TestBoardFindMatchesCoreMatcher's body,
+// which TestNodeTestsIgnoreTheMachinesProxyAndNodeSettings also runs.
+func checkBoardFindMatchesCoreMatcher(t *testing.T) {
+	t.Helper()
 	node := requireNode(t)
 	source := boardPage(t)
 	const begin = `"find:begin";`

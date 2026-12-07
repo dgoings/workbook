@@ -21,7 +21,7 @@ func TestBrowserLaunchThatNeverComesUpIsStartedAgain(t *testing.T) {
 	chrome := requireChrome(t)
 	profile := browserProfile(t)
 	var launches atomic.Int32
-	stop, err := startBrowser(profile, 3*time.Second, 2, func(arguments []string) *exec.Cmd {
+	stop, launched, _, err := startBrowser(profile, 3*time.Second, 2, func(arguments []string) *exec.Cmd {
 		if launches.Add(1) == 1 {
 			// Stands in for a Chrome that hangs before writing its port,
 			// after it has left something in the profile.
@@ -36,8 +36,8 @@ func TestBrowserLaunchThatNeverComesUpIsStartedAgain(t *testing.T) {
 		t.Fatalf("the second launch did not bring Chrome up: %v", err)
 	}
 	t.Cleanup(stop)
-	if got := launches.Load(); got != 2 {
-		t.Errorf("Chrome was launched %d times, want 2", got)
+	if got := launches.Load(); got != 2 || launched != 2 {
+		t.Errorf("Chrome was launched %d times and startBrowser counted %d, want 2", got, launched)
 	}
 	if _, err := os.Stat(filepath.Join(profile, "left-behind")); !os.IsNotExist(err) {
 		t.Errorf("the second launch was given the first one's profile: %v", err)
@@ -57,7 +57,7 @@ func TestBrowserLaunchThatNeverComesUpFailsSayingSo(t *testing.T) {
 	var started []*exec.Cmd
 	const deadline = time.Second
 	begun := time.Now()
-	_, err := startBrowser(profile, deadline, 2, func([]string) *exec.Cmd {
+	_, _, _, err := startBrowser(profile, deadline, 2, func([]string) *exec.Cmd {
 		command := browserCommand(node, "-e", "setTimeout(() => {}, 120000)")
 		started = append(started, command)
 		return command
