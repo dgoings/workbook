@@ -361,6 +361,13 @@ func runSetup(ctx context.Context, args []string, cwd string, stdin io.Reader, s
 	if syncErr != nil && core.CategoryOf(syncErr) != core.CategoryConflict {
 		return syncErr
 	}
+	if syncErr == nil && tasksOnly != nil && tasksOnly.MovedFrom != "" {
+		// The repoint is finished once the new place holds the folder's
+		// edits; until then a rerun reports movedFrom again.
+		if err := repository.FinishTasksOnlyRepoint(ctx); err != nil {
+			return err
+		}
+	}
 	var conflicts []core.Conflict
 	var configConflicts []core.ConfigConflict
 	if result.Sync.Result != nil {

@@ -183,7 +183,9 @@ func TestMoveTasksRefusesBranchesUnlessAllowedAndAcceptsAPrefilledCopy(t *testin
 
 // The refs move-tasks writes under refs/workbook/probes/ to tell the two
 // repositories apart are its own: a run removes those an earlier, stopped run
-// left behind along with its own. A destination that refuses to delete refs
+// left behind along with its own, whatever their names sort as against its
+// own: a machine whose clock ran fast draws a name that sorts after every
+// later run's. A destination that refuses to delete refs
 // is refused once, saying so, and a run after that refusal writes no second
 // probe; once deleting is allowed, the next run clears the one left.
 func TestMoveTasksClearsLeftoverProbesAndRefusesOnceWhereDeletingIsForbidden(t *testing.T) {
@@ -227,8 +229,9 @@ func TestMoveTasksClearsLeftoverProbesAndRefusesOnceWhereDeletingIsForbidden(t *
 	}
 
 	// Once deleting is allowed, the next run removes that probe and any other
-	// an earlier run left, here two with names drawn long ago.
-	for _, name := range []string{"01AAAAAAAAAAAAAAAAAAAAAAAA", "01BBBBBBBBBBBBBBBBBBBBBBBB"} {
+	// an earlier run left, here two with names drawn long ago and one drawn
+	// on a machine whose clock ran far ahead.
+	for _, name := range []string{"01AAAAAAAAAAAAAAAAAAAAAAAA", "01BBBBBBBBBBBBBBBBBBBBBBBB", "7ZZZZZZZZZZZZZZZZZZZZZZZZZ"} {
 		cliGit(t, project.seed, "push", "--quiet", "--no-verify", project.tasks, head+":refs/workbook/probes/"+name)
 	}
 	if err := os.Remove(deny); err != nil {

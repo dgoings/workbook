@@ -1136,7 +1136,10 @@ operation identity: an operation already recorded on the history it would be
 replayed onto is skipped whatever its commit, and only a missing one is
 written, once. Identity is checked by content as well as ID: a pack that
 reuses a recorded ID for a different change is refused as corrupt, naming both
-commits, because skipping it would take one value silently. Every publication
+commits, because skipping it would take one value silently. An operation a
+compaction checkpoint summarizes is the exception, matched by ID alone: the
+checkpoint lists only the IDs it replaces, and the content is gone with the
+commits it replaced. Every publication
 also refuses a history that records an operation ID twice, wherever it came
 from. The mark is one commit on the old
 place's identity ref:
