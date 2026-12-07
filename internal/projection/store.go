@@ -53,6 +53,12 @@ func (s repositorySource) ReadTaskHeads(ctx context.Context, config core.Project
 	return s.repository.ReadTaskHeads(ctx, config, heads)
 }
 
+func (s repositorySource) ReadTaskHeadsEach(
+	ctx context.Context, config core.ProjectConfig, heads []gitstore.TaskHead,
+) ([]core.Snapshot, []error, error) {
+	return s.repository.ReadTaskHeadsEach(ctx, config, heads)
+}
+
 func (s repositorySource) ValidateTaskHeadAdvancesWithCompactions(
 	ctx context.Context,
 	config core.ProjectConfig,
@@ -1027,8 +1033,12 @@ func (s *Store) refreshChangedHeads(ctx context.Context, cached map[string]cache
 	for taskID, previous := range cached {
 		expectedHeads[taskID] = previous.head
 	}
-	// A task recorded as damaged is read again only once its ref names
-	// another head, so one damaged task costs a read once, not on every read.
+	// A task recorded as damaged is read again on every refresh, at the same
+	// head too: a missing object can come back, as when the object store is
+	// repaired or a partial clone fetches it, and the task must then come back
+	// without anybody knowing to rebuild. The set is normally empty, so this
+	// costs nothing then, and its tips join the one batch the changed tasks
+	// are read in.
 	recordedDamage, err := s.damagedTaskHeads(ctx)
 	if err != nil {
 		return nil, err
@@ -1038,9 +1048,6 @@ func (s *Store) refreshChangedHeads(ctx context.Context, cached map[string]cache
 	advances := make([]gitstore.HeadAdvance, 0)
 	for _, head := range heads {
 		current[head.TaskID] = head.ObjectID
-		if damagedAt, damaged := recordedDamage[head.TaskID]; damaged && damagedAt == head.ObjectID {
-			continue
-		}
 		previous, found := cached[head.TaskID]
 		if !found || previous.head != head.ObjectID {
 			changed = append(changed, head)
@@ -1081,6 +1088,17 @@ func (s *Store) refreshChangedHeads(ctx context.Context, cached map[string]cache
 	readHeads, snapshots, damaged, err := s.readHealthyHeads(ctx, changed)
 	if err != nil {
 		return nil, err
+	}
+	// A task still damaged at the head and for the reason already recorded
+	// is left as it is, so a refresh over unchanged damage writes nothing.
+	newlyDamaged := damaged[:0:0]
+	for _, task := range damaged {
+		if recorded, found := recordedDamage[task.TaskID]; !found || recorded != task {
+			newlyDamaged = append(newlyDamaged, task)
+		}
+	}
+	if len(newlyDamaged) == 0 && len(readHeads) == 0 && len(cleared) == 0 {
+		return nil, nil
 	}
 	if len(damaged) > 0 && len(advances) > 0 {
 		set := make(map[string]bool, len(damaged))
@@ -1123,7 +1141,7 @@ func (s *Store) refreshChangedHeads(ctx context.Context, cached map[string]cache
 			return nil, err
 		}
 	}
-	return s.applyChanges(ctx, expectedHeads, snapshots, chains, damaged, cleared)
+	return s.applyChanges(ctx, expectedHeads, snapshots, chains, newlyDamaged, cleared)
 }
 
 // readOperationChains walks every changed task from the head the projection

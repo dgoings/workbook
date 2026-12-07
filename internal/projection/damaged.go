@@ -81,17 +81,15 @@ func (s *Store) queryDamagedTasks(ctx context.Context) ([]DamagedTask, error) {
 	return damaged, nil
 }
 
-// damagedTaskHeads returns the head each task recorded as damaged was
-// damaged at, by task ID. A refresh does not read such a task again until its
-// ref names another head.
-func (s *Store) damagedTaskHeads(ctx context.Context) (map[string]string, error) {
+// damagedTaskHeads returns the tasks the cache holds as damaged, by task ID.
+func (s *Store) damagedTaskHeads(ctx context.Context) (map[string]DamagedTask, error) {
 	damaged, err := s.queryDamagedTasks(ctx)
 	if err != nil {
 		return nil, err
 	}
-	heads := make(map[string]string, len(damaged))
+	heads := make(map[string]DamagedTask, len(damaged))
 	for _, task := range damaged {
-		heads[task.TaskID] = task.Head
+		heads[task.TaskID] = task
 	}
 	return heads, nil
 }
@@ -120,17 +118,52 @@ func singleLineReason(reason string) string {
 	return strings.Join(strings.Fields(reason), " ")
 }
 
+// eachTipReader is a source that reads a batch of tips to the end, with
+// each task's failure in place of its snapshot. The repository is one; a
+// source that is not is read by readHealthyHeads' fallback.
+type eachTipReader interface {
+	ReadTaskHeadsEach(context.Context, core.ProjectConfig, []gitstore.TaskHead) ([]core.Snapshot, []error, error)
+}
+
 // readHealthyHeads reads the tips of heads, setting aside each task whose tip
 // cannot be read as damaged rather than failing the whole read. The heads it
 // returns are the ones it read, in order, each paired with its snapshot.
 //
-// The batch is read whole first, which is the one read a checkout with no
-// damage makes. A read that fails on one task is read again without it, so k
-// damaged tasks cost k more batches.
+// A source that reads each tip to the end does it in one batch however many
+// are damaged. Any other source is read whole and, when the read fails on one
+// task, read again without it.
 func (s *Store) readHealthyHeads(
 	ctx context.Context,
 	heads []gitstore.TaskHead,
 ) ([]gitstore.TaskHead, []core.Snapshot, []DamagedTask, error) {
+	if len(heads) == 0 {
+		return nil, nil, nil, nil
+	}
+	if each, ok := s.source.(eachTipReader); ok {
+		snapshots, failures, err := each.ReadTaskHeadsEach(ctx, s.config, heads)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if len(snapshots) != len(heads) || len(failures) != len(heads) {
+			return nil, nil, nil, core.Errorf(core.CategoryCorruptData,
+				"task head batch returned %d snapshots, want %d", len(snapshots), len(heads))
+		}
+		var healthy []gitstore.TaskHead
+		var read []core.Snapshot
+		var damaged []DamagedTask
+		for i, head := range heads {
+			if failures[i] != nil {
+				damaged = append(damaged, DamagedTask{TaskID: head.TaskID, Head: head.ObjectID, Reason: failures[i].Error()})
+				continue
+			}
+			if err := validateReadSnapshot(head, snapshots[i]); err != nil {
+				return nil, nil, nil, err
+			}
+			healthy = append(healthy, head)
+			read = append(read, snapshots[i])
+		}
+		return healthy, read, damaged, nil
+	}
 	remaining := heads
 	var damaged []DamagedTask
 	for {

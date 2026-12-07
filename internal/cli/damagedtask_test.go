@@ -3,6 +3,7 @@ package cli
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -198,4 +199,102 @@ func TestARepairedTaskIsListedAgain(t *testing.T) {
 	if len(listed.Warnings) != 0 || !strings.Contains(string(listed.Data), damaged.ID) || !strings.Contains(string(listed.Data), healthy.ID) {
 		t.Fatalf("list after repair = %s, warnings %+v", listed.Data, listed.Warnings)
 	}
+}
+
+// looseObjectPath is where a loose object is stored, failing the test when
+// the object is not loose.
+func looseObjectPath(t *testing.T, repository, objectID string) string {
+	t.Helper()
+	objects := gitOutput(t, repository, "rev-parse", "--git-path", "objects")
+	if !filepath.IsAbs(objects) {
+		objects = filepath.Join(repository, objects)
+	}
+	path := filepath.Join(objects, objectID[:2], objectID[2:])
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("object %s is not loose: %v", objectID, err)
+	}
+	return path
+}
+
+// A task whose tip is missing an object is damaged; once the object is put
+// back, at the same tip, the next list and next return it with no warning
+// and no rebuild. The damage is recorded when the tip is read: by workbook
+// rebuild, and by the rebuild a deleted cache gets.
+func TestATaskWhoseMissingObjectReturnsIsListedAgain(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"rebuild", "cache deleted"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			repository := initializedRepository(t)
+			healthy := cliCreateTaskWithStatus(t, repository, "Healthy task", "ready")
+			damaged := cliCreateTaskWithStatus(t, repository, "Damaged task", "ready")
+			if code, _, stderr := run(t, repository, "list"); code != 0 {
+				t.Fatalf("list = %d, %q", code, stderr)
+			}
+			state := gitOutput(t, repository, "rev-parse", "refs/workbook/tasks/"+damaged.ID+":state.json")
+			path := looseObjectPath(t, repository, state)
+			aside := filepath.Join(t.TempDir(), "object")
+			if err := os.Rename(path, aside); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "rebuild" {
+				if code, _, stderr := run(t, repository, "rebuild"); code != 0 {
+					t.Fatalf("rebuild = %d, %q", code, stderr)
+				}
+			} else if err := os.Remove(relicCachePath(t, repository)); err != nil {
+				t.Fatal(err)
+			}
+			for _, command := range [][]string{{"list", "--json"}, {"next", "--limit", "5", "--no-sync", "--json"}} {
+				code, stdout, stderr := run(t, repository, command...)
+				if code != 0 {
+					t.Fatalf("%s = %d, %q", strings.Join(command, " "), code, stderr)
+				}
+				answered := decodeWarned(t, command[0], stdout)
+				if strings.Contains(string(answered.Data), damaged.ID) || !strings.Contains(string(answered.Data), healthy.ID) {
+					t.Fatalf("%s with the object missing = %s", strings.Join(command, " "), answered.Data)
+				}
+				requireDamageWarning(t, strings.Join(command, " "), answered.Warnings, damaged.ID)
+			}
+
+			if err := os.Rename(aside, path); err != nil {
+				t.Fatal(err)
+			}
+			for _, command := range [][]string{{"list", "--json"}, {"next", "--limit", "5", "--no-sync", "--json"}} {
+				code, stdout, stderr := run(t, repository, command...)
+				if code != 0 {
+					t.Fatalf("%s after the object returned = %d, %q", strings.Join(command, " "), code, stderr)
+				}
+				answered := decodeWarned(t, command[0], stdout)
+				if len(answered.Warnings) != 0 || !strings.Contains(string(answered.Data), damaged.ID) ||
+					!strings.Contains(string(answered.Data), healthy.ID) {
+					t.Fatalf("%s after the object returned = %s, warnings %+v; want both tasks and no warning",
+						strings.Join(command, " "), answered.Data, answered.Warnings)
+				}
+			}
+		})
+	}
+}
+
+// next --claim with a damaged task present claims a healthy task and warns.
+func TestNextClaimBesideADamagedTask(t *testing.T) {
+	t.Parallel()
+	repository := initializedRepository(t)
+	healthy := cliCreateTaskWithStatus(t, repository, "Healthy task", "ready")
+	damaged := cliCreateTaskWithStatus(t, repository, "Damaged task", "ready")
+	damageTaskRef(t, repository, damaged.ID)
+	code, stdout, stderr := run(t, repository, "next", "--claim", "--no-sync", "--json")
+	if code != 0 {
+		t.Fatalf("next --claim = %d, %q", code, stderr)
+	}
+	var result struct {
+		Data     core.Task      `json:"data"`
+		Warnings []core.Warning `json:"warnings"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("next --claim --json: %v\n%s", err, stdout)
+	}
+	if result.Data.ID != healthy.ID || len(result.Data.Assignments) == 0 {
+		t.Fatalf("next --claim = %s, want %s assigned", stdout, healthy.ID)
+	}
+	requireDamageWarning(t, "next --claim", result.Warnings, damaged.ID)
 }

@@ -380,6 +380,13 @@ func (s cancellingTaskSource) ReadTaskHeads(ctx context.Context, config core.Pro
 	return nil, ctx.Err()
 }
 
+// ReadTaskHeadsEach cancels too: a rebuild reads tips through it when the
+// source has it.
+func (s cancellingTaskSource) ReadTaskHeadsEach(ctx context.Context, config core.ProjectConfig, heads []gitstore.TaskHead) ([]core.Snapshot, []error, error) {
+	s.cancel()
+	return nil, nil, ctx.Err()
+}
+
 func TestCancelledRelicReadIsNotAnsweredFromGit(t *testing.T) {
 	t.Parallel()
 	repository, config := initializeWorkbook(t)

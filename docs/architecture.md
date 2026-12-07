@@ -2258,15 +2258,21 @@ documents rewritten by something other than Workbook — does not stop a rebuild
 or a refresh. Its tip is set aside as damaged: a `damaged_tasks` table records
 the task ID, the head its ref named and the reason, and the task has no row in
 the task tables. Every other task is projected beside it. A tip batch that
-fails on one task is read again without that task, so a checkout with no damage
-reads one batch as before and one with k damaged tasks reads k more. Only an
+fails on one task does not stop: each task's tip is read to the end of the
+one batch, with its own failure in place of its snapshot, so damage costs no
+extra batch. Only an
 unreadable tip is damage. A refresh that finds a readable tip whose head
 advance it cannot prove, such as one whose projected head Git pruned or whose
 history generation changed without a proven compaction, still fails and says
 to run `workbook rebuild`, as before: that is the cache's state, not the
-task's, and a rebuild reads tips alone. A refresh reads a damaged task again
-only when its ref names another head; a task that then reads cleanly, or is
-written, loses its record, and so does a damaged task whose ref is gone.
+task's, and a rebuild reads tips alone. Every refresh reads each recorded
+damaged task's tip again, in the same batch as the changed tasks, at its old
+head too: a missing object can come back, from a repaired object store or a
+partial clone's later fetch, and the task then returns to the index on the next
+read with no rebuild. The set is normally empty, so a checkout with no damage
+reads nothing more, and a refresh that finds the same damage writes nothing. A
+task that reads cleanly, or is written, loses its record, and so does a
+damaged task whose ref is gone.
 Schema version 18 added the table.
 
 ```text

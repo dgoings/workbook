@@ -8284,9 +8284,10 @@ Workbook rewrites its ref or its stored documents, for example with
 it. One damaged task does not stop the reads of the others.
 
 The local index holds every other task and records the damaged one, with the
-head its ref named and why it could not be read. It reads that task again only
-when its ref moves, so putting the ref back, or fetching a sound copy, makes the
-task readable again on the next read, and the warning goes.
+head its ref named and why it could not be read. Every read that lists the
+tasks reads the damaged task's tip again, so once it can be read — the ref put
+back, a sound copy fetched, or a missing object restored — the next such read
+lists it, and the warning goes, with no `workbook rebuild`.
 
 These commands carry on without the damaged task, and warn:
 
