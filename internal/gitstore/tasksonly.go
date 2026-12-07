@@ -166,9 +166,15 @@ func PrepareTasksOnlyFolder(ctx context.Context, dir, remoteURL, key string) (Ta
 				if err != nil {
 					return folder, err
 				}
+				// A place the markers lead through stands for the place
+				// they end at: a command printed before a later move names
+				// a place the tasks have since left, and pointing the
+				// folder there would need a second setup.
 				for _, place := range places {
 					if place == remoteURL {
 						folder.MovedFrom = current
+						remoteURL = places[len(places)-1]
+						folder.Remote = remoteURL
 						current = remoteURL
 						break
 					}
@@ -263,6 +269,8 @@ func PrepareTasksOnlyFolder(ctx context.Context, dir, remoteURL, key string) (Ta
 // It is what lets setup repoint a folder on a place the tasks moved away from
 // at a place they moved to, and only there: each address is one a marker
 // names, so a folder is never pointed by this at a repository nobody chose.
+// Setup given any of them points the folder at the last, so a command printed
+// before a later move still takes the folder to where the tasks are now.
 // Repointing changes the one setting remote.origin.url. The folder's own task
 // refs, which hold every edit it saved, are not touched, and the
 // synchronization setup runs next publishes those the new place lacks.

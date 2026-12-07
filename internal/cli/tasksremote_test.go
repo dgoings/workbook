@@ -840,7 +840,11 @@ func TestTasksRemoteTasksOnlyBoardOnTheOldPlaceIsRepointedWithWhatItSaved(t *tes
 		t.Fatalf("refusal %q does not say to run it in this folder", stderr)
 	}
 
-	elsewhere := newBareRepository(t, testrepo.FormatSHA1)
+	// A copy of the same project that the marker does not name: everything
+	// setup asks of it, the identity and object format included, answers as
+	// the tasks repository does, so only the marker's address refuses it.
+	elsewhere := filepath.Join(t.TempDir(), "copy.git")
+	cliGit(t, t.TempDir(), "clone", "--quiet", "--mirror", project.tasks, elsewhere)
 	if code, stdout, stderr := run(t, folder, "setup", "--tasks-only", elsewhere); code != 5 {
 		t.Fatalf("setup --tasks-only with an address the marker does not name = (%d, %q, %q), want 5", code, stdout, stderr)
 	}
@@ -898,6 +902,56 @@ func TestTasksRemoteTasksOnlyBoardOnTheOldPlaceIsRepointedWithWhatItSaved(t *tes
 	requireFreshCloneValidates(t, project.tasks)
 	if after := repositoryState(t, project.code); after != afterMove {
 		t.Fatalf("repointing wrote to the old place:\nbefore %s\nafter  %s", afterMove, after)
+	}
+}
+
+// A tasks-only folder on origin that was told, after the first move, to run
+// setup --tasks-only with the tasks repository's address, and runs it only
+// after a second move, is pointed at the place the tasks are now, not at the
+// tasks repository the markers lead through: one setup is enough.
+func TestTasksRemoteTasksOnlyFolderTwoMovesBehindNeedsOneSetup(t *testing.T) {
+	t.Parallel()
+	project := codeProject(t, testrepo.FormatSHA1)
+	folder := t.TempDir()
+	if code, stdout, stderr := run(t, folder, "setup", "--tasks-only", project.code); code != 0 {
+		t.Fatalf("setup --tasks-only before the moves = (%d, %q, %q)", code, stdout, stderr)
+	}
+	project.moveTasks(t)
+	code, _, stderr := run(t, folder, "fetch", "--json")
+	if code != 3 {
+		t.Fatalf("fetch after the first move = %d, want 3; stderr = %q", code, stderr)
+	}
+	told := requireTasksRemoteRefusal(t, stderr, core.CategoryNotInitialized, core.TasksRemoteMoved).Command
+	if told != "workbook setup --tasks-only "+project.tasks {
+		t.Fatalf("refusal command after the first move = %q", told)
+	}
+	third := newBareRepository(t, testrepo.FormatSHA1)
+	if code, stdout, stderr := run(t, project.seed, "config", "set", "tasks-remote", "third", "--url", third); code != 0 {
+		t.Fatalf("config set tasks-remote third = (%d, %q, %q)", code, stdout, stderr)
+	}
+	moveTasksJSON(t, project.seed)
+
+	code, stdout, stderr := run(t, folder, append(strings.Fields(strings.TrimPrefix(told, "workbook ")), "--json")...)
+	if code != 0 {
+		t.Fatalf("%s after the second move = (%d, %q, %q)", told, code, stdout, stderr)
+	}
+	var setup struct {
+		TasksOnly struct {
+			Remote    string `json:"remote"`
+			MovedFrom string `json:"movedFrom"`
+		} `json:"tasksOnly"`
+	}
+	if err := json.Unmarshal(assertJSONResult(t, stdout, "setup").Data, &setup); err != nil {
+		t.Fatal(err)
+	}
+	if setup.TasksOnly.Remote != third || setup.TasksOnly.MovedFrom != project.code {
+		t.Fatalf("setup tasksOnly = %+v, want repointed from %s to %s", setup.TasksOnly, project.code, third)
+	}
+	if got := strings.TrimSpace(cliGitOutput(t, folder, "config", "remote.origin.url")); got != third {
+		t.Fatalf("origin after setup = %q, want %q", got, third)
+	}
+	if code, stdout, stderr := run(t, folder, "fetch"); code != 0 {
+		t.Fatalf("fetch after the one setup = (%d, %q, %q)", code, stdout, stderr)
 	}
 }
 

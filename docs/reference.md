@@ -223,8 +223,10 @@ was set up. Setup accepts that address without the `git config` step, because
 the markers name it: it reads the folder's own place (fetching the folder's
 origin identity ref first, when it can) and follows each marker by the address
 it records, accepting any address on the way, so a folder can also be pointed
-at a place it was on before and the tasks have come back to. It points `origin`
-at the new address, reads the tasks from there and publishes the edits saved in
+at a place it was on before and the tasks have come back to. Whichever of those
+addresses it is given, it points `origin` at the last place the markers lead
+to, so a command printed before a later move still needs only one run; it
+reads the tasks from there and publishes the edits saved in
 the folder that the old place refused. Nothing is lost and the command is safe
 to run again. Any address the markers do not name is still refused as a
 different remote, and the `git config` step above is the way to insist on one. The result's `tasksOnly` object gains `movedFrom`, the old
