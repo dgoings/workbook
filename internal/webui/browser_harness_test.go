@@ -98,6 +98,11 @@ type browserPage struct {
 	// after Setup and Keys and before Script, so Script reads what a reader
 	// coming back to the board finds.
 	Reload bool
+	// Typing gives the page's scripts the keyboard half of touchInput on a
+	// desktop page: touchInput({ text }), touchInput({ key: "Enter" }) and
+	// touchInput({ compose }), with no touch emulation and no phone viewport.
+	// A phone page has it already.
+	Typing bool
 	// Manifest asks the browser for the page's web manifest before Script
 	// runs, the way it does when a reader adds the page to a home screen, and
 	// answers what it found beside the script's own result: the result is
@@ -202,6 +207,7 @@ func driveBrowser(node, chrome, profile, base string, page browserPage, deadline
 		"beforeLoad": page.BeforeLoad,
 		"reload":     page.Reload,
 		"manifest":   page.Manifest,
+		"typing":     page.Typing,
 	})
 	if err != nil {
 		return nil, err
@@ -277,7 +283,10 @@ const request = JSON.parse(process.env.WORKBOOK_BROWSER_REQUEST);
 // touchInput({ x, y, dx, dy, steps }) strokes from there by dx, dy, after
 // holding still for press milliseconds when one is given,
 // touchInput({ text }) types into the focused control as a phone's keyboard
-// does, and touchInput({ key: "Enter" }) presses its Enter key. Each resolves
+// does, touchInput({ compose }) sets the text an input method is still
+// composing in the focused control, the way a Japanese or Chinese keyboard
+// shows a word before it is committed (a later { text } commits it), and
+// touchInput({ key: "Enter" }) presses its Enter key. Each resolves
 // once the browser has taken every event of the gesture.
 const phoneInput = ` + "`" + `
 (() => {
@@ -352,6 +361,12 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
         await send("Input.insertText", { text: request.text });
         throw null;
       }
+      if (typeof request.compose === "string") {
+        await send("Input.imeSetComposition", {
+          text: request.compose, selectionStart: request.compose.length, selectionEnd: request.compose.length
+        });
+        throw null;
+      }
       if (request.key === "Enter") {
         const enter = { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
         await send("Input.dispatchKeyEvent", Object.assign({ type: "keyDown", text: "\r" }, enter));
@@ -386,6 +401,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
       userAgent: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
       platform: "Linux armv8l"
     });
+  }
+  if (request.phone || request.typing) {
     await send("Runtime.enable");
     await send("Runtime.addBinding", { name: "__workbookTouch" });
     await send("Page.addScriptToEvaluateOnNewDocument", { source: phoneInput });
