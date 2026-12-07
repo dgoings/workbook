@@ -792,7 +792,7 @@ from source and the repository at its defaults, twelve processes each pushing
 
 | Git on the server | Remotes left with a ref on a missing commit |
 | --- | --- |
-| 2.54.0 | 7 of 7 runs, each with 1 to 3 refs on a missing commit, and other refs built on a lost commit missing it below their tip |
+| 2.54.0 | 4 of 4 runs, each with 1 to 3 refs on a missing commit, and other refs built on a lost commit missing it below their tip |
 | 2.54.0, `maintenance.autoDetach` and `gc.autoDetach` false | 0 of 3 |
 | 2.56.1 (the fix), with 2.54's repack threshold `maintenance.geometric-repack.auto=100` | 0 of 3 |
 | 2.47.3 (gc strategy) | 0 of 3 |
