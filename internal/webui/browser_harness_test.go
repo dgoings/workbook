@@ -506,7 +506,10 @@ const request = JSON.parse(process.env.WORKBOOK_BROWSER_REQUEST);
 // does, touchInput({ compose }) sets the text an input method is still
 // composing in the focused control, the way a Japanese or Chinese keyboard
 // shows a word before it is committed (a later { text } commits it), and
-// touchInput({ key: "Enter" }) presses its Enter key. Each resolves
+// touchInput({ key: "Enter" }) presses its Enter key, and
+// touchInput({ viewport: { width, height } }) resizes the phone's screen
+// without reloading the page, as a browser that hands an on-screen keyboard's
+// height out of the layout does when the keyboard opens. Each resolves
 // once the browser has taken every event of the gesture.
 const phoneInput = ` + "`" + `
 (() => {
@@ -591,6 +594,10 @@ const step = (name) => process.stderr.write("step: " + name + "\n");
         await send("Input.imeSetComposition", {
           text: request.compose, selectionStart: request.compose.length, selectionEnd: request.compose.length
         });
+        throw null;
+      }
+      if (request.viewport) {
+        await send("Emulation.setDeviceMetricsOverride", { width: request.viewport.width, height: request.viewport.height, deviceScaleFactor: 3, mobile: true });
         throw null;
       }
       if (request.key === "Enter") {

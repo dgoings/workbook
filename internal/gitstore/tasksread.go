@@ -78,11 +78,7 @@ func (r *Repository) fetchTracking(ctx context.Context, config core.ProjectConfi
 	if err != nil {
 		return failedSyncPhase(result, "fetch failed before completion", err)
 	}
-	canonicalRefs, _, err := r.listOwnedTaskRefs(ctx, config, taskRefPrefix)
-	if err != nil {
-		return failedSyncPhase(result, "fetch failed before completion", err)
-	}
-	trackingRefs, ignored, err := r.listOwnedTaskRefs(ctx, config, prefix)
+	canonicalRefs, trackingRefs, ignored, err := r.listCanonicalAndTrackingTaskRefs(ctx, config, prefix)
 	if err != nil {
 		return failedSyncPhase(result, "fetch failed before completion", err)
 	}

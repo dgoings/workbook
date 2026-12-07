@@ -728,13 +728,13 @@ func (session *taskSession) publicationRefusal() error {
 // refreshed only the statuses would author against priorities the fetch had
 // already superseded, which is the same bug in the half nobody was looking at.
 //
-// It costs one ref enumeration: LoadVocabularyState skips the repository's
-// vocabulary memo on purpose, because that memo records no head, and memoizes
-// the decode instead, keyed on the tip it decoded. A command that reaches here
-// has just run a fetch, so one local `for-each-ref` beside a network round trip
-// is not the expensive part of this path.
+// It usually costs no Git process. The fetch reads the ledger after its
+// configuration stage, and a command that did not fetch is still looking at the
+// ledger it opened with, so ReloadVocabularyState answers from that last read
+// unless something in this process has moved or fetched the ledger since it
+// began, and enumerates the ledger again only then.
 func (session *taskSession) refreshConfiguration(ctx context.Context) error {
-	state, err := session.repository.LoadVocabularyState(ctx, session.config)
+	state, err := session.repository.ReloadVocabularyState(ctx, session.config)
 	if err != nil {
 		return err
 	}
