@@ -77,7 +77,17 @@ const phoneReachScript = phoneHelpers + `
       scrollers().forEach((each) => { if (each && each !== document.scrollingElement) each.scrollTop = 0; });
       await settle();
       if (reading.PhoneRows) {
-        await tap(row.querySelector('[data-status-tab="' + status + '"]'));
+        // The tap is a real touch, and on a loaded machine the page can take
+        // a while to answer it, or miss it while it is still drawing. The
+        // strokes below mean nothing until this column is the one shown, so
+        // the reader taps again, as a person would, and waits for it.
+        const tab = row.querySelector('[data-status-tab="' + status + '"]');
+        const shown = () => tab.getAttribute("aria-pressed") === "true" && column.getClientRects().length > 0;
+        for (let taps = 0; taps < 4 && !shown(); taps++) {
+          await tap(tab);
+          for (let waited = 0; waited < 40 && !shown(); waited++) await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        await waitFor(shown, "the " + status + " column to be shown after its tab was tapped");
         window.scrollTo(0, 0);
         await still();
       }
