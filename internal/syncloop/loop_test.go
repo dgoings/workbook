@@ -308,6 +308,71 @@ func TestAcknowledgementRemovesOneConflict(t *testing.T) {
 	}
 }
 
+// A comment-removed report is held apart from the conflicts: a stopping
+// conflict on the same task neither hides it nor is hidden by it, it survives
+// the task moving on, a second drop on the task is folded into it, and
+// acknowledging it leaves the conflict in place.
+func TestWatcherKeepsADroppedEditReportBesideAConflict(t *testing.T) {
+	const taskID = "WB-01K0M6B8A4FTT8C39MXXYTW7D1"
+	dropped := func(operation, body string) core.Conflict {
+		return core.Conflict{TaskID: taskID, Type: core.ConflictCommentRemoved, CommentRemoved: &core.CommentRemovedConflict{
+			ParkedRef: "refs/workbook/reconciled/" + taskID + "/0",
+			Edits:     []core.DroppedCommentEdit{{CommentID: "C", OperationID: operation, Body: body}},
+		}}
+	}
+	syncer := &fakeSyncer{
+		origin: true,
+		heads:  map[string]string{taskID: "head-1"},
+		conflicts: []core.Conflict{
+			dropped("O1", "first text"),
+			{TaskID: taskID, Type: core.ConflictDescription, Description: &core.DescriptionConflict{}},
+		},
+	}
+	directory, output := startWatcher(t, syncer, func(options *Options) {
+		options.Interval = time.Hour
+		options.Quiet = 10 * time.Millisecond
+	})
+	waitForOutput(t, output, ReadyPrefix)
+	waitForOutput(t, output, "comment edit dropped on "+taskID)
+	waitForOutput(t, output, "conflict on "+taskID)
+
+	status := readStatus(t, directory)
+	if len(status.Conflicts) != 1 || status.Conflicts[0].Type != core.ConflictDescription {
+		t.Fatalf("conflicts = %#v, want the description conflict", status.Conflicts)
+	}
+	if len(status.Notices) != 1 || status.Notices[0].Type != core.ConflictCommentRemoved {
+		t.Fatalf("notices = %#v, want the dropped edit", status.Notices)
+	}
+
+	syncer.setConflicts([]core.Conflict{dropped("O2", "second text")})
+	syncer.setHead(taskID, "head-2")
+	nudge(t, directory)
+	waitForSyncs(t, syncer, 2)
+	status = readStatus(t, directory)
+	if len(status.Conflicts) != 0 {
+		t.Fatalf("conflicts after the head moved = %#v, want none", status.Conflicts)
+	}
+	if len(status.Notices) != 1 || len(status.Notices[0].CommentRemoved.Edits) != 2 {
+		t.Fatalf("notices after a second drop = %#v, want both edits in one report", status.Notices)
+	}
+
+	syncer.setConflicts([]core.Conflict{{TaskID: taskID, Type: core.ConflictTombstone, Tombstone: &core.TombstoneConflict{}}})
+	nudge(t, directory)
+	waitForSyncs(t, syncer, 3)
+	client, err := Dial(directory, probeDeadline)
+	if err != nil {
+		t.Fatalf("Dial() error = %v", err)
+	}
+	if err := client.AcknowledgeNotice(taskID); err != nil {
+		t.Fatalf("AcknowledgeNotice() error = %v", err)
+	}
+	client.Close()
+	status = readStatus(t, directory)
+	if len(status.Notices) != 0 || len(status.Conflicts) != 1 || status.Conflicts[0].Type != core.ConflictTombstone {
+		t.Fatalf("after acknowledging the notice: conflicts %#v, notices %#v", status.Conflicts, status.Notices)
+	}
+}
+
 // A conflict occurs with nobody at the keyboard and vanishes from Git on the
 // next fetch, so the watcher's terminal is the only place it is ever observable.
 func TestWatcherReportsEachConflictToItsTerminalOnce(t *testing.T) {

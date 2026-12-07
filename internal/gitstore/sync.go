@@ -880,8 +880,7 @@ func (r *Repository) fetch(
 		})
 		plannedOutcomes[outcome.TaskID] = reconciledSyncOutcome(outcome)
 		// A dropped comment edit is listed ahead of a conflict that stopped
-		// the same task, so a consumer that keeps one entry per task, such as
-		// the watcher, keeps the one that stopped replay.
+		// the same task, in the order replay met them.
 		if outcome.Dropped != nil {
 			result.Conflicts = append(result.Conflicts, *outcome.Dropped)
 		}
@@ -939,8 +938,10 @@ func (r *Repository) fetch(
 				"upgrade workbook to replay the local changes onto them",
 			newerReconciled)
 	}
-	if len(result.Conflicts) > 0 {
-		return state, result, core.ConflictError(result.Conflicts)
+	// A comment-removed report stays in the list but is not a failure: the
+	// replay it describes completed (see core.Conflict.StopsReplay).
+	if stopping := core.StoppingConflicts(result.Conflicts); len(stopping) > 0 {
+		return state, result, core.ConflictError(stopping)
 	}
 	// The configuration stage's failure is reported last, after every task has
 	// been fetched, replayed and recorded. That ordering is the decision: the

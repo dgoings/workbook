@@ -71,6 +71,13 @@ func (c *Client) Acknowledge(taskID string) error {
 	return err
 }
 
+// AcknowledgeNotice reports that the task's held notice reached a caller, so
+// the watcher stops holding it. It leaves a conflict on the same task alone.
+func (c *Client) AcknowledgeNotice(taskID string) error {
+	_, err := c.exchange(request{Ack: &ackRequest{TaskID: taskID, Notice: true}})
+	return err
+}
+
 func (c *Client) Close() error {
 	return c.conn.Close()
 }

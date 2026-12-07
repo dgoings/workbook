@@ -167,6 +167,11 @@ func (r *Repository) reconcileDivergentTasks(
 			held:         held[index],
 			remote:       core.ConflictRemote(r.remote()),
 		}
+		localPacks := make([]core.OperationPack, 0, len(read)-1)
+		for _, tip := range read[1:] {
+			localPacks = append(localPacks, tip.Snapshot.Operation)
+		}
+		replay.ownRemovals = localCommentRemovals(localPacks)
 		for _, tip := range read[1:] {
 			done, err := replay.next(ctx, r, tip.Snapshot)
 			if err != nil {
@@ -321,6 +326,10 @@ type taskReplay struct {
 	// by an edit), so they are collected here to be reported rather than
 	// counted as already applied.
 	dropped []core.DroppedCommentEdit
+	// ownRemovals names the comments the local packs being replayed remove.
+	// An edit of one of them is not reported when a removal on the other side
+	// drops it: this clone removed the comment too.
+	ownRemovals map[string]struct{}
 }
 
 // next replays one local operation pack. It reports done when replay must stop,
@@ -358,14 +367,35 @@ func (replay *taskReplay) next(ctx context.Context, r *Repository, local core.Sn
 		replay.skipped++
 		return false, nil
 	}
-	dropped := droppedCommentEdits(replay.parent.State.Task, local.Head, local.Operation)
-	replay.dropped = append(replay.dropped, dropped...)
-
 	// Only the logical clock, and across a compaction the generation, are
 	// rewritten. Actor, wall time, and operation ULIDs are the record of what
 	// someone actually did, and rewriting them would make the replayed history
 	// a different claim than the original.
 	pack := local.Operation
+
+	// An edit of a comment the fetched history removed is dropped by the fold
+	// whatever happens here, so it is left out of the replayed pack rather
+	// than written into shared history beside the operations that do apply:
+	// its text would otherwise be published by a command whose report says it
+	// is kept only on this clone, and the set-aside reader would count the
+	// pack as replayed and let the parked ref holding the text be pruned. The
+	// rest of the pack replays under its own operation IDs; the left-out
+	// operation stays on the parked tip. Across a compaction every pack is
+	// recorded whole (see generation), so nothing is left out there.
+	var dropped []core.DroppedCommentEdit
+	if replay.generation == "" {
+		dropped = droppedCommentEdits(replay.parent.State.Task, local.Head, local.Operation, replay.ownRemovals)
+		replay.dropped = append(replay.dropped, dropped...)
+		pack.Operations = withoutLostCommentEdits(replay.parent.State.Task, local.Operation.Operations)
+		if len(pack.Operations) == 0 {
+			// A pack that only edited removed comments is reported through
+			// dropped, not as already applied upstream.
+			if len(dropped) == 0 {
+				replay.skipped++
+			}
+			return false, nil
+		}
+	}
 	pack.LogicalClock = replay.parent.State.LogicalClock + 1
 	if replay.generation != "" {
 		pack.HistoryGeneration = replay.generation
@@ -416,9 +446,13 @@ func (replay *taskReplay) next(ctx context.Context, r *Repository, local core.Sn
 }
 
 // droppedCommentEdits returns the comment edits in pack that the fold will drop
-// because task no longer holds their comment: the history being replayed onto
-// removed it. An edit of a comment the same pack adds is not one of them.
-func droppedCommentEdits(task core.TaskData, commit string, pack core.OperationPack) []core.DroppedCommentEdit {
+// because task no longer holds their comment, and that are worth reporting: the
+// history being replayed onto removed the comment. An edit of a comment the
+// same pack adds is not one of them, and neither is an edit of a comment named
+// in ownRemovals, the comments this clone's own local operations removed: the
+// edit's author, or someone on the same clone after them, removed it too, so
+// nothing was lost that anybody still wanted.
+func droppedCommentEdits(task core.TaskData, commit string, pack core.OperationPack, ownRemovals map[string]struct{}) []core.DroppedCommentEdit {
 	var dropped []core.DroppedCommentEdit
 	added := make(map[string]struct{})
 	for _, operation := range pack.Operations {
@@ -426,7 +460,10 @@ func droppedCommentEdits(task core.TaskData, commit string, pack core.OperationP
 		case core.OperationCommentAdd:
 			added[operation.ID] = struct{}{}
 		case core.OperationCommentEdit:
-			if _, found := added[operation.CommentID]; found || holdsComment(task, operation.CommentID) {
+			if !lostCommentEdit(task, added, operation) {
+				continue
+			}
+			if _, removed := ownRemovals[operation.CommentID]; removed {
 				continue
 			}
 			dropped = append(dropped, core.DroppedCommentEdit{
@@ -438,6 +475,48 @@ func droppedCommentEdits(task core.TaskData, commit string, pack core.OperationP
 		}
 	}
 	return dropped
+}
+
+// lostCommentEdit reports a comment edit the fold drops when applied to task:
+// task does not hold its comment and the pack did not add it earlier (added).
+func lostCommentEdit(task core.TaskData, added map[string]struct{}, operation core.Operation) bool {
+	if operation.Type != core.OperationCommentEdit {
+		return false
+	}
+	if _, found := added[operation.CommentID]; found {
+		return false
+	}
+	return !holdsComment(task, operation.CommentID)
+}
+
+// withoutLostCommentEdits returns operations without the comment edits the
+// fold would drop on task, as a new slice.
+func withoutLostCommentEdits(task core.TaskData, operations []core.Operation) []core.Operation {
+	kept := make([]core.Operation, 0, len(operations))
+	added := make(map[string]struct{})
+	for _, operation := range operations {
+		if operation.Type == core.OperationCommentAdd {
+			added[operation.ID] = struct{}{}
+		}
+		if lostCommentEdit(task, added, operation) {
+			continue
+		}
+		kept = append(kept, operation)
+	}
+	return kept
+}
+
+// localCommentRemovals returns the comments the given local packs remove.
+func localCommentRemovals(packs []core.OperationPack) map[string]struct{} {
+	removed := make(map[string]struct{})
+	for _, pack := range packs {
+		for _, operation := range pack.Operations {
+			if operation.Type == core.OperationCommentRemove {
+				removed[operation.CommentID] = struct{}{}
+			}
+		}
+	}
+	return removed
 }
 
 func holdsComment(task core.TaskData, id string) bool {

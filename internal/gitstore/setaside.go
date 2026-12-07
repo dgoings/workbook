@@ -518,6 +518,11 @@ func setAsideVerdict(request verdictRequest, base *core.Snapshot, parked, tip []
 			}
 		}
 	}
+	parkedPacks := make([]core.OperationPack, 0, len(parked))
+	for _, snapshot := range parked {
+		parkedPacks = append(parkedPacks, snapshot.Operation)
+	}
+	ownRemovals := localCommentRemovals(parkedPacks)
 	parkedOperations := make(map[string]struct{})
 	for _, snapshot := range parked {
 		for _, operation := range snapshot.Operation.Operations {
@@ -569,7 +574,7 @@ func setAsideVerdict(request verdictRequest, base *core.Snapshot, parked, tip []
 			verdict.lasting = false
 			continue
 		}
-		if carriedBy(since, pack) {
+		if carriedBy(since, pack, ownRemovals) {
 			if copied || !sinceLasts {
 				verdict.lasting = false
 			}
@@ -609,9 +614,13 @@ func holdsOnly(pack core.OperationPack, ids map[string]struct{}) bool {
 // removed comment, so "nothing changed" there means the edit was lost, not
 // that the task already has it. Counting it as carried would make the parked
 // tip settled, and the retention bound would delete the only copy of the text.
-func carriedBy(states []core.StateDocument, pack core.OperationPack) bool {
+//
+// An edit of a comment this clone's own local operations removed too
+// (ownRemovals) is the exception: nobody wanted that text kept, so dropping it
+// lost nothing and it is carried like any other edit that changes nothing.
+func carriedBy(states []core.StateDocument, pack core.OperationPack, ownRemovals map[string]struct{}) bool {
 	for _, state := range states {
-		if len(droppedCommentEdits(state.Task, "", pack)) > 0 {
+		if len(droppedCommentEdits(state.Task, "", pack, ownRemovals)) > 0 {
 			continue
 		}
 		attempt := pack
@@ -625,17 +634,23 @@ func carriedBy(states []core.StateDocument, pack core.OperationPack) bool {
 	return false
 }
 
-// withoutCopiedComments returns pack without the comment additions, and the
-// comment edits, whose text task holds again under a new ID, by the same person, in a comment that was
+// withoutCopiedComments returns pack without the comment additions whose text
+// task holds again under a new ID, by the same person, in a comment that was
 // not there before the two sides parted (before), and whether it removed any.
+// A comment edit counts the same way only when task no longer holds the
+// comment it edited: a removal dropped it, and adding its text as a new
+// comment is the one way to bring it back. An edit set aside for another
+// reason, of a comment still there, is carried only by the comment itself
+// holding the text.
 // When before is nil, which comments were there is unknown (the task was
 // compacted since), and none counts as a copy: an older comment with the same
 // text by the same person would otherwise settle one nobody dealt with.
 func withoutCopiedComments(pack core.OperationPack, task core.TaskData, before map[string]struct{}) (core.OperationPack, bool) {
 	kept := make([]core.Operation, 0, len(pack.Operations))
 	for _, operation := range pack.Operations {
-		if (operation.Type == core.OperationCommentAdd || operation.Type == core.OperationCommentEdit) &&
-			commentCopied(operation, pack.Actor.ID, task, before) {
+		copyable := operation.Type == core.OperationCommentAdd ||
+			(operation.Type == core.OperationCommentEdit && !holdsComment(task, operation.CommentID))
+		if copyable && commentCopied(operation, pack.Actor.ID, task, before) {
 			continue
 		}
 		kept = append(kept, operation)

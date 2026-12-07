@@ -533,6 +533,11 @@ func runSyncStatus(repository *gitstore.Repository, stdout io.Writer, jsonMode b
 			for _, entry := range status.Conflicts {
 				result.Conflicts = append(result.Conflicts, entry.Conflict)
 			}
+			// The comment-removed reports it holds for the next command on
+			// their task are listed too, by their type.
+			for _, entry := range status.Notices {
+				result.Conflicts = append(result.Conflicts, entry.Conflict)
+			}
 		}
 	}
 
@@ -1676,8 +1681,10 @@ func runNextClaim(
 		// local operations could not be replayed is left exactly where the fetch
 		// put it rather than being claimed on top of a history that dropped
 		// them.
+		session.deliverNotice(ctx, task.ID)
 		if conflict := session.conflictFor(ctx, task.ID); conflict != nil {
 			session.acknowledge(*conflict)
+			session.ackNotice()
 			return core.MutationResult{}, core.ConflictError([]core.Conflict{*conflict})
 		}
 		return session.service.UpdateMutation(ctx, task.ID, core.UpdateInput{

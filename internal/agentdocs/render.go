@@ -179,7 +179,7 @@ func RenderGuidelines(project core.ProjectConfig, vocabulary core.Vocabulary, pr
 		{core.CategoryValidation, "change the input; it fails the same way on every retry"},
 		{core.CategoryStaleWrite, "retry the identical command; it will probably succeed"},
 		{core.CategoryCorruptData, "read the message; repair or rebuild before continuing"},
-		{core.CategoryConflict, "read the envelope's `conflict` list, change the input, then retry"},
+		{core.CategoryConflict, "read the envelope's `conflict` list, change the input, then retry; a `comment-removed` entry alone never causes it"},
 		{core.CategoryAssigned, "somebody else holds that task; pick another one, or `--force` to share it"},
 	} {
 		builder.WriteString("| " + strconv.Itoa(core.ExitCode(core.Errorf(category.category, "x"))) +
@@ -216,16 +216,20 @@ func RenderGuidelines(project core.ProjectConfig, vocabulary core.Vocabulary, pr
 	builder.WriteString("Resolve one by reading the reported values and running the ordinary command\n")
 	builder.WriteString("again; there is no reconcile or continue command. A conflict on one task\n")
 	builder.WriteString("never blocks a command that touches a different task.\n\n")
-	builder.WriteString("A `comment-removed` conflict is reported without stopping the replay: a local\n")
-	builder.WriteString("edit of a comment the tasks remote removed is dropped, because a removal\n")
-	builder.WriteString("stands, and the conflict carries the dropped text and the parked ref under\n")
-	builder.WriteString("`refs/workbook/reconciled/` that keeps it on this clone. Add the text again as a\n")
-	builder.WriteString("new comment if it is still wanted.\n\n")
+	builder.WriteString("The `conflict` list can also hold a `comment-removed` entry, which is a\n")
+	builder.WriteString("report, not a stop: a local edit of a comment the tasks remote removed was\n")
+	builder.WriteString("dropped, because a removal stands. It never refuses a command and never exits\n")
+	builder.WriteString("`8` by itself; the command's own change is recorded and published as usual.\n")
+	builder.WriteString("It carries the dropped text and the parked ref under `refs/workbook/reconciled/`\n")
+	builder.WriteString("that keeps it on this clone. Add the text again as a new comment if it is\n")
+	builder.WriteString("still wanted.\n\n")
 	builder.WriteString("A running watcher does remember conflicts between invocations, because it\n")
 	builder.WriteString("meets them with nobody present and a stopped replay leaves nothing for the\n")
 	builder.WriteString("next fetch to find. It reports each one to its own terminal, gates the next\n")
 	builder.WriteString("mutation of that task, and forgets it once reported or once the task moves\n")
-	builder.WriteString("on, so the retry behaves exactly as it does without one.\n\n")
+	builder.WriteString("on, so the retry behaves exactly as it does without one. A `comment-removed`\n")
+	builder.WriteString("report it holds gates nothing: the next command on that task proceeds and\n")
+	builder.WriteString("carries it once.\n\n")
 	builder.WriteString("`workbook fetch`, `workbook push`, and `workbook sync` remain available for\n")
 	builder.WriteString("explicit whole-project synchronization.\n\n")
 	builder.WriteString("## Continuous synchronization\n\n")

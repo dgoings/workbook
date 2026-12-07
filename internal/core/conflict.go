@@ -24,13 +24,13 @@ const (
 	// the fetched history tombstoned the task first.
 	ConflictTombstone ConflictType = "tombstone"
 	// ConflictCommentRemoved reports local edits of a comment that the fetched
-	// history had already removed. It is the one member that does not stop
-	// replay: the removal stands and the edit is dropped, which is the
-	// documented rule (see applyCommentEdit), so there is nothing to decide
-	// about the task's history. What is reported is the loss: without it the
-	// person who made the edit would read "already applied upstream" and
-	// believe it went through, while the text survives only on this clone's
-	// parked tip.
+	// history had already removed. It is a report, not a stop: the removal
+	// stands and the edit is dropped, which is the documented rule (see
+	// applyCommentEdit), so nothing needs deciding before work goes on. It
+	// never refuses or fails a command (see StopsReplay). What is reported is
+	// the loss: without it the person who made the edit would read "already
+	// applied upstream" and believe it went through, while the text survives
+	// only on this clone's parked tip.
 	ConflictCommentRemoved ConflictType = "comment-removed"
 )
 
@@ -123,10 +123,33 @@ type DroppedCommentEdit struct {
 	Body        string `json:"body"`
 }
 
+// StopsReplay reports a conflict that stopped its task's replay and needs a
+// decision: every type except comment-removed, which is a report of an edit
+// the fold dropped and never refuses or fails a command.
+func (conflict Conflict) StopsReplay() bool {
+	return conflict.Type != ConflictCommentRemoved
+}
+
+// StoppingConflicts returns the conflicts in the list that stopped replay.
+func StoppingConflicts(conflicts []Conflict) []Conflict {
+	var stopping []Conflict
+	for _, conflict := range conflicts {
+		if conflict.StopsReplay() {
+			stopping = append(stopping, conflict)
+		}
+	}
+	return stopping
+}
+
 // ConflictError summarizes a conflict list as the command's failure. The
 // envelope carries the detail; this message only has to tell a person which
-// task or how many need a decision.
+// task or how many need a decision. Only conflicts that stopped replay are a
+// failure, so a comment-removed report in the list is not counted; a caller
+// passes at least one conflict that stopped replay.
 func ConflictError(conflicts []Conflict) error {
+	if stopping := StoppingConflicts(conflicts); len(stopping) > 0 {
+		conflicts = stopping
+	}
 	if len(conflicts) == 1 {
 		return Errorf(CategoryConflict, "task %s: %s", conflicts[0].TaskID, ConflictDetail(conflicts[0]))
 	}

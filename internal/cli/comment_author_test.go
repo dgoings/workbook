@@ -345,12 +345,9 @@ func TestTwoClonesRacingAnEditAndARemovalConverge(t *testing.T) {
 			mustRunAs(t, second, commentAlice, "update", task.ID, "--remove-comment", ids[0])
 			if order == "removal first" {
 				syncClone(t, second)
-				// The editor's sync drops the edit and says so with a
-				// comment-removed conflict, exit 8; see
-				// TestADroppedCommentEditIsReportedInBothDeliveryOrders.
-				if code, _, stderr := run(t, first, "sync", "--json"); code != 8 {
-					t.Fatalf("editor's sync code = %d, want 8; stderr = %q", code, stderr)
-				}
+				// The editor's sync drops the edit and reports it, exiting 0;
+				// see TestADroppedCommentEditIsReportedInBothDeliveryOrders.
+				syncClone(t, first)
 				syncClone(t, second)
 			} else {
 				syncClone(t, first)

@@ -96,9 +96,13 @@ func Run(ctx context.Context, options Options) error {
 type loop struct {
 	options   Options
 	conflicts *conflictSet
-	snapshot  atomic.Pointer[Status]
-	nudges    chan struct{}
-	started   time.Time
+	// notices holds the comment-removed reports, which gate nothing and do
+	// not expire when the task moves: they are delivered to the next command
+	// on the task, which acknowledges them.
+	notices  *conflictSet
+	snapshot atomic.Pointer[Status]
+	nudges   chan struct{}
+	started  time.Time
 	// reported is the failure last written to Stderr, empty while the last
 	// synchronization succeeded. Only the synchronizing goroutine touches it.
 	reported string
@@ -130,6 +134,7 @@ func newLoop(options Options) (*loop, error) {
 	created := &loop{
 		options:   options,
 		conflicts: newConflictSet(),
+		notices:   newConflictSet(),
 		nudges:    make(chan struct{}, 1),
 		started:   options.Now(),
 	}
@@ -162,7 +167,7 @@ func (l *loop) run(ctx context.Context) error {
 		return err
 	}
 
-	attendant := &server{listener: listener, snapshot: &l.snapshot, conflicts: l.conflicts, nudges: l.nudges}
+	attendant := &server{listener: listener, snapshot: &l.snapshot, conflicts: l.conflicts, notices: l.notices, nudges: l.nudges}
 	go attendant.serve(ctx)
 
 	fmt.Fprintf(l.options.Stderr, "%s %s interval, socket %s\n", ReadyPrefix, l.options.Interval, path)
@@ -319,6 +324,12 @@ func (l *loop) recordConflicts(ctx context.Context, conflicts []core.Conflict) {
 		entry := ConflictEntry{Conflict: conflict}
 		if head, found, err := l.options.Repository.InspectTaskHead(ctx, l.options.Config, conflict.TaskID); err == nil && found {
 			entry.Head = head.ObjectID
+		}
+		if !conflict.StopsReplay() {
+			if l.notices.merge(entry) {
+				fmt.Fprintf(l.options.Stderr, "workbook: comment edit dropped on %s: %s\n", conflict.TaskID, core.ConflictDetail(conflict))
+			}
+			continue
 		}
 		if l.conflicts.add(entry) {
 			fmt.Fprintf(l.options.Stderr, "workbook: conflict on %s: %s\n", conflict.TaskID, core.ConflictDetail(conflict))
