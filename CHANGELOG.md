@@ -54,6 +54,12 @@ has to upgrade before another. A script that reads `verified` from
   [hosting guide][git-maintenance] explains how background maintenance in Git
   2.54 can leave a self-hosted bare remote with a task pointing at a missing
   commit, how to prevent it and how to repair it (#233).
+- **Ordinary commands start fewer Git processes.** `list` and `show` start one
+  fewer, and `update`, `create` and `next` two or three fewer. A command lists
+  the task refs and origin's copies of them together, and reuses its first read
+  of the project configuration. A command handed to a watcher, or run with
+  `--no-sync`, therefore checks its change against the statuses and keys it
+  read when it started (#254).
 
 ### Fixed
 - A CLI edit is no longer refused for a conflict whose set-aside edit was
@@ -79,6 +85,14 @@ has to upgrade before another. A script that reads `verified` from
   half-composed word when someone else's comment arrives. The task page's file
   controls keep the caret through uploads, and a refused file stays chosen
   along with any chosen after it (#241).
+- A status change made on the board no longer warns that it could not be
+  published when the board's own background sync published it at the same
+  moment. Publishing the configuration now takes its turn with the clone's
+  other synchronizations (#255).
+- On a phone, the board's notices no longer cover the row of columns on a very
+  short screen, and they grow once the row is held at the top. The board tells
+  the browser that an on-screen keyboard covers the page, so a tablet held
+  sideways does not switch to the phone layout while someone is typing (#250).
 - The board draws control characters and the blank Hangul fillers U+3164 and
   U+115F as spaces in titles, labels and text, and keeps its notices off the
   row of columns on short phone screens (#240, #242).
@@ -88,15 +102,24 @@ has to upgrade before another. A script that reads `verified` from
   either case (#243).
 
 ### Tests and development
-- `go test -short ./...` no longer cross-compiles, each `internal/cli` test
-  binary is built once, and the release-script tests run twice in parallel
-  rather than three times in turn (#231, #232, #234).
+- Each `internal/cli` test binary is built once, and the release-script tests
+  run twice in parallel rather than three times in turn. `-short` now skips
+  only the release determinism test and the scaling matrix (#231, #232, #234,
+  #252).
 - Tests that failed under load or behind a proxy are fixed: the watcher
-  helper, browser launches, the hostile-markdown and benchmark metadata tests,
-  and the board's due-mark test (#231, #235, #236, #239).
+  helper, browser launches and the browser driver's deadline, the
+  hostile-markdown and benchmark metadata tests, the board's due-mark test,
+  the watcher-window measurement and the set-aside dismissal tests. The seven
+  board race tests run one at a time as `TestServeRaces` (#231, #235, #236,
+  #239, #251, #255).
+- The Node and browser tests ignore the machine's proxy and `NODE_` settings
+  and pass Node 20 the flag it needs. CI compares the board's desktop layout
+  with its recording on ubuntu-24.04, and a browser test reaches every card on
+  a phone held sideways (#250, #251).
 - `scripts/full-suite.sh` runs the full suite at caps measured to leave a
-  laptop usable, one run at a time; see [Running the full suite
-  locally][full-suite] (#247).
+  laptop usable, one run at a time, and `scripts/full-suite.sh -short` does the
+  same for the short suite; see [Running the full suite locally][full-suite]
+  (#247, #252).
 
 [git-maintenance]: https://github.com/dgoings/workbook/blob/v0.7.1/docs/hosting.md#why-a-task-ref-on-a-missing-commit
 [full-suite]: https://github.com/dgoings/workbook/blob/v0.7.1/CONTRIBUTING.md#running-the-full-suite-locally
