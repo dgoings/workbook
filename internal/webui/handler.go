@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/dgoings/workbook/internal/core"
 	"github.com/dgoings/workbook/internal/presentation"
@@ -59,27 +60,53 @@ const securityPolicy = "default-src 'none'; img-src 'self'; style-src 'unsafe-in
 // already arrives on presentation.TaskView for exactly that reason.
 //
 // The other is shown, which every piece of text somebody typed passes through
-// on its way into the page: it is the client's withoutDirectionControls, so a
+// on its way into the page: it is the client's drawnText, so a
 // title or a label drawn by the server reads as the client will redraw it.
-var pageFuncs = template.FuncMap{"cardAssignees": assignmentRow, "shown": withoutDirectionControls}
+var pageFuncs = template.FuncMap{"cardAssignees": assignmentRow, "shown": drawnText}
 
-// withoutDirectionControls draws each direction control that opens or closes
-// a run — the overrides, embeddings and isolates — as a space. U+202E
-// RIGHT-TO-LEFT OVERRIDE in a title would otherwise redraw the rest of its
-// line backwards for every reader. Everything else, line breaks included, is
-// kept; html/template escapes the result as it escapes any text.
+// drawnText is text somebody typed as the board draws it. Three kinds of
+// character become a space; everything else, line breaks and tabs included,
+// is kept, and html/template escapes the result as it escapes any text.
+//
+//   - Each direction control that opens or closes a run — the overrides,
+//     embeddings and isolates. U+202E RIGHT-TO-LEFT OVERRIDE in a title would
+//     otherwise redraw the rest of its line backwards for every reader.
+//   - Every other control character but a tab, a line feed and a carriage
+//     return. A raw ESC or BEL draws as nothing, or as a box, and says
+//     nothing a reader can use.
+//   - The two Hangul fillers that draw as blank space without being a space:
+//     U+3164 HANGUL FILLER always, and U+115F HANGUL CHOSEONG FILLER unless a
+//     vowel jamo follows it, which makes it part of a syllable with no initial
+//     consonant. A title of nothing but fillers would otherwise draw as an
+//     empty card.
 //
 // The directional marks U+200E, U+200F and U+061C are kept, as the client
 // keeps them, which is where the board differs from core.DisplayLine: a mark
 // places neighboring punctuation in Hebrew and Arabic text and cannot reverse
 // a run of letters.
-func withoutDirectionControls(value string) string {
-	return strings.Map(func(r rune) rune {
-		if isDirectionOverride(r) {
-			return ' '
+func drawnText(value string) string {
+	if strings.IndexFunc(value, func(r rune) bool {
+		return isDirectionOverride(r) || unicode.IsControl(r) || r == 0x3164 || r == 0x115F
+	}) < 0 {
+		return value
+	}
+	runes := []rune(value)
+	for index, r := range runes {
+		switch {
+		case isDirectionOverride(r),
+			unicode.IsControl(r) && r != '\t' && r != '\n' && r != '\r',
+			r == 0x3164,
+			r == 0x115F && (index+1 == len(runes) || !isVowelJamo(runes[index+1])):
+			runes[index] = ' '
 		}
-		return r
-	}, value)
+	}
+	return string(runes)
+}
+
+// isVowelJamo reports a conjoining Hangul vowel, which a choseong filler
+// before it joins into a syllable: U+1161 to U+11A7 and U+D7B0 to U+D7C6.
+func isVowelJamo(r rune) bool {
+	return (r >= 0x1161 && r <= 0x11A7) || (r >= 0xD7B0 && r <= 0xD7C6)
 }
 
 // isDirectionOverride reports the direction controls that redraw the text

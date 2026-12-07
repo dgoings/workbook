@@ -3833,7 +3833,13 @@ somebody else's bytes, and its headers are the whole of its security:
   project's name, the history, tooltips, accessible names, an image's `alt` and
   every route's browser tab title — is drawn with its direction overrides,
   embeddings and isolates as spaces, on the page the server renders and in what
-  the page's script draws. Line breaks are kept.
+  the page's script draws. Every other control character, such as a raw ESC
+  in a description, is drawn as a space too, and so are the two Hangul fillers
+  that draw as blank space: U+3164 always, and U+115F unless a vowel jamo
+  follows it and makes it part of a syllable. A title of nothing but fillers
+  would otherwise draw as an empty card. Line breaks and tabs are kept; a
+  one-line value such as a link's label or an author collapses each run of
+  spaces to one.
 - The board keeps the three directional marks, U+200E LEFT-TO-RIGHT MARK,
   U+200F RIGHT-TO-LEFT MARK and U+061C ARABIC LETTER MARK, where the command
   line's `show` and `list` print them as spaces. A mark is an invisible letter

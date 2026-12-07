@@ -291,8 +291,8 @@ func TestBoardKeepsDirectionalMarksAndReplacesOverrides(t *testing.T) {
 		"a\u202db\u202ec":              "a b c",
 		"a\u2066b\u2067c\u2068d\u2069": "a b c d ",
 	} {
-		if got := withoutDirectionControls(value); got != want {
-			t.Errorf("withoutDirectionControls(%q) = %q, want %q", value, got, want)
+		if got := drawnText(value); got != want {
+			t.Errorf("drawnText(%q) = %q, want %q", value, got, want)
 		}
 	}
 
@@ -314,11 +314,11 @@ setTimeout(async () => {
   const title = findElement(main, (element) => element.id === "task-title");
   if (title.value !== `+strconv.Quote(hebrew)+`) throw new Error("the title field holds " + JSON.stringify(title.value));
   if (shownLine(`+strconv.Quote(marked)+`) !== `+strconv.Quote(marked)+`) throw new Error("shownLine dropped a mark");
-  if (withoutDirectionControls("a\u202eb\u2066c") !== "a b c") throw new Error("an override or an isolate was drawn");
+  if (drawnText("a\u202eb\u2066c") !== "a b c") throw new Error("an override or an isolate was drawn");
 }, 0);
 `)
 	program = strings.Replace(program, "function shownLine(", "globalThis.shownLine = shownLine; function shownLine(", 1)
-	program = strings.Replace(program, "function withoutDirectionControls(", "globalThis.withoutDirectionControls = withoutDirectionControls; function withoutDirectionControls(", 1)
+	program = strings.Replace(program, "function drawnText(", "globalThis.drawnText = drawnText; function drawnText(", 1)
 	if output, err := nodeCommand(node, program).CombinedOutput(); err != nil {
 		t.Fatalf("execute the directional mark render: %v\n%s", err, output)
 	}
@@ -481,5 +481,86 @@ setTimeout(() => {
 	program = strings.Replace(program, "function attachmentShownName(", "globalThis.attachmentShownName = attachmentShownName; function attachmentShownName(", 1)
 	if output, err := nodeCommand(node, program).CombinedOutput(); err != nil {
 		t.Fatalf("execute the attachment name helper: %v\n%s", err, output)
+	}
+}
+
+// drawnTextCases is what the board draws for each value, in the served page
+// and in the client alike: the Hangul fillers that draw as blank space \u2014
+// U+3164 always, U+115F when no vowel follows to make it part of a syllable \u2014
+// and every control character but a tab, a line feed and a carriage return
+// become spaces. A raw ESC in a description would otherwise reach the page.
+var drawnTextCases = []struct{ value, want string }{
+	{"Pay\u3164\u3164\u3164the invoice", "Pay   the invoice"},
+	{"\u3164\u115f", "  "},
+	{"x\u115fy", "x y"},
+	{"\u115f\u1161\u11a8", "\u115f\u1161\u11a8"},
+	{"\u115f\ud7b0", "\u115f\ud7b0"},
+	{"red\u001b[31m text\u0007", "red [31m text "},
+	{"first\nsecond\r\nthird\tcolumn", "first\nsecond\r\nthird\tcolumn"},
+	{"next\u0085line\u000bvertical\u000cfeed\u007f", "next line vertical feed "},
+	{"\u05e9\u05dc\u05d5\u05dd!\u200f", "\u05e9\u05dc\u05d5\u05dd!\u200f"},
+	{"a\u202eb", "a b"},
+}
+
+func TestDrawnTextBlanksFillersAndControlCharacters(t *testing.T) {
+	t.Parallel()
+	for _, test := range drawnTextCases {
+		if got := drawnText(test.value); got != test.want {
+			t.Errorf("drawnText(%q) = %q, want %q", test.value, got, test.want)
+		}
+	}
+
+	// The served card: a title, a label and a description.
+	task := clientPlacementTask("WB-01J0000000000000000000FL01", "Pay\u3164\u3164the\u115f invoice", core.StatusReady, core.PriorityMedium)
+	task.Labels = []string{"urgent\u3164\u0007now"}
+	task.Description = "Line\u001b[2J one"
+	handler := listHandler(t, func(context.Context) ([]core.Task, error) { return []core.Task{task}, nil })
+	page := request(t, handler, http.MethodGet, "/").Body.String()
+	for _, unwanted := range []string{"\u3164", "\u115f", "\u001b", "\u0007"} {
+		if strings.Contains(page, unwanted) {
+			t.Errorf("the served board draws %q", unwanted)
+		}
+	}
+	for _, want := range []string{"Pay  the  invoice", "urgent  now", "Line [2J one"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the served board does not draw %q", want)
+		}
+	}
+}
+
+// The client draws every typed text with the same cleaning as the served page,
+// and shownLine \u2014 a link's label, an author \u2014 collapses what it blanks: a
+// label of fillers draws as nothing at all rather than as blank space.
+func TestClientDrawnTextAgreesWithTheServedPage(t *testing.T) {
+	t.Parallel()
+	node := requireNode(t)
+	cases, err := json.Marshal(drawnTextCases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := threadPageProgram(t, []core.Task{threadPageTask()}, `
+setTimeout(() => {
+  for (const test of `+string(cases)+`) {
+    const got = drawnText(test.value);
+    if (got !== test.want) throw new Error("drawnText(" + JSON.stringify(test.value) + ") = " + JSON.stringify(got) + ", want " + JSON.stringify(test.want));
+  }
+  const lines = [
+    ["\u3164\u3164\u115f", ""],
+    ["The\u3164plan\u001b", "The plan"],
+    ["\u115f\u1161", "\u115f\u1161"],
+  ];
+  for (const [value, want] of lines) {
+    const got = shownLine(value);
+    if (got !== want) throw new Error("shownLine(" + JSON.stringify(value) + ") = " + JSON.stringify(got) + ", want " + JSON.stringify(want));
+  }
+  const link = attachmentShownName({ kind: "link", label: "\u3164\u3164", url: "https://example.test/" });
+  if (link !== "https://example.test/") throw new Error("a link labelled with fillers is named " + JSON.stringify(link));
+}, 0);
+`)
+	program = strings.Replace(program, "function drawnText(", "globalThis.drawnText = drawnText; function drawnText(", 1)
+	program = strings.Replace(program, "function shownLine(", "globalThis.shownLine = shownLine; function shownLine(", 1)
+	program = strings.Replace(program, "function attachmentShownName(", "globalThis.attachmentShownName = attachmentShownName; function attachmentShownName(", 1)
+	if output, err := nodeCommand(node, program).CombinedOutput(); err != nil {
+		t.Fatalf("execute the client's drawn text: %v\n%s", err, output)
 	}
 }
