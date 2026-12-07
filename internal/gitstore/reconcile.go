@@ -845,6 +845,15 @@ func (ref parkedRef) refNames() []string {
 	return []string{ref.name, overriddenRefName(ref.name)}
 }
 
+// overriddenCommits is the commit the side ref names, as a list of
+// zero or one, for a walk that starts there as well.
+func (ref parkedRef) overriddenCommits() []string {
+	if ref.overridden == "" {
+		return nil
+	}
+	return []string{ref.overridden}
+}
+
 // deleteLines is the update-ref --stdin lines that delete the parked ref and
 // its side ref, each only while it still names what it was listed with.
 func (ref parkedRef) deleteLines() string {

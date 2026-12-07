@@ -375,6 +375,9 @@ func TestTheRecordOfAnOverrideIsNeverTakenForAParkedEdit(t *testing.T) {
 	if err := first.DismissSetAside(ctx, config, task.ID, parked, local); err != nil {
 		t.Fatal(err)
 	}
+	if names := parkedRefNames(t, first, task.ID); len(names) != 0 {
+		t.Fatalf("refs after dismissal = %v, want %s and %s both gone", names, parked, record)
+	}
 	if holds, err := first.ParkedRefHolds(ctx, config, task.ID, conflict.ParkedRef, conflict.Parked); err != nil || holds {
 		t.Fatalf("ParkedRefHolds after dismissal = %v, %v; want false", holds, err)
 	}
@@ -390,5 +393,64 @@ func TestTheRecordOfAnOverrideIsNeverTakenForAParkedEdit(t *testing.T) {
 	}
 	if edits, err := setAsideEditsOf(first, config, taskHeads(t, first)); err != nil || len(edits) != 0 {
 		t.Fatalf("set-aside edits with an orphaned record = %#v, %v; want none", edits, err)
+	}
+}
+
+// Origin compacting the task again, and this clone adopting that compaction,
+// moves the task off the history the override is on and lists the overridden
+// operation among those it compacted. That settles nothing: the parked ref and
+// its record stay, and the overridden text stays shown, until somebody copies
+// it back or dismisses it.
+func TestAnOverriddenEditOutlivesAdoptingOriginsLaterCompaction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first, second, config := syncRepositories(t)
+	task := sharedSyncTask(t, first, second, config, "Compacted twice")
+	edit := overrideOnLocalCheckpoint(t, first, second, config, task.ID, "Our text", "Their text", nil)
+	parked := reconciledRefPrefix + task.ID + "/0"
+	if edits, err := setAsideEditsOf(first, config, taskHeads(t, first)); err != nil || len(edits[task.ID]) != 1 {
+		t.Fatalf("set-aside edits = %#v, %v; want the overridden description", edits, err)
+	}
+	if result, err := first.Sync(ctx, config); err != nil {
+		t.Fatalf("first Sync() error = %v; result = %#v", err, result)
+	}
+	if result, err := second.Sync(ctx, config); err != nil {
+		t.Fatalf("second Sync() error = %v; result = %#v", err, result)
+	}
+	publishCheckpoint(t, second, config, compactLocally(t, second, config, task.ID))
+
+	result, err := first.Sync(ctx, config)
+	if err != nil {
+		t.Fatalf("first Sync() error = %v; result = %#v", err, result)
+	}
+	assertSyncOutcome(t, result.Fetch, task.ID, SyncAdopted)
+	snapshot := currentSnapshot(t, first, config, task.ID)
+	if snapshot.State.Task.Description != "Their text" {
+		t.Fatalf("description = %q, want origin's", snapshot.State.Task.Description)
+	}
+	if _, isCheckpoint := snapshot.Operation.Checkpoint(); !isCheckpoint {
+		t.Fatalf("task tip %s is not origin's checkpoint", snapshot.Head)
+	}
+	if names := parkedRefNames(t, first, task.ID); !slices.Equal(names, []string{parked, overriddenRefName(parked)}) {
+		t.Fatalf("parked refs after adopting = %v, want %s and its record kept", names, parked)
+	}
+
+	reopened := openSyncCloneAt(t, first.Root)
+	edits, err := setAsideEditsOf(reopened, config, taskHeads(t, reopened))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(edits[task.ID]) != 1 || edits[task.ID][0].Commit != edit.Task.Head || edits[task.ID][0].Operations[0].Value != "Our text" {
+		t.Fatalf("set-aside edits after adopting = %#v, want alice's overridden description", edits)
+	}
+	// The handle that judged it on the old history answers the same.
+	if edits, err := setAsideEditsOf(first, config, taskHeads(t, first)); err != nil || len(edits[task.ID]) != 1 {
+		t.Fatalf("set-aside edits from the first handle = %#v, %v; want the overridden description", edits, err)
+	}
+
+	// Copying it back onto the new checkpoint settles it.
+	describeSyncTask(t, reopened, config, "alice@client.example", task.ID, "Our text")
+	if edits, err := setAsideEditsOf(reopened, config, taskHeads(t, reopened)); err != nil || len(edits) != 0 {
+		t.Fatalf("set-aside edits after the text was copied back = %#v, %v; want none", edits, err)
 	}
 }

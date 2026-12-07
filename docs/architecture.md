@@ -934,7 +934,12 @@ compaction), until a state from `O1'` on holds the text again or somebody
 dismisses it. Everything else on the parked tip, and any parked tip on the
 history without that record, is settled. The record is local bookkeeping, not
 a format: a commit ID under a name every parked-ref enumeration skips, which
-goes wherever its parked ref goes.
+goes wherever its parked ref goes. Together the two refs keep `O1'`, its
+parent and the parked chain, so the same rule holds after `origin` compacts
+the task again and this clone adopts that checkpoint: the task is then off the
+history `O1'` is on and the new checkpoint lists `L1`'s operation as
+compacted, but neither settles the record, and adopting keeps the parked ref
+and its record while the text is still not the task's.
 
 A sync watcher, including the one a board runs, keeps in memory each conflict
 its rounds meet until the next command on the task reports it. The conflict

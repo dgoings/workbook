@@ -285,10 +285,12 @@ type verdictPlan struct {
 	// tipOnly ends with the task's tip.
 	parkedOnly []string
 	tipOnly    []string
-	// onHistory marks a parked tip that is on the task's own history. Then
-	// base is empty, parkedOnly is the parked tip's whole chain, root first,
-	// and tipOnly is the commits after the parked tip.
-	onHistory bool
+	// override, for a parked tip with a record of where a replay overrode
+	// its description, is the overriding commit and its parent. Then base is
+	// empty, parkedOnly is the parked tip's whole chain, root first, and
+	// tipOnly is the task's history from the overriding commit on when it is
+	// still there, and the task's whole history otherwise.
+	override [2]string
 }
 
 // computeVerdicts works out what each parked tip holds, with a fixed number of
@@ -305,9 +307,12 @@ func (r *Repository) computeVerdicts(ctx context.Context, config core.ProjectCon
 		}
 	}
 
-	objects := make([]string, 0, 2*len(requests))
+	objects := make([]string, 0, 3*len(requests))
 	for _, request := range requests {
 		objects = append(objects, request.ref.objectID, request.tip)
+		if request.ref.overridden != "" {
+			objects = append(objects, request.ref.overridden)
+		}
 	}
 	kinds, err := r.objectKinds(ctx, objects)
 	if err != nil {
@@ -322,21 +327,26 @@ func (r *Repository) computeVerdicts(ctx context.Context, config core.ProjectCon
 			problem(request, true, "it points at a %s, not a commit", kind)
 		case kinds[request.tip] != "commit":
 			problem(request, false, "the task's tip %s cannot be read", request.tip)
+		case request.ref.overridden != "" && kinds[request.ref.overridden] != "commit":
+			problem(request, true, "the record of where a replay overrode it, %s, is not a commit in this clone", request.ref.overridden)
 		default:
 			walkable = append(walkable, request)
 		}
 	}
 
-	starts := make([]string, 0, 2*len(walkable))
+	starts := make([]string, 0, 3*len(walkable))
 	for _, request := range walkable {
 		starts = append(starts, request.ref.objectID, request.tip)
+		if request.ref.overridden != "" {
+			starts = append(starts, request.ref.overridden)
+		}
 	}
 	graph, err := r.parentGraph(ctx, starts)
 	if err != nil {
 		graph = make(map[string][]string)
 		alone := walkable[:0:0]
 		for _, request := range walkable {
-			own, err := r.parentGraph(ctx, []string{request.ref.objectID, request.tip})
+			own, err := r.parentGraph(ctx, append([]string{request.ref.objectID, request.tip}, request.ref.overriddenCommits()...))
 			if err != nil {
 				problem(request, false, "its history cannot be walked: %v", err)
 				continue
@@ -365,6 +375,35 @@ func (r *Repository) computeVerdicts(ctx context.Context, config core.ProjectCon
 		for position, commit := range tipChain {
 			onTip[commit] = position
 		}
+		if request.ref.overridden != "" {
+			// A parked tip with a record of where a replay overrode its
+			// description is judged by that record alone, wherever the task's
+			// history has gone since (overriddenVerdict). Its other edits were
+			// carried by that replay with nothing written over them.
+			parkedAt, onHistory := onTip[request.ref.objectID]
+			if onHistory && parkedAt == 0 {
+				// A projection that has not caught up with the fetch.
+				verdicts[request.ref.name] = parkedVerdict{objectID: request.ref.objectID, tip: request.tip}
+				continue
+			}
+			overriding, err := commitChain(graph, request.ref.overridden)
+			if err != nil || len(overriding) < 2 {
+				problem(request, true, "the record of where a replay overrode it, %s, has no history before it", request.ref.overridden)
+				continue
+			}
+			plan := verdictPlan{
+				request:    request,
+				override:   [2]string{overriding[0], overriding[1]},
+				parkedOnly: oldestFirst(parkedChain),
+				tipOnly:    oldestFirst(tipChain),
+			}
+			if at, found := onTip[request.ref.overridden]; found && onHistory && at < parkedAt {
+				// Every state from the overriding commit on is still here.
+				plan.tipOnly = oldestFirst(tipChain[:at+1])
+			}
+			plans = append(plans, plan)
+			continue
+		}
 		plan := verdictPlan{request: request}
 		shared := len(parkedChain)
 		for position, commit := range parkedChain {
@@ -388,23 +427,10 @@ func (r *Repository) computeVerdicts(ctx context.Context, config core.ProjectCon
 			// fetch that parked it passes the very tip the fetch moved the
 			// task off, and the answer for the tip it moved to is a
 			// different one, so that answer is not for good.
-			position, after := onTip[request.ref.objectID]
-			overridden, recorded := onTip[request.ref.overridden]
-			switch {
-			case position == 0:
+			if onTip[request.ref.objectID] == 0 {
 				verdicts[request.ref.name] = parkedVerdict{objectID: request.ref.objectID, tip: request.tip}
-			case request.ref.overridden == "":
+			} else {
 				verdicts[request.ref.name] = parkedVerdict{objectID: request.ref.objectID, tip: request.tip, lasting: true}
-			case !after || !recorded || overridden >= position:
-				// The override is not on the history the caller shows.
-				verdicts[request.ref.name] = parkedVerdict{objectID: request.ref.objectID, tip: request.tip}
-			default:
-				plans = append(plans, verdictPlan{
-					request:    request,
-					onHistory:  true,
-					parkedOnly: oldestFirst(parkedChain),
-					tipOnly:    oldestFirst(tipChain[:position]),
-				})
 			}
 			continue
 		}
@@ -441,6 +467,10 @@ func (r *Repository) computeVerdicts(ctx context.Context, config core.ProjectCon
 		for _, commit := range plan.tipOnly {
 			need(taskID, commit)
 		}
+		if plan.override[0] != "" {
+			need(taskID, plan.override[0])
+			need(taskID, plan.override[1])
+		}
 	}
 	read, err := r.readTaskHeadsPartial(ctx, config, heads)
 	if err != nil {
@@ -470,8 +500,13 @@ func (r *Repository) computeVerdicts(ctx context.Context, config core.ProjectCon
 			problem(plan.request, false, "the task's history cannot be read: %v", err)
 			continue
 		}
-		if plan.onHistory {
-			verdicts[plan.request.ref.name] = overriddenVerdict(plan.request, parked, tip)
+		if plan.override[0] != "" {
+			overriding, err := snapshots(taskID, plan.override[:])
+			if err != nil {
+				problem(plan.request, true, "the record of where a replay overrode it cannot be read: %v", err)
+				continue
+			}
+			verdicts[plan.request.ref.name] = overriddenVerdict(plan.request, parked, overriding[1].State, overriding[0], tip)
 			continue
 		}
 		var base *core.Snapshot
@@ -626,17 +661,19 @@ func setAsideVerdict(request verdictRequest, base *core.Snapshot, parked, tip []
 	return verdict
 }
 
-// overriddenVerdict decides what a parked tip on the task's own history holds
-// that the task lacks, when a replay recorded that it overrode the parked
-// tip's description. chain is the parked tip's history, root first, and after
-// is every commit on the task's history after it, oldest first, which holds
-// the overriding commit the side ref names.
+// overriddenVerdict decides what a parked tip with a record of where a replay
+// overrode its description holds that the task lacks. chain is the parked
+// tip's history, root first; before is the task's state just before the
+// overriding commit, and overriding that commit; since is every state of the
+// task's history the overriding commit is still on from that commit on, or,
+// once the task's history has moved off it, every state of the task's
+// history now.
 //
 // When this clone compacted a task and origin edited its older copy,
 // synchronization replays origin's edits onto the checkpoint, on top of
 // whatever this clone edited since, and on a description conflict origin's
 // text is applied over this clone's on purpose (replayOntoLocalCheckpoint).
-// The pre-sync tip is parked and is then an ancestor of the task, so its
+// The pre-sync tip is parked, and is then an ancestor of the task, so its
 // edits are all "in the history", though origin never saw the text it
 // overrode. An ordinary reconcile leaves such an edit out of the history and
 // reports it, and so does this: the text the task held just before the
@@ -648,32 +685,25 @@ func setAsideVerdict(request verdictRequest, base *core.Snapshot, parked, tip []
 // is then reported as the description field.set it amounts to, under the
 // checkpoint's commit, actor and time.
 //
-// The text is settled for good once a state from the overriding commit on
-// holds it again, because a person copied it back: the set-aside point is
-// known exactly, so a later change does not bring it back. Every other edit on
-// chain was carried by the replay with nothing written over it, and is settled
-// for good too, whatever is edited afterwards.
-func overriddenVerdict(request verdictRequest, chain, after []core.Snapshot) parkedVerdict {
-	settled := parkedVerdict{objectID: request.ref.objectID, tip: request.tip, lasting: true}
-	at := -1
-	for position, snapshot := range after {
-		if snapshot.Head == request.ref.overridden {
-			at = position
-			break
-		}
-	}
-	if at < 0 || len(chain) == 0 {
-		return parkedVerdict{objectID: request.ref.objectID, tip: request.tip}
-	}
-	before := chain[len(chain)-1].State
-	if at > 0 {
-		before = after[at-1].State
-	}
+// This is the one rule for such a parked tip, whatever has happened to the
+// task's history since. The record, the overriding commit and the parked
+// chain are all kept by the two refs, so a later compaction on origin, which
+// moves the task off the history the override is on and lists the overridden
+// operation among those it compacted, settles nothing. The text is settled
+// once a state in since holds it again, because somebody copied it back:
+// while the task's history still holds the override, a copy back made since
+// settles it even after a later change, and once a compaction has moved the
+// task off that history only the states since then count. Every other edit on
+// chain was carried by the replay with nothing written over it, and never
+// counts. No verdict here is for good, so one is never reused once the task
+// moves.
+func overriddenVerdict(request verdictRequest, chain []core.Snapshot, before core.StateDocument, overriding core.Snapshot, since []core.Snapshot) parkedVerdict {
+	settled := parkedVerdict{objectID: request.ref.objectID, tip: request.tip}
 	text := before.Task.Description
-	if after[at].State.Task.Description == text {
+	if len(chain) == 0 || overriding.State.Task.Description == text {
 		return settled
 	}
-	for _, snapshot := range after[at:] {
+	for _, snapshot := range since {
 		if snapshot.State.Task.Description == text {
 			return settled
 		}

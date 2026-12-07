@@ -4400,11 +4400,18 @@ and a backup bundle all take the two together. For such a parked tip the
 board reports the description the task held just before that commit, as the
 edit that set it; when that is a description edited here before the
 compaction, which only the checkpoint holds, it is shown as the description
-`field.set` it amounts to, under the checkpoint's commit. It is settled for
-good once a state from that commit on holds the text again, because somebody
-copied it back; a later change does not bring it back. Every other edit on the
-parked tip was carried by the replay with nothing written over it and is
-settled for good, whatever is edited afterwards. A parked tip on the task's
+`field.set` it amounts to, under the checkpoint's commit. That is the one rule
+for such a parked tip, whatever happens to the task afterwards: a later
+compaction on `origin` that this clone adopts moves the task off the history
+the override is on and lists the overridden edit among the operations it
+compacted, but settles nothing, and adopting it keeps the parked ref and its
+record. The edit is settled only when the task holds the text again because
+somebody copied it back, or by a dismissal. While the task's history still
+holds the overriding commit, a copy back made since settles it even after a
+later change; once a compaction has moved the task off that history, only the
+states since that compaction count. Every other edit on the parked tip was
+carried by the replay with nothing written over it and is settled, whatever is
+edited afterwards. A parked tip on the task's
 history with no such record holds nothing that was written over. A dependency
 that would close a cycle is the replay's other origin-wins conflict, but the
 path it closes runs through another task's dependency, which is kept, so it
