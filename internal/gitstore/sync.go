@@ -879,6 +879,12 @@ func (r *Repository) fetch(
 			ParkedHead: outcome.Parked,
 		})
 		plannedOutcomes[outcome.TaskID] = reconciledSyncOutcome(outcome)
+		// A dropped comment edit is listed ahead of a conflict that stopped
+		// the same task, so a consumer that keeps one entry per task, such as
+		// the watcher, keeps the one that stopped replay.
+		if outcome.Dropped != nil {
+			result.Conflicts = append(result.Conflicts, *outcome.Dropped)
+		}
 		if outcome.Conflict != nil {
 			result.Conflicts = append(result.Conflicts, *outcome.Conflict)
 		}
@@ -955,10 +961,15 @@ func reconciledSyncOutcome(outcome reconcileOutcome) SyncTaskResult {
 			Detail: core.ConflictDetail(*outcome.Conflict),
 		}
 	}
+	detail := fmt.Sprintf("replayed %d local operation(s); %d already applied upstream", outcome.Replayed, outcome.Skipped)
+	if outcome.Dropped != nil {
+		detail += fmt.Sprintf("; %d comment edit(s) dropped because %s removed the comment",
+			len(outcome.Dropped.CommentRemoved.Edits), core.ConflictRemoteName(outcome.Dropped.Remote))
+	}
 	return SyncTaskResult{
 		TaskID: outcome.TaskID,
 		Status: SyncReconciled,
-		Detail: fmt.Sprintf("replayed %d local operation(s); %d already applied upstream", outcome.Replayed, outcome.Skipped),
+		Detail: detail,
 	}
 }
 

@@ -48,7 +48,11 @@ type reconcileOutcome struct {
 	Skipped   int
 	Snapshot  core.Snapshot
 	Conflict  *core.Conflict
-	Err       error
+	// Dropped reports the local comment edits replay dropped because the
+	// fetched history had removed their comments. Unlike Conflict it does not
+	// stop replay, so it can accompany a clean outcome or a stopped one.
+	Dropped *core.Conflict
+	Err     error
 }
 
 // reconcileDivergentTasks replays each task's local-only operation packs onto
@@ -179,6 +183,17 @@ func (r *Repository) reconcileDivergentTasks(
 		outcomes[index].Skipped = replay.skipped
 		outcomes[index].Conflict = replay.conflict
 		outcomes[index].ParkedRef = fmt.Sprintf("%s%s/%d", reconciledRefPrefix, request.TaskID, parked[request.TaskID])
+		if len(replay.dropped) > 0 {
+			outcomes[index].Dropped = &core.Conflict{
+				TaskID: request.TaskID,
+				Type:   core.ConflictCommentRemoved,
+				CommentRemoved: &core.CommentRemovedConflict{
+					ParkedRef: outcomes[index].ParkedRef,
+					Edits:     replay.dropped,
+				},
+				Remote: replay.remote,
+			}
+		}
 	}
 	return outcomes, nil
 }
@@ -301,6 +316,11 @@ type taskReplay struct {
 	// carried counts the packs whose operations held already recorded.
 	carried  int
 	conflict *core.Conflict
+	// dropped lists the local comment edits whose comment the history being
+	// replayed onto had removed. The fold drops them (a removal is not undone
+	// by an edit), so they are collected here to be reported rather than
+	// counted as already applied.
+	dropped []core.DroppedCommentEdit
 }
 
 // next replays one local operation pack. It reports done when replay must stop,
@@ -338,6 +358,8 @@ func (replay *taskReplay) next(ctx context.Context, r *Repository, local core.Sn
 		replay.skipped++
 		return false, nil
 	}
+	dropped := droppedCommentEdits(replay.parent.State.Task, local.Head, local.Operation)
+	replay.dropped = append(replay.dropped, dropped...)
 
 	// Only the logical clock, and across a compaction the generation, are
 	// rewritten. Actor, wall time, and operation ULIDs are the record of what
@@ -366,7 +388,11 @@ func (replay *taskReplay) next(ctx context.Context, r *Repository, local core.Sn
 		)
 	}
 	if replay.generation == "" && sameTaskState(replay.parent.State.Task, state.Task) {
-		replay.skipped++
+		// A pack whose only effect was a dropped comment edit is reported
+		// through dropped, not as already applied upstream.
+		if len(dropped) == 0 {
+			replay.skipped++
+		}
 		return false, nil
 	}
 
@@ -387,6 +413,40 @@ func (replay *taskReplay) next(ctx context.Context, r *Repository, local core.Sn
 	}
 	replay.dependencies[replay.taskID] = append([]string(nil), state.Task.Dependencies...)
 	return false, nil
+}
+
+// droppedCommentEdits returns the comment edits in pack that the fold will drop
+// because task no longer holds their comment: the history being replayed onto
+// removed it. An edit of a comment the same pack adds is not one of them.
+func droppedCommentEdits(task core.TaskData, commit string, pack core.OperationPack) []core.DroppedCommentEdit {
+	var dropped []core.DroppedCommentEdit
+	added := make(map[string]struct{})
+	for _, operation := range pack.Operations {
+		switch operation.Type {
+		case core.OperationCommentAdd:
+			added[operation.ID] = struct{}{}
+		case core.OperationCommentEdit:
+			if _, found := added[operation.CommentID]; found || holdsComment(task, operation.CommentID) {
+				continue
+			}
+			dropped = append(dropped, core.DroppedCommentEdit{
+				CommentID:   operation.CommentID,
+				OperationID: operation.ID,
+				Commit:      commit,
+				Body:        operation.Body,
+			})
+		}
+	}
+	return dropped
+}
+
+func holdsComment(task core.TaskData, id string) bool {
+	for _, comment := range task.Comments {
+		if comment.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // classify reports the one situation, if any, in which this pack expresses

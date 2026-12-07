@@ -380,9 +380,20 @@ Two clones racing an edit and a removal of the same comment converge on the
 removal in either order. If the removal reaches `origin` first, the edit
 replays onto a task whose comment is gone, changes nothing, and so records no
 commit; the clone that made it keeps its pre-replay tip parked under
-`refs/workbook/reconciled/` for a while, as every reconciliation does. If the
-edit reaches `origin` first, the removal replays after it and both stay in
-history.
+`refs/workbook/reconciled/`, as every reconciliation does. If the edit reaches
+`origin` first, the removal replays after it and both stay in history.
+
+The first order loses an intent, so it is reported rather than counted as
+already applied: the fetch that drops the edit lists a `comment-removed`
+conflict carrying the dropped text and the parked ref, without stopping the
+replay, and a watcher holds it for the next command like any other conflict.
+The text is kept only on that clone's parked ref. Keeping it there rather than
+somewhere shared is deliberate and the smallest change that keeps it both
+recoverable and visible: the set-aside reader never counts an edit of a comment
+the task no longer holds as carried, so that parked ref is exempt from the
+retention bound and the board shows the edit until it is copied back or
+dismissed. Writing the text into shared history would publish words their
+author never chose to publish over a removal somebody else chose to make.
 
 The SQLite projection is unchanged. The operation rows it already keeps for
 `show --history` are what the derivation reads, so an existing cache serves it

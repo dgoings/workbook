@@ -1,8 +1,14 @@
 package core
 
-// ConflictType discriminates the three concurrent situations Workbook refuses
-// to decide on its own. Every other concurrent field change is silent
-// last-syncer-wins, so this set is deliberately closed and small.
+import (
+	"strconv"
+	"strings"
+)
+
+// ConflictType discriminates the concurrent situations Workbook refuses to
+// decide on its own, or will not decide without saying so. Every other
+// concurrent field change is silent last-syncer-wins, so this set is
+// deliberately closed and small.
 type ConflictType string
 
 const (
@@ -17,17 +23,28 @@ const (
 	// ConflictTombstone reports a local operation that cannot apply because
 	// the fetched history tombstoned the task first.
 	ConflictTombstone ConflictType = "tombstone"
+	// ConflictCommentRemoved reports local edits of a comment that the fetched
+	// history had already removed. It is the one member that does not stop
+	// replay: the removal stands and the edit is dropped, which is the
+	// documented rule (see applyCommentEdit), so there is nothing to decide
+	// about the task's history. What is reported is the loss: without it the
+	// person who made the edit would read "already applied upstream" and
+	// believe it went through, while the text survives only on this clone's
+	// parked tip.
+	ConflictCommentRemoved ConflictType = "comment-removed"
 )
 
-// Conflict names one task whose replay stopped and carries exactly the detail
-// a caller needs to decide what to do. Exactly one detail member is populated,
-// selected by Type.
+// Conflict names one task whose replay stopped, or whose replayed comment edits
+// were dropped, and carries exactly the detail a caller needs to decide what to
+// do. Exactly one detail member is populated, selected by Type.
 type Conflict struct {
 	TaskID      string               `json:"taskId"`
 	Type        ConflictType         `json:"type"`
 	Description *DescriptionConflict `json:"description,omitempty"`
 	Dependency  *DependencyConflict  `json:"dependency,omitempty"`
 	Tombstone   *TombstoneConflict   `json:"tombstone,omitempty"`
+	// CommentRemoved is the detail of a comment-removed conflict.
+	CommentRemoved *CommentRemovedConflict `json:"commentRemoved,omitempty"`
 	// Remote names the remote whose history the conflict was met against,
 	// when that is not origin. It is empty for origin, so a project that
 	// shares its tasks through origin reports exactly what it always did.
@@ -40,6 +57,12 @@ func conflictRemote(remote string) string {
 		return DefaultTasksRemote
 	}
 	return remote
+}
+
+// ConflictRemoteName is the remote a conflict's wording names: remote, or
+// origin when it is empty.
+func ConflictRemoteName(remote string) string {
+	return conflictRemote(remote)
 }
 
 // ConflictRemote is what a conflict's Remote member holds for remote: the
@@ -77,6 +100,29 @@ type TombstoneConflict struct {
 	Value       string        `json:"value,omitempty"`
 }
 
+// CommentRemovedConflict lists the local comment edits a replay dropped
+// because the fetched history had removed their comments, and where their text
+// can still be read.
+//
+// ParkedRef is this clone's parked tip, which holds every dropped edit's
+// commit. It is never pushed, so the edits are recoverable only on the clone
+// that reported them. A parked tip holding such an edit is not retired by the
+// retention bound: it is reported as a set-aside edit until somebody copies the
+// text back into a new comment or dismisses it.
+type CommentRemovedConflict struct {
+	ParkedRef string               `json:"parkedRef"`
+	Edits     []DroppedCommentEdit `json:"edits"`
+}
+
+// DroppedCommentEdit is one dropped comment edit: the comment it edited, the
+// operation and the parked commit that recorded it, and the text it wrote.
+type DroppedCommentEdit struct {
+	CommentID   string `json:"commentId"`
+	OperationID string `json:"operationId"`
+	Commit      string `json:"commit"`
+	Body        string `json:"body"`
+}
+
 // ConflictError summarizes a conflict list as the command's failure. The
 // envelope carries the detail; this message only has to tell a person which
 // task or how many need a decision.
@@ -102,9 +148,34 @@ func ConflictDetail(conflict Conflict) string {
 	case ConflictTombstone:
 		return conflictRemote(conflict.Remote) + " tombstoned this task, so the local " +
 			string(conflict.Tombstone.Operation) + " operation cannot apply"
+	case ConflictCommentRemoved:
+		return commentRemovedDetail(conflict)
 	default:
 		return string(conflict.Type)
 	}
+}
+
+func commentRemovedDetail(conflict Conflict) string {
+	remote := conflictRemote(conflict.Remote)
+	detail := conflict.CommentRemoved
+	if detail == nil || len(detail.Edits) == 0 {
+		return remote + " removed a comment this clone edited, so the edit was dropped"
+	}
+	if len(detail.Edits) == 1 {
+		return remote + " removed comment " + detail.Edits[0].CommentID +
+			", so the local edit of it was dropped; its text is kept in " + detail.ParkedRef
+	}
+	comments := make([]string, 0, len(detail.Edits))
+	seen := make(map[string]struct{}, len(detail.Edits))
+	for _, edit := range detail.Edits {
+		if _, found := seen[edit.CommentID]; found {
+			continue
+		}
+		seen[edit.CommentID] = struct{}{}
+		comments = append(comments, edit.CommentID)
+	}
+	return remote + " removed comment(s) " + strings.Join(comments, ", ") + ", so " +
+		strconv.Itoa(len(detail.Edits)) + " local edit(s) of them were dropped; their text is kept in " + detail.ParkedRef
 }
 
 // ConfigConflictType discriminates the concurrent configuration situations

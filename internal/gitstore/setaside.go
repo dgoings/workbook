@@ -493,10 +493,14 @@ func compactedFrom(root, parkedRoot core.Snapshot) bool {
 //     afterwards. Origin's own states from before then never count, so an
 //     edit whose value origin held once and changed again before the
 //     conflict stays reported.
-//   - It adds a comment, and the task now holds a comment by the same person
-//     with the same text that was not there before the two sides parted: the
-//     text was copied back in, which gives it a new ID. Removing that copy
-//     brings the set-aside comment back.
+//   - It adds a comment, or edits one, and the task now holds a comment by the
+//     same person with the same text that was not there before the two sides
+//     parted: the text was copied back in, which gives it a new ID. Removing
+//     that copy brings the set-aside comment back.
+//
+// An edit of a comment the task no longer holds is never carried, though
+// applying it changes nothing: the fold drops it, so it is reported until its
+// text is copied back into a new comment or it is dismissed.
 //
 // Every other edit is reported. One that cannot be applied at all — the task
 // was deleted, or its history compacted, since — is reported, since nothing
@@ -599,8 +603,17 @@ func holdsOnly(pack core.OperationPack, ids map[string]struct{}) bool {
 
 // carriedBy reports whether applying pack, as a replay would apply it, to any
 // of states changes nothing the task shows.
+//
+// A state that no longer holds a comment the pack edits does not carry the
+// pack, although applying it changes nothing: the fold drops an edit of a
+// removed comment, so "nothing changed" there means the edit was lost, not
+// that the task already has it. Counting it as carried would make the parked
+// tip settled, and the retention bound would delete the only copy of the text.
 func carriedBy(states []core.StateDocument, pack core.OperationPack) bool {
 	for _, state := range states {
+		if len(droppedCommentEdits(state.Task, "", pack)) > 0 {
+			continue
+		}
 		attempt := pack
 		attempt.LogicalClock = state.LogicalClock + 1
 		attempt.HistoryGeneration = state.History.Generation
@@ -612,8 +625,8 @@ func carriedBy(states []core.StateDocument, pack core.OperationPack) bool {
 	return false
 }
 
-// withoutCopiedComments returns pack without the comment additions whose text
-// task holds again under a new ID, by the same person, in a comment that was
+// withoutCopiedComments returns pack without the comment additions, and the
+// comment edits, whose text task holds again under a new ID, by the same person, in a comment that was
 // not there before the two sides parted (before), and whether it removed any.
 // When before is nil, which comments were there is unknown (the task was
 // compacted since), and none counts as a copy: an older comment with the same
@@ -621,7 +634,8 @@ func carriedBy(states []core.StateDocument, pack core.OperationPack) bool {
 func withoutCopiedComments(pack core.OperationPack, task core.TaskData, before map[string]struct{}) (core.OperationPack, bool) {
 	kept := make([]core.Operation, 0, len(pack.Operations))
 	for _, operation := range pack.Operations {
-		if operation.Type == core.OperationCommentAdd && commentCopied(operation, pack.Actor.ID, task, before) {
+		if (operation.Type == core.OperationCommentAdd || operation.Type == core.OperationCommentEdit) &&
+			commentCopied(operation, pack.Actor.ID, task, before) {
 			continue
 		}
 		kept = append(kept, operation)

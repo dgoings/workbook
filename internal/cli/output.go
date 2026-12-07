@@ -390,8 +390,9 @@ func writeThreadMutationOutcome(
 }
 
 // writeConflicts renders the same list the JSON envelope carries. The three
-// values a description conflict reports are printed in full because retyping
-// the wanted text is the whole resolution.
+// values a description conflict reports, and the text of a comment edit a
+// removal dropped, are printed in full because retyping the wanted text is the
+// whole resolution.
 func writeConflicts(output io.Writer, conflicts []core.Conflict) {
 	for _, conflict := range conflicts {
 		fmt.Fprintf(output, "Conflict:\t%s\t%s\t%s\n", conflict.TaskID, conflict.Type, core.ConflictDetail(conflict))
@@ -405,6 +406,13 @@ func writeConflicts(output io.Writer, conflicts []core.Conflict) {
 			fmt.Fprintf(output, "\tpath:\t%s\n", strings.Join(conflict.Dependency.Path, " → "))
 		case conflict.Tombstone != nil:
 			fmt.Fprintf(output, "\tblocked:\t%s\t%s\n", conflict.Tombstone.OperationID, conflict.Tombstone.Operation)
+		case conflict.CommentRemoved != nil:
+			// The dropped text is printed in full, for the reason a
+			// description conflict's is: retyping it is the whole recovery.
+			for _, edit := range conflict.CommentRemoved.Edits {
+				fmt.Fprintf(output, "\tdropped:\t%s\t%s\t%s\n", edit.CommentID, edit.Commit, singleLine(edit.Body))
+			}
+			fmt.Fprintf(output, "\tkept in:\t%s\n", conflict.CommentRemoved.ParkedRef)
 		}
 	}
 }
