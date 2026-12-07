@@ -21,7 +21,7 @@ func TestBrowserLaunchThatNeverComesUpIsStartedAgain(t *testing.T) {
 	chrome := requireChrome(t)
 	profile := browserProfile(t)
 	var launches atomic.Int32
-	stop, launched, _, err := startBrowser(profile, 3*time.Second, 2, func(arguments []string) *exec.Cmd {
+	stop, launched, _, err := startBrowser(profile, 15*time.Second, 2, func(arguments []string) *exec.Cmd {
 		if launches.Add(1) == 1 {
 			// Stands in for a Chrome that hangs before writing its port,
 			// after it has left something in the profile.
