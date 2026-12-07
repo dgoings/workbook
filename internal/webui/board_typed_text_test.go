@@ -3,6 +3,7 @@ package webui
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"mime"
 	"net/http"
 	"os/exec"
@@ -291,8 +292,8 @@ func TestBoardKeepsDirectionalMarksAndReplacesOverrides(t *testing.T) {
 		"a\u202db\u202ec":              "a b c",
 		"a\u2066b\u2067c\u2068d\u2069": "a b c d ",
 	} {
-		if got := withoutDirectionControls(value); got != want {
-			t.Errorf("withoutDirectionControls(%q) = %q, want %q", value, got, want)
+		if got := drawnText(value); got != want {
+			t.Errorf("drawnText(%q) = %q, want %q", value, got, want)
 		}
 	}
 
@@ -314,11 +315,11 @@ setTimeout(async () => {
   const title = findElement(main, (element) => element.id === "task-title");
   if (title.value !== `+strconv.Quote(hebrew)+`) throw new Error("the title field holds " + JSON.stringify(title.value));
   if (shownLine(`+strconv.Quote(marked)+`) !== `+strconv.Quote(marked)+`) throw new Error("shownLine dropped a mark");
-  if (withoutDirectionControls("a\u202eb\u2066c") !== "a b c") throw new Error("an override or an isolate was drawn");
+  if (drawnText("a\u202eb\u2066c") !== "a b c") throw new Error("an override or an isolate was drawn");
 }, 0);
 `)
 	program = strings.Replace(program, "function shownLine(", "globalThis.shownLine = shownLine; function shownLine(", 1)
-	program = strings.Replace(program, "function withoutDirectionControls(", "globalThis.withoutDirectionControls = withoutDirectionControls; function withoutDirectionControls(", 1)
+	program = strings.Replace(program, "function drawnText(", "globalThis.drawnText = drawnText; function drawnText(", 1)
 	if output, err := nodeCommand(node, program).CombinedOutput(); err != nil {
 		t.Fatalf("execute the directional mark render: %v\n%s", err, output)
 	}
@@ -481,5 +482,166 @@ setTimeout(() => {
 	program = strings.Replace(program, "function attachmentShownName(", "globalThis.attachmentShownName = attachmentShownName; function attachmentShownName(", 1)
 	if output, err := nodeCommand(node, program).CombinedOutput(); err != nil {
 		t.Fatalf("execute the attachment name helper: %v\n%s", err, output)
+	}
+}
+
+// drawnTextCases is what the board draws for each value, in the served page
+// and in the client alike: the Hangul fillers that draw as blank space \u2014
+// U+3164 always, U+115F when no vowel follows to make it part of a syllable \u2014
+// and every control character but a tab, a line feed and a carriage return
+// become spaces. A raw ESC in a description would otherwise reach the page.
+var drawnTextCases = []struct {
+	Value string `json:"value"`
+	Want  string `json:"want"`
+}{
+	{"Pay\u3164\u3164\u3164the invoice", "Pay   the invoice"},
+	{"\u3164\u115f", "  "},
+	{"x\u115fy", "x y"},
+	{"\u115f\u1161\u11a8", "\u115f\u1161\u11a8"},
+	{"\u115f\ud7b0", "\u115f\ud7b0"},
+	{"red\u001b[31m text\u0007", "red [31m text "},
+	{"first\nsecond\r\nthird\tcolumn", "first\nsecond\r\nthird\tcolumn"},
+	{"next\u0085line\u000bvertical\u000cfeed\u007f", "next line vertical feed "},
+	{"\u05e9\u05dc\u05d5\u05dd!\u200f", "\u05e9\u05dc\u05d5\u05dd!\u200f"},
+	{"a\u202eb", "a b"},
+}
+
+func TestDrawnTextBlanksFillersAndControlCharacters(t *testing.T) {
+	t.Parallel()
+	for _, test := range drawnTextCases {
+		if got := drawnText(test.Value); got != test.Want {
+			t.Errorf("drawnText(%q) = %q, want %q", test.Value, got, test.Want)
+		}
+	}
+
+	// The served card: a title, a label and a description.
+	task := clientPlacementTask("WB-01J0000000000000000000FL01", "Pay\u3164\u3164the\u115f invoice", core.StatusReady, core.PriorityMedium)
+	task.Labels = []string{"urgent\u3164\u0007now"}
+	task.Description = "Line\u001b[2J one"
+	handler := listHandler(t, func(context.Context) ([]core.Task, error) { return []core.Task{task}, nil })
+	page := request(t, handler, http.MethodGet, "/").Body.String()
+	for _, unwanted := range []string{"\u3164", "\u115f", "\u001b", "\u0007"} {
+		if strings.Contains(page, unwanted) {
+			t.Errorf("the served board draws %q", unwanted)
+		}
+	}
+	for _, want := range []string{"Pay  the  invoice", "urgent  now", "Line [2J one"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the served board does not draw %q", want)
+		}
+	}
+}
+
+// The client draws every typed text with the same cleaning as the served page,
+// and shownLine \u2014 a link's label, an author \u2014 collapses what it blanks: a
+// label of fillers draws as nothing at all rather than as blank space.
+func TestClientDrawnTextAgreesWithTheServedPage(t *testing.T) {
+	t.Parallel()
+	node := requireNode(t)
+	cases, err := json.Marshal(drawnTextCases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := threadPageProgram(t, []core.Task{threadPageTask()}, `
+setTimeout(() => {
+  for (const test of `+string(cases)+`) {
+    const got = drawnText(test.value);
+    if (got !== test.want) throw new Error("drawnText(" + JSON.stringify(test.value) + ") = " + JSON.stringify(got) + ", want " + JSON.stringify(test.want));
+  }
+  const lines = [
+    ["\u3164\u3164\u115f", ""],
+    ["The\u3164plan\u001b", "The plan"],
+    ["\u115f\u1161", "\u115f\u1161"],
+  ];
+  for (const [value, want] of lines) {
+    const got = shownLine(value);
+    if (got !== want) throw new Error("shownLine(" + JSON.stringify(value) + ") = " + JSON.stringify(got) + ", want " + JSON.stringify(want));
+  }
+  const link = attachmentShownName({ kind: "link", label: "\u3164\u3164", url: "https://example.test/" });
+  if (link !== "https://example.test/") throw new Error("a link labelled with fillers is named " + JSON.stringify(link));
+}, 0);
+`)
+	program = strings.Replace(program, "function drawnText(", "globalThis.drawnText = drawnText; function drawnText(", 1)
+	program = strings.Replace(program, "function shownLine(", "globalThis.shownLine = shownLine; function shownLine(", 1)
+	program = strings.Replace(program, "function attachmentShownName(", "globalThis.attachmentShownName = attachmentShownName; function attachmentShownName(", 1)
+	if output, err := nodeCommand(node, program).CombinedOutput(); err != nil {
+		t.Fatalf("execute the client's drawn text: %v\n%s", err, output)
+	}
+}
+
+// drawnTextProbe is a page script that waits until the page draws every text
+// in want, then answers which of them it found and every filler or control
+// character other than a tab or a line break the page drew: in a text node
+// outside a script or style, in an accessible name, tooltip, placeholder or
+// alternative text, or in a one-line text field. An editor that opens on its
+// own, such as the description's, shows the stored text exactly, and a
+// checkbox's value is not drawn, so neither is read.
+const drawnTextProbe = `(async () => {
+  const want = %s;
+  const unwanted = /[\u3164\u115f\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
+  const drawn = () => {
+    const parts = [];
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.parentElement && node.parentElement.closest("script, style, template")) continue;
+      parts.push(node.nodeValue);
+    }
+    for (const element of document.querySelectorAll("*")) {
+      for (const name of ["aria-label", "title", "placeholder", "alt"]) {
+        if (element.hasAttribute(name)) parts.push(element.getAttribute(name));
+      }
+      if (element.tagName === "INPUT" && (element.type === "text" || element.type === "search")) parts.push(element.value);
+    }
+    parts.push(document.title);
+    return parts.join("\n");
+  };
+  for (let turn = 0; turn < 100 && !want.every((text) => drawn().includes(text)); turn++) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  const text = drawn();
+  return {
+    found: want.filter((wanted) => text.includes(wanted)),
+    unwanted: (text.match(unwanted) || []).map((character) => "U+" + character.codePointAt(0).toString(16).toUpperCase().padStart(4, "0"))
+  };
+})()`
+
+// In a real browser, neither the board nor a task page draws the blank Hangul
+// fillers U+3164 and U+115F or a raw ESC from a title, a label, a link's label,
+// a description or a comment — not in the page's text, not in a one-line
+// field, and not in what it names an element by.
+func TestBrowserDrawsNoFillersOrRawEscapes(t *testing.T) {
+	t.Parallel()
+	task := threadPageTask()
+	task.Title = "Pay\u3164\u3164the\u115f invoice"
+	task.Labels = []string{"urgent\u3164\u001bnow"}
+	task.Description = "Line\u001b[2J one\u3164and\u115f two"
+	task.Comments[0].Body = "Remark\u001b[31m in red\u3164here"
+	task.Attachments[1].Label = "Design\u3164\u115f doc\u001b"
+	handler := listHandler(t, func(context.Context) ([]core.Task, error) { return []core.Task{task}, nil })
+	for _, page := range []struct {
+		path string
+		want []string
+	}{
+		{"/", []string{"Pay  the  invoice", "urgent  now"}},
+		{"/tasks/" + task.ID, []string{"Pay  the  invoice", "urgent  now", "one and  two", "in red here", "Design doc"}},
+	} {
+		t.Run(page.path, func(t *testing.T) {
+			t.Parallel()
+			want, err := json.Marshal(page.want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result struct {
+				Found    []string `json:"found"`
+				Unwanted []string `json:"unwanted"`
+			}
+			openInBrowser(t, handler, browserPage{Width: 1280, Height: 900, Path: page.path, Script: fmt.Sprintf(drawnTextProbe, want)}, &result)
+			if len(result.Found) != len(page.want) {
+				t.Errorf("the page draws %q of %q", result.Found, page.want)
+			}
+			if len(result.Unwanted) > 0 {
+				t.Errorf("the page draws %v", result.Unwanted)
+			}
+		})
 	}
 }

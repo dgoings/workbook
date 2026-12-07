@@ -637,8 +637,9 @@ address that does, give it a name that never appears as an ordinary word.
 ### Invisible characters are drawn as the board's docs describe
 
 A title or a file name can carry characters that draw as nothing, or that
-reverse the text after them. The board draws direction overrides and isolates
-as spaces, and in file names it draws blank-looking fillers as one space, as
+reverse the text after them. The board draws direction overrides and isolates,
+control characters and the Hangul fillers U+3164 and U+115F as spaces, and in
+file names it draws every blank-looking filler as one space, as
 [the reference](reference.md#local-web-board) describes. It leaves three
 direction marks in place (U+200E, U+200F and U+061C), because Hebrew and
 Arabic writers rely on them; marks placed between digits can still make

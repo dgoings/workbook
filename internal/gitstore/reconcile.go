@@ -303,6 +303,12 @@ type taskReplay struct {
 	// stops: a pack cannot be applied to a deleted task.
 	originWins bool
 	overridden *core.Conflict
+	// overriddenDescription is the first commit the replay wrote that
+	// applied a description over a conflicting one, when originWins. Only a
+	// description conflict overrides an edit of this task: a dependency that
+	// closes a cycle does so through another task's dependency, which is
+	// kept.
+	overriddenDescription string
 	// held is every operation the history being replayed onto already
 	// records, as far as the caller read it. A pack all of whose operations
 	// are held with the same content is skipped, whatever its commit ID, and
@@ -336,6 +342,7 @@ type taskReplay struct {
 // which happens only for a conflict; every other concurrent change is silent
 // last-syncer-wins.
 func (replay *taskReplay) next(ctx context.Context, r *Repository, local core.Snapshot) (bool, error) {
+	overrides := false
 	if replay.held != nil {
 		recorded, err := replay.held.match(replay.taskID, local.Head, local.Operation)
 		if err != nil {
@@ -361,6 +368,9 @@ func (replay *taskReplay) next(ctx context.Context, r *Repository, local core.Sn
 		}
 		if replay.overridden == nil {
 			replay.overridden = conflict
+		}
+		if conflict.Type == core.ConflictDescription && replay.overriddenDescription == "" {
+			overrides = true
 		}
 	}
 	if replay.generation == "" && replayNoOp(replay.parent.State, local.Operation) {
@@ -436,6 +446,9 @@ func (replay *taskReplay) next(ctx context.Context, r *Repository, local core.Sn
 	}
 	replay.parent = core.Snapshot{Head: head, Operation: pack, State: state}
 	replay.replayed++
+	if overrides {
+		replay.overriddenDescription = head
+	}
 	if replay.held != nil {
 		if err := replay.held.record(head, pack); err != nil {
 			return false, err
@@ -803,6 +816,52 @@ type parkedRef struct {
 	index    int
 	name     string
 	objectID string
+	// overridden is the commit the side ref name+overriddenRefSuffix names,
+	// or empty when there is none: the replayed commit that applied
+	// origin's description over this clone's (see replayOntoLocalCheckpoint).
+	overridden string
+}
+
+// overriddenRefSuffix names the side ref beside a parked ref that records
+// where a replay of origin's edits onto this clone's checkpoint overrode the
+// description the parked tip holds: refs/workbook/reconciled/<id>/<n> parks
+// the pre-sync tip, and refs/workbook/reconciled/<id>/<n>-overridden names the
+// replayed commit that wrote origin's text over it. The suffix keeps it out of
+// every enumeration of parked refs, which reads only <id>/<n>, and it goes
+// wherever its parked ref goes. It is local, never pushed, and holds no data
+// of its own: what it says is which commit it names.
+const overriddenRefSuffix = "-overridden"
+
+// overriddenRefName is the side ref beside the parked ref name.
+func overriddenRefName(name string) string {
+	return name + overriddenRefSuffix
+}
+
+// refNames is the parked ref's name and, when it has one, its side ref's.
+func (ref parkedRef) refNames() []string {
+	if ref.overridden == "" {
+		return []string{ref.name}
+	}
+	return []string{ref.name, overriddenRefName(ref.name)}
+}
+
+// overriddenCommits is the commit the side ref names, as a list of
+// zero or one, for a walk that starts there as well.
+func (ref parkedRef) overriddenCommits() []string {
+	if ref.overridden == "" {
+		return nil
+	}
+	return []string{ref.overridden}
+}
+
+// deleteLines is the update-ref --stdin lines that delete the parked ref and
+// its side ref, each only while it still names what it was listed with.
+func (ref parkedRef) deleteLines() string {
+	line := fmt.Sprintf("delete %s %s\n", ref.name, ref.objectID)
+	if ref.overridden != "" {
+		line += fmt.Sprintf("delete %s %s\n", overriddenRefName(ref.name), ref.overridden)
+	}
+	return line
 }
 
 // parkedTaskHeads returns the orphaned tips this clone retains, grouped by task.
@@ -822,14 +881,17 @@ func (r *Repository) parkedTaskHeads(ctx context.Context, config core.ProjectCon
 }
 
 // nextParkedRefIndexes returns the index each task's next parked ref should
-// use, one greater than the highest already present.
+// use, one greater than the highest already present. A side ref left without
+// its parked ref, by a hand edit or a build that did not know it, counts as
+// present too, so a new parked ref never takes a name whose side ref records
+// an override of some other tip.
 func (r *Repository) nextParkedRefIndexes(ctx context.Context, config core.ProjectConfig) (map[string]int, error) {
-	refs, err := r.listParkedRefs(ctx, config, reconciledRefPrefix)
+	refs, orphans, err := r.listParkedRefsAndOrphans(ctx, config, reconciledRefPrefix)
 	if err != nil {
 		return nil, err
 	}
 	next := make(map[string]int, len(refs))
-	for _, ref := range refs {
+	for _, ref := range append(refs, orphans...) {
 		if ref.index >= next[ref.taskID] {
 			next[ref.taskID] = ref.index + 1
 		}
@@ -891,8 +953,8 @@ func (r *Repository) PruneParkedRefs(ctx context.Context, config core.ProjectCon
 	input.WriteString("start\noption no-deref\n")
 	names := make([]string, 0, len(retired))
 	for _, ref := range retired {
-		fmt.Fprintf(&input, "delete %s %s\n", ref.name, ref.objectID)
-		names = append(names, ref.name)
+		input.WriteString(ref.deleteLines())
+		names = append(names, ref.refNames()...)
 	}
 	input.WriteString("prepare\ncommit\n")
 	if _, err := r.Git(
@@ -924,7 +986,7 @@ func (r *Repository) prunableParkedRefs(ctx context.Context, config core.Project
 	}
 	names := make([]string, 0, len(retired))
 	for _, ref := range retired {
-		names = append(names, ref.name)
+		names = append(names, ref.refNames()...)
 	}
 	return names, nil
 }
@@ -934,32 +996,49 @@ func (r *Repository) prunableParkedRefs(ctx context.Context, config core.Project
 // disposable local bookkeeping, and a stray hand-written ref must not be able to
 // stop synchronization.
 func (r *Repository) listParkedRefs(ctx context.Context, config core.ProjectConfig, prefix string) ([]parkedRef, error) {
+	refs, _, err := r.listParkedRefsAndOrphans(ctx, config, prefix)
+	return refs, err
+}
+
+// listParkedRefsAndOrphans is listParkedRefs, and also every side ref whose
+// parked ref is not there, as the parked ref it would belong to with an empty
+// objectID.
+func (r *Repository) listParkedRefsAndOrphans(ctx context.Context, config core.ProjectConfig, prefix string) ([]parkedRef, []parkedRef, error) {
 	keys, err := r.keySet(ctx, config)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	contents, err := r.Git(ctx, nil, "for-each-ref", "--format=%(refname)%00%(objectname)", prefix)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(contents) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if contents[len(contents)-1] != '\n' {
-		return nil, core.Errorf(core.CategoryCorruptData, "Git returned an unterminated ref record")
+		return nil, nil, core.Errorf(core.CategoryCorruptData, "Git returned an unterminated ref record")
 	}
 
 	refs := make([]parkedRef, 0, bytes.Count(contents, []byte{'\n'}))
+	overridden := make(map[string]string)
+	sideTask := make(map[string]string)
 	for _, line := range bytes.Split(contents[:len(contents)-1], []byte{'\n'}) {
 		name, objectID, split := strings.Cut(string(line), "\x00")
 		if !split || objectID == "" {
-			return nil, core.Errorf(core.CategoryCorruptData, "Git returned an invalid ref record")
+			return nil, nil, core.Errorf(core.CategoryCorruptData, "Git returned an invalid ref record")
 		}
 		if !strings.HasPrefix(name, reconciledRefPrefix) {
-			return nil, core.Errorf(core.CategoryCorruptData, "Git returned a ref outside %q", reconciledRefPrefix)
+			return nil, nil, core.Errorf(core.CategoryCorruptData, "Git returned a ref outside %q", reconciledRefPrefix)
 		}
 		taskID, suffix, found := strings.Cut(strings.TrimPrefix(name, reconciledRefPrefix), "/")
 		if !found || !keys.Owns(taskID) {
+			continue
+		}
+		if parked, side := strings.CutSuffix(suffix, overriddenRefSuffix); side {
+			if index, err := strconv.Atoi(parked); err == nil && index >= 0 && strconv.Itoa(index) == parked {
+				overridden[strings.TrimSuffix(name, overriddenRefSuffix)] = objectID
+				sideTask[strings.TrimSuffix(name, overriddenRefSuffix)] = taskID
+			}
 			continue
 		}
 		index, err := strconv.Atoi(suffix)
@@ -968,5 +1047,14 @@ func (r *Repository) listParkedRefs(ctx context.Context, config core.ProjectConf
 		}
 		refs = append(refs, parkedRef{taskID: taskID, index: index, name: name, objectID: objectID})
 	}
-	return refs, nil
+	for position := range refs {
+		refs[position].overridden = overridden[refs[position].name]
+		delete(overridden, refs[position].name)
+	}
+	var orphans []parkedRef
+	for name, objectID := range overridden {
+		index, _ := strconv.Atoi(strings.TrimPrefix(name, reconciledRefPrefix+sideTask[name]+"/"))
+		orphans = append(orphans, parkedRef{taskID: sideTask[name], index: index, name: name, overridden: objectID})
+	}
+	return refs, orphans, nil
 }

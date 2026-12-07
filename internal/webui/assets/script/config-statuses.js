@@ -493,8 +493,8 @@
         control.className = modifier ? "admin-button " + modifier : "admin-button";
         text(control, caption);
         // A description names a status or priority by its label; see
-        // withoutDirectionControls.
-        if (description) control.setAttribute("aria-label", withoutDirectionControls(description));
+        // drawnText.
+        if (description) control.setAttribute("aria-label", drawnText(description));
         control.addEventListener("click", onClick);
         controls.push(control);
         blockPanelControl(control, blocked);
@@ -515,8 +515,8 @@
         control.className = modifier ? "admin-button " + modifier : "admin-button";
         text(control, caption);
         // A description names a status or priority by its label; see
-        // withoutDirectionControls.
-        if (description) control.setAttribute("aria-label", withoutDirectionControls(description));
+        // drawnText.
+        if (description) control.setAttribute("aria-label", drawnText(description));
         controls.push(control);
         blockPanelControl(control, blocked);
         return control;

@@ -1003,8 +1003,8 @@ func TestFetchReportsConflictReplayingOriginOntoLocalCheckpoint(t *testing.T) {
 
 	// The local text is recoverable from the parked pre-sync tip.
 	parked := reconciledRefPrefix + task.ID + "/0"
-	if names := parkedRefNames(t, first, task.ID); !slices.Equal(names, []string{parked}) {
-		t.Fatalf("parked refs = %v, want only %s", names, parked)
+	if names := parkedRefNames(t, first, task.ID); !slices.Equal(names, []string{parked, overriddenRefName(parked)}) {
+		t.Fatalf("parked refs = %v, want only %s and the record of the override", names, parked)
 	}
 	if got := refValue(t, first, parked); got != local {
 		t.Fatalf("parked ref = %s, want the pre-sync tip %s", got, local)
@@ -1029,8 +1029,8 @@ func TestFetchReportsConflictReplayingOriginOntoLocalCheckpoint(t *testing.T) {
 	if len(again.Fetch.Conflicts) != 0 {
 		t.Fatalf("second Sync() conflicts = %#v, want none", again.Fetch.Conflicts)
 	}
-	if names := parkedRefNames(t, first, task.ID); !slices.Equal(names, []string{parked}) {
-		t.Fatalf("parked refs after the second Sync() = %v, want only %s", names, parked)
+	if names := parkedRefNames(t, first, task.ID); !slices.Equal(names, []string{parked, overriddenRefName(parked)}) {
+		t.Fatalf("parked refs after the second Sync() = %v, want only %s and its record", names, parked)
 	}
 }
 

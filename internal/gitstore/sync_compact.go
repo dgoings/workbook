@@ -759,11 +759,12 @@ func (r *Repository) replayOntoLocalCheckpoint(
 	case replay.overridden != nil:
 		conflict := fromLocalSide(*replay.overridden)
 		outcome.Update = &canonicalRefUpdate{
-			TaskID:     request.TaskID,
-			Next:       replay.parent.Head,
-			Expected:   request.Local.Head,
-			ParkedRef:  fmt.Sprintf("%s%s/%d", reconciledRefPrefix, request.TaskID, parkedIndex),
-			ParkedHead: request.Local.Head,
+			TaskID:         request.TaskID,
+			Next:           replay.parent.Head,
+			Expected:       request.Local.Head,
+			ParkedRef:      fmt.Sprintf("%s%s/%d", reconciledRefPrefix, request.TaskID, parkedIndex),
+			ParkedHead:     request.Local.Head,
+			OverriddenHead: replay.overriddenDescription,
 		}
 		outcome.Snapshot = replay.parent
 		outcome.Conflict = &conflict

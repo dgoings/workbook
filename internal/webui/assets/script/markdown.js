@@ -86,8 +86,8 @@
       // and no event listener is ever attached to anything built here.
 
       // Every character of a rendering is drawn without its direction controls;
-      // see withoutDirectionControls.
-      function markdownText(value) { return document.createTextNode(withoutDirectionControls(value)); }
+      // see drawnText.
+      function markdownText(value) { return document.createTextNode(drawnText(value)); }
       function markdownNode(tagName, children) {
         const element = document.createElement(tagName);
         if (children && children.length) element.append(...children);

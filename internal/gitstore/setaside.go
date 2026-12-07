@@ -285,6 +285,12 @@ type verdictPlan struct {
 	// tipOnly ends with the task's tip.
 	parkedOnly []string
 	tipOnly    []string
+	// override, for a parked tip with a record of where a replay overrode
+	// its description, is the overriding commit and its parent. Then base is
+	// empty, parkedOnly is the parked tip's whole chain, root first, and
+	// tipOnly is the task's history from the overriding commit on when it is
+	// still there, and the task's whole history otherwise.
+	override [2]string
 }
 
 // computeVerdicts works out what each parked tip holds, with a fixed number of
@@ -301,9 +307,12 @@ func (r *Repository) computeVerdicts(ctx context.Context, config core.ProjectCon
 		}
 	}
 
-	objects := make([]string, 0, 2*len(requests))
+	objects := make([]string, 0, 3*len(requests))
 	for _, request := range requests {
 		objects = append(objects, request.ref.objectID, request.tip)
+		if request.ref.overridden != "" {
+			objects = append(objects, request.ref.overridden)
+		}
 	}
 	kinds, err := r.objectKinds(ctx, objects)
 	if err != nil {
@@ -318,21 +327,26 @@ func (r *Repository) computeVerdicts(ctx context.Context, config core.ProjectCon
 			problem(request, true, "it points at a %s, not a commit", kind)
 		case kinds[request.tip] != "commit":
 			problem(request, false, "the task's tip %s cannot be read", request.tip)
+		case request.ref.overridden != "" && kinds[request.ref.overridden] != "commit":
+			problem(request, true, "the record of where a replay overrode it, %s, is not a commit in this clone", request.ref.overridden)
 		default:
 			walkable = append(walkable, request)
 		}
 	}
 
-	starts := make([]string, 0, 2*len(walkable))
+	starts := make([]string, 0, 3*len(walkable))
 	for _, request := range walkable {
 		starts = append(starts, request.ref.objectID, request.tip)
+		if request.ref.overridden != "" {
+			starts = append(starts, request.ref.overridden)
+		}
 	}
 	graph, err := r.parentGraph(ctx, starts)
 	if err != nil {
 		graph = make(map[string][]string)
 		alone := walkable[:0:0]
 		for _, request := range walkable {
-			own, err := r.parentGraph(ctx, []string{request.ref.objectID, request.tip})
+			own, err := r.parentGraph(ctx, append([]string{request.ref.objectID, request.tip}, request.ref.overriddenCommits()...))
 			if err != nil {
 				problem(request, false, "its history cannot be walked: %v", err)
 				continue
@@ -361,6 +375,35 @@ func (r *Repository) computeVerdicts(ctx context.Context, config core.ProjectCon
 		for position, commit := range tipChain {
 			onTip[commit] = position
 		}
+		if request.ref.overridden != "" {
+			// A parked tip with a record of where a replay overrode its
+			// description is judged by that record alone, wherever the task's
+			// history has gone since (overriddenVerdict). Its other edits were
+			// carried by that replay with nothing written over them.
+			parkedAt, onHistory := onTip[request.ref.objectID]
+			if onHistory && parkedAt == 0 {
+				// A projection that has not caught up with the fetch.
+				verdicts[request.ref.name] = parkedVerdict{objectID: request.ref.objectID, tip: request.tip}
+				continue
+			}
+			overriding, err := commitChain(graph, request.ref.overridden)
+			if err != nil || len(overriding) < 2 {
+				problem(request, true, "the record of where a replay overrode it, %s, has no history before it", request.ref.overridden)
+				continue
+			}
+			plan := verdictPlan{
+				request:    request,
+				override:   [2]string{overriding[0], overriding[1]},
+				parkedOnly: oldestFirst(parkedChain),
+				tipOnly:    oldestFirst(tipChain),
+			}
+			if at, found := onTip[request.ref.overridden]; found && onHistory && at < parkedAt {
+				// Every state from the overriding commit on is still here.
+				plan.tipOnly = oldestFirst(tipChain[:at+1])
+			}
+			plans = append(plans, plan)
+			continue
+		}
 		plan := verdictPlan{request: request}
 		shared := len(parkedChain)
 		for position, commit := range parkedChain {
@@ -371,12 +414,24 @@ func (r *Repository) computeVerdicts(ctx context.Context, config core.ProjectCon
 			}
 		}
 		if shared == 0 {
-			// The parked tip is in the task's own history, so it holds
-			// nothing the task lacks. That is not for good: a caller showing
-			// a projection that has not caught up with the fetch that parked
-			// it passes the very tip the fetch moved the task off, and the
-			// answer for the tip it moved to is a different one.
-			verdicts[request.ref.name] = parkedVerdict{objectID: request.ref.objectID, tip: request.tip}
+			// The parked tip is in the task's own history, so every edit it
+			// holds is recorded there. That alone does not settle them: a
+			// replay of origin's edits onto a checkpoint this clone made
+			// parks the pre-sync tip, writes origin's edits on top of it,
+			// and on a description conflict applies origin's text over this
+			// clone's, recording the commit that did so in the parked ref's
+			// side ref (see overriddenRefSuffix). Without that record nothing
+			// on the parked tip was written over.
+			//
+			// A caller showing a projection that has not caught up with the
+			// fetch that parked it passes the very tip the fetch moved the
+			// task off, and the answer for the tip it moved to is a
+			// different one, so that answer is not for good.
+			if onTip[request.ref.objectID] == 0 {
+				verdicts[request.ref.name] = parkedVerdict{objectID: request.ref.objectID, tip: request.tip}
+			} else {
+				verdicts[request.ref.name] = parkedVerdict{objectID: request.ref.objectID, tip: request.tip, lasting: true}
+			}
 			continue
 		}
 		tipEnd := len(tipChain)
@@ -412,6 +467,10 @@ func (r *Repository) computeVerdicts(ctx context.Context, config core.ProjectCon
 		for _, commit := range plan.tipOnly {
 			need(taskID, commit)
 		}
+		if plan.override[0] != "" {
+			need(taskID, plan.override[0])
+			need(taskID, plan.override[1])
+		}
 	}
 	read, err := r.readTaskHeadsPartial(ctx, config, heads)
 	if err != nil {
@@ -439,6 +498,15 @@ func (r *Repository) computeVerdicts(ctx context.Context, config core.ProjectCon
 		tip, err := snapshots(taskID, plan.tipOnly)
 		if err != nil {
 			problem(plan.request, false, "the task's history cannot be read: %v", err)
+			continue
+		}
+		if plan.override[0] != "" {
+			overriding, err := snapshots(taskID, plan.override[:])
+			if err != nil {
+				problem(plan.request, true, "the record of where a replay overrode it cannot be read: %v", err)
+				continue
+			}
+			verdicts[plan.request.ref.name] = overriddenVerdict(plan.request, parked, overriding[1].State, overriding[0], tip)
 			continue
 		}
 		var base *core.Snapshot
@@ -591,6 +659,96 @@ func setAsideVerdict(request verdictRequest, base *core.Snapshot, parked, tip []
 		})
 	}
 	return verdict
+}
+
+// overriddenVerdict decides what a parked tip with a record of where a replay
+// overrode its description holds that the task lacks. chain is the parked
+// tip's history, root first; before is the task's state just before the
+// overriding commit, and overriding that commit; since is every state of the
+// task's history the overriding commit is still on from that commit on, or,
+// once the task's history has moved off it, every state of the task's
+// history now.
+//
+// When this clone compacted a task and origin edited its older copy,
+// synchronization replays origin's edits onto the checkpoint, on top of
+// whatever this clone edited since, and on a description conflict origin's
+// text is applied over this clone's on purpose (replayOntoLocalCheckpoint).
+// The pre-sync tip is parked, and is then an ancestor of the task, so its
+// edits are all "in the history", though origin never saw the text it
+// overrode. An ordinary reconcile leaves such an edit out of the history and
+// reports it, and so does this: the text the task held just before the
+// overriding commit is reported, as the edit that set it.
+//
+// That edit is the first commit of the run at the end of chain that holds the
+// text. It may be the chain's root, the checkpoint: a description edited here
+// and compacted before it was published is held by the checkpoint alone, and
+// is then reported as the description field.set it amounts to, under the
+// checkpoint's commit, actor and time.
+//
+// This is the one rule for such a parked tip, whatever has happened to the
+// task's history since. The record, the overriding commit and the parked
+// chain are all kept by the two refs, so a later compaction on origin, which
+// moves the task off the history the override is on and lists the overridden
+// operation among those it compacted, settles nothing. The text is settled
+// once a state in since holds it again, because somebody copied it back:
+// while the task's history still holds the override, a copy back made since
+// settles it even after a later change, and once a compaction has moved the
+// task off that history only the states since then count. Every other edit on
+// chain was carried by the replay with nothing written over it, and never
+// counts. No verdict here is for good, so one is never reused once the task
+// moves.
+func overriddenVerdict(request verdictRequest, chain []core.Snapshot, before core.StateDocument, overriding core.Snapshot, since []core.Snapshot) parkedVerdict {
+	settled := parkedVerdict{objectID: request.ref.objectID, tip: request.tip}
+	text := before.Task.Description
+	if len(chain) == 0 || overriding.State.Task.Description == text {
+		return settled
+	}
+	for _, snapshot := range since {
+		if snapshot.State.Task.Description == text {
+			return settled
+		}
+	}
+	if chain[len(chain)-1].State.Task.Description != text {
+		// Origin's own edits changed the description before the override,
+		// so the text written over was never this clone's alone.
+		return settled
+	}
+	owner := len(chain) - 1
+	for owner > 0 && chain[owner-1].State.Task.Description == text {
+		owner--
+	}
+	edit := chain[owner]
+	operations := append([]core.Operation(nil), edit.Operation.Operations...)
+	if owner == 0 || len(descriptionOperations(edit.Operation)) == 0 {
+		id := ""
+		if len(edit.Operation.Operations) > 0 {
+			id = edit.Operation.Operations[0].ID
+		}
+		operations = []core.Operation{{ID: id, Type: core.OperationFieldSet, Field: "description", Value: text}}
+	}
+	return parkedVerdict{
+		objectID: request.ref.objectID,
+		tip:      request.tip,
+		edits: []core.SetAsideEdit{{
+			ParkedRef:  request.ref.name,
+			Parked:     request.ref.objectID,
+			Commit:     edit.Head,
+			Actor:      edit.Operation.Actor.ID,
+			WallTime:   edit.Operation.WallTime,
+			Operations: operations,
+		}},
+	}
+}
+
+// descriptionOperations is the operations in pack that set the description.
+func descriptionOperations(pack core.OperationPack) []core.Operation {
+	var found []core.Operation
+	for _, operation := range pack.Operations {
+		if operation.Type == core.OperationFieldSet && operation.Field == "description" {
+			found = append(found, operation)
+		}
+	}
+	return found
 }
 
 // holdsOnly reports a pack with operations, every one of them in ids.
@@ -821,18 +979,20 @@ func (r *Repository) DismissSetAside(ctx context.Context, config core.ProjectCon
 	gone := core.Errorf(core.CategoryNotFound, "task %s has no set-aside edits at %s; they may have been dismissed already", taskID, parkedRefName)
 	moved := core.Errorf(core.CategoryStaleWrite,
 		"the set-aside edits of task %s changed since they were shown; look at them again before dismissing them", taskID)
-	current, found, err := r.parkedRefTarget(ctx, config, taskID, parkedRefName)
+	entry, found, err := r.parkedRefEntry(ctx, config, taskID, parkedRefName)
 	if err != nil {
 		return err
 	}
 	if !found {
 		return gone
 	}
-	if current != parked {
+	if entry.objectID != parked {
 		return moved
 	}
 	var input bytes.Buffer
-	fmt.Fprintf(&input, "start\noption no-deref\ndelete %s %s\nprepare\ncommit\n", parkedRefName, parked)
+	input.WriteString("start\noption no-deref\n")
+	input.WriteString(entry.deleteLines())
+	input.WriteString("prepare\ncommit\n")
 	if _, err := r.Git(ctx, input.Bytes(), "update-ref", "--no-deref", "-m", "workbook: dismiss set-aside edits", "--stdin"); err != nil {
 		// Somebody else changed the ref between the look and the delete.
 		// Which of the two answers they get depends on what they did.
@@ -847,21 +1007,28 @@ func (r *Repository) DismissSetAside(ctx context.Context, config core.ProjectCon
 		}
 		return err
 	}
-	r.forgetVerdicts([]string{parkedRefName})
+	r.forgetVerdicts(entry.refNames())
 	return nil
 }
 
 // parkedRefTarget returns the commit one of a task's parked refs names, and
 // whether it is there.
 func (r *Repository) parkedRefTarget(ctx context.Context, config core.ProjectConfig, taskID, name string) (string, bool, error) {
+	entry, found, err := r.parkedRefEntry(ctx, config, taskID, name)
+	return entry.objectID, found, err
+}
+
+// parkedRefEntry returns one of a task's parked refs, side ref included, and
+// whether it is there.
+func (r *Repository) parkedRefEntry(ctx context.Context, config core.ProjectConfig, taskID, name string) (parkedRef, bool, error) {
 	refs, err := r.listParkedRefs(ctx, config, reconciledRefPrefix+taskID+"/")
 	if err != nil {
-		return "", false, err
+		return parkedRef{}, false, err
 	}
 	for _, ref := range refs {
 		if ref.name == name {
-			return ref.objectID, true, nil
+			return ref, true, nil
 		}
 	}
-	return "", false, nil
+	return parkedRef{}, false, nil
 }

@@ -914,6 +914,33 @@ edit copied back and changed again is shown again until it is dismissed.
 Recording the parking point would close that gap; it is local bookkeeping,
 not a format change, and is not done yet.
 
+A task this clone compacted without publishing the checkpoint is reconciled
+the other way round: `origin`'s edits to the older copy are replayed onto the
+checkpoint, and a description conflict applies `origin`'s text over this
+clone's. The parked tip is then an ancestor of the task:
+
+```text
+origin:  R ── O1                  (O1 rewrites the description)
+local:   C ── L1                  C compacts R; L1 rewrites the description
+after:   C ── L1 ── O1'           parked at refs/workbook/reconciled/<id>/0
+```
+
+`L1`'s operation is in the history, but `O1'` overrode it. The replay
+records that by creating `refs/workbook/reconciled/<id>/0-overridden` at `O1'`
+beside the parked ref, in the same ref transaction. The board reports the
+description the task held just before that commit, as the edit that set it
+(`L1` here, or the checkpoint `C` when the text was edited before the
+compaction), until a state from `O1'` on holds the text again or somebody
+dismisses it. Everything else on the parked tip, and any parked tip on the
+history without that record, is settled. The record is local bookkeeping, not
+a format: a commit ID under a name every parked-ref enumeration skips, which
+goes wherever its parked ref goes. Together the two refs keep `O1'`, its
+parent and the parked chain, so the same rule holds after `origin` compacts
+the task again and this clone adopts that checkpoint: the task is then off the
+history `O1'` is on and the new checkpoint lists `L1`'s operation as
+compacted, but neither settles the record, and adopting keeps the parked ref
+and its record while the text is still not the task's.
+
 A sync watcher, including the one a board runs, keeps in memory each conflict
 its rounds meet until the next command on the task reports it. The conflict
 names its parked ref and the commit parked there, and the held entry lasts only

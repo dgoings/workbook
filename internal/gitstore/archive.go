@@ -281,7 +281,7 @@ func (r *Repository) archiveParkedRefs(ctx context.Context, config core.ProjectC
 			if !validParkedRefName(task.TaskID, entry.name) {
 				return nil, core.Errorf(core.CategoryCorruptData, "parked ref %q does not belong to task %s", entry.name, task.TaskID)
 			}
-			names = append(names, entry.name)
+			names = append(names, entry.refNames()...)
 		}
 	}
 	return names, nil

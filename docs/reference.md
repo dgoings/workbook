@@ -3155,7 +3155,9 @@ tasks remote does not have:
   does not reach, listed on an `Unpublished:` line per ref with the task's title
   and how many operations it holds, or `never published` when the remote has no
   such ref;
-- every parked ref, listed on a `Set aside:` line.
+- every parked ref, listed on a `Set aside:` line. The record of an override
+  beside a parked ref (`<n>-overridden`) is bundled and deleted with it but not
+  listed there: it holds no edit of its own.
 
 It measures this against the remote as it is now. It lists the remote's Workbook
 refs and fetches the objects of those this checkout lacks without moving any ref,
@@ -4013,7 +4015,13 @@ somebody else's bytes, and its headers are the whole of its security:
   project's name, the history, tooltips, accessible names, an image's `alt` and
   every route's browser tab title — is drawn with its direction overrides,
   embeddings and isolates as spaces, on the page the server renders and in what
-  the page's script draws. Line breaks are kept.
+  the page's script draws. Every other control character, such as a raw ESC
+  in a description, is drawn as a space too, and so are the two Hangul fillers
+  that draw as blank space: U+3164 always, and U+115F unless a vowel jamo
+  follows it and makes it part of a syllable. A title of nothing but fillers
+  would otherwise draw as an empty card. Line breaks and tabs are kept; a
+  one-line value such as a link's label or an author collapses each run of
+  spaces to one.
 - The board keeps the three directional marks, U+200E LEFT-TO-RIGHT MARK,
   U+200F RIGHT-TO-LEFT MARK and U+061C ARABIC LETTER MARK, where the command
   line's `show` and `list` print them as spaces. A mark is an invisible letter
@@ -4376,9 +4384,43 @@ so it is shown until its text is copied back or it is dismissed, even when its
 reconciliation stopped on nothing. The exception is a comment this clone's own
 later operations removed too, whose edit is carried like any other.
 
-Dismissing is the way to clear anything else. Nothing new is recorded and no
-format changes: the answer is read from the parked refs, so it survives a
-restart and needs no record of its own. A board built without the reader shows
+A task this clone compacted, and whose checkpoint it has not published yet, is
+reconciled the other way round: `origin`'s edits to the older copy are
+replayed onto the checkpoint, on top of whatever was edited here since, and a
+description both sides rewrote takes `origin`'s text, applied over this
+clone's. The pre-sync tip is parked as usual, but it is then part of the
+task's history, so its edits are all "in the history" though `origin` never
+saw the text it overrode. So the replay also records where it did so: beside
+`refs/workbook/reconciled/<task>/<n>` it creates
+`refs/workbook/reconciled/<task>/<n>-overridden`, naming the replayed commit
+that applied `origin`'s description. That ref is local like the parked ref,
+is never pushed, holds nothing but the commit it names, and goes wherever the
+parked ref goes: a dismissal, retirement, `workbook compact`, `workbook reset`
+and a backup bundle all take the two together. For such a parked tip the
+board reports the description the task held just before that commit, as the
+edit that set it; when that is a description edited here before the
+compaction, which only the checkpoint holds, it is shown as the description
+`field.set` it amounts to, under the checkpoint's commit. That is the one rule
+for such a parked tip, whatever happens to the task afterwards: a later
+compaction on `origin` that this clone adopts moves the task off the history
+the override is on and lists the overridden edit among the operations it
+compacted, but settles nothing, and adopting it keeps the parked ref and its
+record. The edit is settled only when the task holds the text again because
+somebody copied it back, or by a dismissal. While the task's history still
+holds the overriding commit, a copy back made since settles it even after a
+later change; once a compaction has moved the task off that history, only the
+states since that compaction count. Every other edit on the parked tip was
+carried by the replay with nothing written over it and is settled, whatever is
+edited afterwards. A parked tip on the task's
+history with no such record holds nothing that was written over. A dependency
+that would close a cycle is the replay's other origin-wins conflict, but the
+path it closes runs through another task's dependency, which is kept, so it
+overrides no edit of the task: nothing is recorded and nothing is shown for
+it.
+
+Dismissing is the way to clear anything else. Apart from that one side ref no
+new record is kept and no format changes: the answer is read from the parked
+refs, so it survives a restart. A board built without the reader shows
 nothing.
 
 The board keeps, in memory, one verdict per parked ref, keyed by the commit the
@@ -4398,7 +4440,11 @@ whose commit is missing from the clone or is not a commit, one whose
 task's, or one holding another task's commits. `workbook serve` writes
 `workbook serve: skipped parked ref <ref> (commit <commit>) of <task>, which
 cannot be shown as set-aside edits: <reason>` to standard error the first time
-it meets each one, and never prunes it.
+it meets each one, and never prunes it. It names a ref once for each commit
+the ref holds, however often the board polls and however often the task's tip
+moves; it forgets a ref once a listing of its task no longer reports it, so a
+ref removed, dismissed or readable again and later met unreadable is named
+again.
 
 The poll's `presentation` carries, for a task with set-aside edits, a
 `setAside` array, oldest first, and leaves it out otherwise:
@@ -4437,9 +4483,11 @@ and writes `workbook serve: <person> dismissed the set-aside edits of <task>
 held at <ref> (commit <commit>)` to the server's standard error; nothing is
 recorded in the repository. The commits stay in the object store until Git
 collects them. A parked ref holding a set-aside edit is never pruned by
-itself, so it stays until dismissed, or until a manual `workbook compact` or
-`workbook compact --adopt <id> --discard-local` in the serving checkout drops
-it, after writing it to the backup bundle unless told `--no-backup`.
+itself, so it stays until it is copied back or dismissed, or until a manual
+`workbook compact` or `workbook compact --adopt <id> --discard-local` in the
+serving checkout drops it: compacting a task deletes every parked ref it has,
+set-aside edits included, after writing them to the backup bundle unless told
+`--no-backup`, so the text is then only in that bundle.
 
 ### Behind a sign-in proxy
 
