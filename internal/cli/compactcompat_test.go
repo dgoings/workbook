@@ -113,44 +113,22 @@ func TestAGenerationThreeBuildRefusesCompactedTask(t *testing.T) {
 }
 
 // v0061Binary compiles the v0.6.1 release from its tag, or reports the tag
-// missing as a capability this checkout lacks.
+// missing as a capability this checkout lacks. The tests that run it share one
+// build; see sharedBinary.
 func v0061Binary(t *testing.T) string {
 	t.Helper()
 	root := repositoryRoot(t)
 	if exec.Command("git", "-C", root, "rev-parse", "--verify", "--quiet", "v0.6.1^{commit}").Run() != nil {
 		testenv.MissingCapability(t, "the v0.6.1 tag is not in this checkout; fetch tags to run the older-release interop test")
 	}
-	source := t.TempDir()
-	archive := exec.Command("git", "-C", root, "archive", "--format=tar", "v0.6.1")
-	extract := exec.Command("tar", "-x", "-C", source)
-	pipe, err := archive.StdoutPipe()
-	if err != nil {
-		t.Fatalf("pipe git archive: %v", err)
-	}
-	extract.Stdin = pipe
-	if err := extract.Start(); err != nil {
-		t.Fatalf("start tar: %v", err)
-	}
-	if err := archive.Run(); err != nil {
-		t.Fatalf("git archive v0.6.1: %v", err)
-	}
-	if err := extract.Wait(); err != nil {
-		t.Fatalf("extract v0.6.1: %v", err)
-	}
-	binary := filepath.Join(t.TempDir(), "workbook")
-	if runtime.GOOS == "windows" {
-		binary += ".exe"
-	}
-	command := exec.Command("go", "build", "-buildvcs=false", "-o", binary, "./cmd/workbook")
-	command.Dir = source
-	if len(toolchainEnvironment) == 0 {
-		t.Fatal("toolchainEnvironment is empty; TestMain must record it before replacing HOME")
-	}
-	command.Env = toolchainEnvironment
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("build v0.6.1: %v\n%s", err, output)
-	}
-	return binary
+	return sharedBinary(t, "v0.6.1", func(directory string) (string, error) {
+		source := filepath.Join(directory, "src")
+		if err := extractRevision(root, "v0.6.1", source); err != nil {
+			return "", err
+		}
+		defer os.RemoveAll(source)
+		return goBuildWorkbook(source, directory, "workbook", "-trimpath", "-buildvcs=false")
+	})
 }
 
 // The v0.6.1 release, on a clone that held a task before a teammate compacted

@@ -121,6 +121,8 @@ func TestMain(m *testing.M) {
 	// environment of their own; see runWithActorEnvironment.
 	os.Unsetenv("WORKBOOK_ACTOR")
 
+	binaryRoot = filepath.Join(home, "binaries")
+
 	templateRoot = filepath.Join(home, "template")
 	if err := os.MkdirAll(templateRoot, 0o755); err != nil {
 		panic("create template root: " + err.Error())
