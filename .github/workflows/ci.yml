@@ -1,267 +1,116 @@
 name: CI
 
-# A maint/vX.Y line branch carries patch releases to an older minor version,
-# and a release is cut only from a commit Verify passed on, so pull requests
-# into a line and pushes to one are verified the same way main's are.
+# TEMPORARY measuring workflow. DO NOT MERGE.
 on:
-  push:
-    branches: [main, "maint/v*"]
   pull_request:
-    branches: [main, "maint/v*"]
-
-# Pull request runs supersede each other: only a branch's newest commit needs
-# verifying, so they share a per-ref group and cancel the run they replace.
-# Push runs must never share a group. main is verified one commit at a time, and
-# GitHub cancels not just the in-progress run of a group but any run left
-# pending in it, so a burst of merges would discard earlier merges' runs and
-# leave commits on main that CI never executed. Keying pushes on the commit
-# gives every one of them a group of its own.
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    branches: ["maint/v*"]
 
 permissions:
   contents: read
 
 jobs:
-  verify:
-    name: Verify on ${{ matrix.os }}
+  micro:
+    name: Micro on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.26.5"
+      - name: Machine
+        shell: bash
+        run: |
+          set -x
+          uname -a
+          if [ "$RUNNER_OS" = macOS ]; then
+            sysctl hw.ncpu hw.perflevel0.logicalcpu hw.perflevel1.logicalcpu hw.memsize machdep.cpu.brand_string kern.hv_vmm_present || true
+            spctl --status || true
+            DevToolsSecurity -status || true
+            sudo mdutil -s -a || true
+          else
+            nproc; lscpu; free -h
+          fi
+          df -h . "${TMPDIR:-/tmp}"
+          which -a git; git --version
+          git config --list --show-origin | grep -v extraheader || true
+          go env GOMAXPROCS GOCACHE GOFLAGS
+      - name: Build the measuring tool
+        run: go build -o "$RUNNER_TEMP/measure" .measure/main.go
+      - name: Baseline
+        run: '"$RUNNER_TEMP/measure" all'
+      - name: Cold build of the CLI (CPU bound)
+        shell: bash
+        run: |
+          export GOCACHE="$RUNNER_TEMP/cold-gocache" CGO_ENABLED=0
+          TIMEFORMAT='COLDBUILD real %R user %U sys %S'
+          time go build -buildvcs=false -trimpath -o /dev/null ./cmd/workbook
+      - name: Variant - Gatekeeper and Spotlight off
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          sudo spctl --master-disable || true
+          sudo spctl --global-disable || true
+          sudo mdutil -a -i off || true
+          spctl --status || true
+          "$RUNNER_TEMP/measure" variant
+      - name: Variant - TMPDIR on a RAM disk
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          device=$(hdiutil attach -nomount ram://4194304 | tr -d '[:space:]')
+          diskutil erasevolume APFS ramdisk "$device"
+          TMPDIR=/Volumes/ramdisk "$RUNNER_TEMP/measure" variant
+
+  suite:
+    name: Suite on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        # Workbook publishes darwin and linux archives, so ubuntu-24.04 and
-        # macos-15 carry the full Go verification (format, vet, test).
-        # windows-2025 is in the matrix for the desktop shell's checks: the
-        # desktop app ships a Windows installer, and its tests had never run
-        # on Windows before a release tried to build one. It also carries a
-        # narrow CLI build tripwire (see "Build the CLI" below); it still
-        # runs none of the full Go verification the other two runners do.
-        os: [ubuntu-24.04, macos-15, windows-2025]
+        os: [ubuntu-24.04, macos-15]
     steps:
-      # Release tags must be present: scripts/setup_dev_env_test.go builds the
-      # newest one, and treats its absence as a missing capability.
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-
-      # A change confined to the marketing site cannot change how the Go
-      # program behaves: nothing builds site/ or render.yaml, no package embeds
-      # them, and no test reads them, so the whole matrix spends six to eight
-      # minutes per runner proving something an HTML edit could not have
-      # broken. A change confined to the desktop app under desktop/ is the same
-      # story with a different answer: the Go program cannot see it either, but
-      # the app has checks of its own, which run at the end of this job instead.
-      #
-      # The obvious fix, paths-ignore on the triggers, is the wrong one here.
-      # `Verify on ubuntu-24.04` and `Verify on macos-15` are required status
-      # checks, and a run that never starts never reports them, so a site-only
-      # pull request would wait forever on a check GitHub was never going to
-      # send. The job therefore keeps triggering on everything and keeps
-      # reporting; only the expensive steps below are skipped, which brings a
-      # site-only run in at around twenty seconds.
-      #
-      # Every uncertainty here resolves to "run everything". Wrongly running
-      # the suite costs a few minutes, while wrongly skipping it lands an
-      # unverified commit on main behind a green tick, so an event this does
-      # not understand, a base commit that is missing or all zeros, a force
-      # push, a failed diff, and an empty diff all decide to verify.
-      - name: Decide whether the Go verification has to run
-        id: scope
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PULL_REQUEST_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-
-          run_everything() {
-            echo "verifying everything: $1"
-            echo "code_changed=true" >> "${GITHUB_OUTPUT}"
-            echo "desktop_changed=true" >> "${GITHUB_OUTPUT}"
-            exit 0
-          }
-
-          event="${EVENT_NAME:-}"
-          case "${event}" in
-            pull_request)
-              base="${PULL_REQUEST_BASE_SHA:-}"
-              # Three dots, so the comparison starts at the merge base: a pull
-              # request answers for the commits it added, not for whatever
-              # landed on main while it was open. Two dots would report main's
-              # own commits as differences of this branch and verify work that
-              # another run has already verified.
-              separator="..."
-              ;;
-            push)
-              base="${PUSH_BEFORE_SHA:-}"
-              # Two dots, comparing the two states directly, because a push
-              # replaces one tip with another and a force push can leave those
-              # two commits without the shared history three dots start from.
-              separator=".."
-              ;;
-            *)
-              run_everything "no diff is defined for a ${event:-missing} event"
-              ;;
-          esac
-
-          if [ -z "${base}" ]; then
-            run_everything "the ${event} event carried no base commit"
-          fi
-          # A push that creates a branch reports all zeros as its previous
-          # commit, and so does the very first push to a repository.
-          case "${base}" in
-            *[!0]*) ;;
-            *) run_everything "the ${event} event reports no previous commit (${base})" ;;
-          esac
-          # Checkout fetched the full history, so a base that is still absent
-          # means something unexpected happened -- a force push that discarded
-          # it, or a shallow fetch -- and the diff cannot be trusted.
-          if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
-            run_everything "base commit ${base} is not in the fetched history"
-          fi
-
-          if ! changed="$(git diff --name-only "${base}${separator}HEAD" 2>&1)"; then
-            run_everything "git diff ${base}${separator}HEAD failed: ${changed}"
-          fi
-          if [ -z "${changed}" ]; then
-            run_everything "the diff against ${base} is empty"
-          fi
-
-          echo "changed files:"
-          printf '%s\n' "${changed}"
-
-          # These three paths are the whole exemption from the Go verification
-          # and nothing joins them. The site and its blueprint are inert to the
-          # Go program; the desktop app is Node and has checks of its own below,
-          # which is the only reason it may skip the matrix. Prose is not inert:
-          # the suite asserts on the contents of the top-level guides and of the
-          # reference and architecture documents, so a writing change is a
-          # change this workflow has to verify.
-          #
-          # grep exits 1 when it matches nothing, which here is precisely the
-          # exempt-only case, so it is asked inside an if rather than left to
-          # kill the step under set -e.
-          if printf '%s\n' "${changed}" | grep -qvE '^(site/|render\.yaml$|desktop/)'; then
-            echo "code_changed=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "code_changed=false" >> "${GITHUB_OUTPUT}"
-            echo "nothing outside the static site and the desktop app changed; skipping the Go verification"
-          fi
-
-          # The desktop decision is the mirror image: any change under desktop/
-          # runs the shell's checks, and only a diff that positively avoids it
-          # skips them. Every failure to establish a diff has already decided
-          # to run everything above.
-          if printf '%s\n' "${changed}" | grep -qE '^desktop/'; then
-            echo "desktop_changed=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "desktop_changed=false" >> "${GITHUB_OUTPUT}"
-            echo "the desktop app did not change; skipping its checks"
-          fi
-
-      - name: Set up Go
-        if: steps.scope.outputs.code_changed == 'true' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15')
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: "1.26.5"
-
-      - name: Set up Go for Windows
-        if: steps.scope.outputs.code_changed == 'true' && matrix.os == 'windows-2025'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: "1.26.5"
-
-      # This is the only Go verification Windows gets today: `go build ./...`,
-      # `go vet ./...` and `go test ./...` do not work there until
-      # internal/perf is behind a build tag and the Unix-only tests are
-      # guarded, which is deliberately out of scope here. The binary is built
-      # to the runner's temp directory rather than the working tree, since the
-      # desktop checks below run in the same job.
-      - name: Build the CLI
-        if: steps.scope.outputs.code_changed == 'true' && matrix.os == 'windows-2025'
-        shell: bash
-        run: go build -o "${{ runner.temp }}/workbook.exe" ./cmd/workbook
-
-      # The embedded web client behavior tests execute the rendered script with
-      # node. Without one they skip, and a skipped suite reports "ok".
-      - name: Set up Node
-        if: steps.scope.outputs.code_changed == 'true' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15')
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
-
-      # Fail before the suite runs when a capability it depends on is absent,
-      # so the reason is a named missing tool rather than a shrunken run.
-      - name: Verify test capabilities
-        if: steps.scope.outputs.code_changed == 'true' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15')
-        run: scripts/check-ci-capabilities.sh
-
-      - name: Check formatting
-        if: steps.scope.outputs.code_changed == 'true' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15')
-        shell: bash
-        run: |
-          unformatted=$(gofmt -l .)
-          if [ -n "${unformatted}" ]; then
-            echo "gofmt reported unformatted files:" >&2
-            echo "${unformatted}" >&2
-            exit 1
-          fi
-
-      - name: Vet
-        if: steps.scope.outputs.code_changed == 'true' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15')
-        run: go vet ./...
-
-      # The whole tree does not compile for Windows -- internal/perf uses
-      # Unix process control -- but the CLI itself does and must keep doing
-      # so, since the desktop app's Windows installer bundles it. This catches
-      # a commit that breaks that on the fast, native runner rather than
-      # waiting for the Windows runner below.
-      - name: Cross-compile the CLI for Windows
-        if: steps.scope.outputs.code_changed == 'true' && matrix.os == 'ubuntu-24.04'
-        run: GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/workbook
-
-      # WORKBOOK_TEST_REQUIRE_CAPABILITIES turns a missing-capability skip into
-      # a failure, and skipreport writes every skip to the job summary, so a
-      # suite that quietly stopped covering something cannot report success.
-      - name: Test
-        if: steps.scope.outputs.code_changed == 'true' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15')
+      - run: go vet ./...
+      - name: Test, timed and sampled
         shell: bash
         env:
           WORKBOOK_TEST_REQUIRE_CAPABILITIES: "1"
         run: |
+          mkdir -p "$RUNNER_TEMP/measured"
+          out="$RUNNER_TEMP/measured"
+          if [ "$RUNNER_OS" = macOS ]; then
+            ps -Ao time=,comm= > "$out/ps-before.txt"
+            top -l 0 -s 20 -n 20 -o cpu -stats pid,command,cpu,time,state > "$out/top.txt" &
+          else
+            ps -Ao time=,comm= > "$out/ps-before.txt"
+            top -b -d 20 -w 160 > "$out/top.txt" &
+          fi
+          sampler=$!
+          TIMEFORMAT='SUITE real %R user %U sys %S'
           set -o pipefail
-          go test ./... -json -timeout 45m | go run ./scripts/skipreport
-
-      # The desktop app under desktop/ is Node, not Go, and nothing in the
-      # matrix above can see a bug in it. Its own checks run here, inside this
-      # job so the required checks keep reporting. They run on the Ubuntu and
-      # Windows runners because the app ships installers for both and its
-      # tests do depend on the platform: the v0.6.0-rc2 release found nine
-      # node:test cases that assumed a POSIX host. macOS is left out because
-      # the POSIX behavior Ubuntu proves is the same there, and a third runner
-      # would buy nothing. The stage script that builds the CLI the app
-      # bundles is exercised by the Go suite, since its test lives under
-      # scripts/.
-      - name: Set up Node for the desktop app
-        if: steps.scope.outputs.desktop_changed == 'true' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'windows-2025')
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+          status=0
+          { time go test ./... -json -timeout 45m > "$out/test.json" ; } 2> "$out/time.txt" || status=$?
+          kill "$sampler" || true
+          ps -Ao time=,comm= > "$out/ps-after.txt"
+          cat "$out/time.txt"
+          go run ./scripts/skipreport < "$out/test.json" | grep -E '^(ok|FAIL|--- FAIL)' || true
+          exit "$status"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
         with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: desktop/package-lock.json
-
-      - name: Install the desktop app's dependencies
-        if: steps.scope.outputs.desktop_changed == 'true' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'windows-2025')
-        working-directory: desktop
-        shell: bash
-        run: npm ci
-
-      - name: Check the desktop shell
-        if: steps.scope.outputs.desktop_changed == 'true' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'windows-2025')
-        working-directory: desktop
-        shell: bash
-        run: npm run check
+          name: measured-${{ matrix.os }}
+          path: ${{ runner.temp }}/measured
