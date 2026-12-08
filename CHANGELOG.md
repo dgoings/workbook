@@ -25,7 +25,7 @@ version order rather than at the top; a heading no newer than the previous
 release counts as no entry, so it never blocks the next release. See
 [Patch releases to an older line](CONTRIBUTING.md#patch-releases-to-an-older-line).
 
-## v0.7.1 — 2026-12-07
+## v0.7.1 — 2026-12-08
 
 Fixes and rough edges found after v0.7.0, mostly in synchronization, the
 tasks remote and the web board. Nothing changes a stored format, and no clone
@@ -96,6 +96,9 @@ has to upgrade before another. A script that reads `verified` from
 - The board draws control characters and the blank Hangul fillers U+3164 and
   U+115F as spaces in titles, labels and text, and keeps its notices off the
   row of columns on short phone screens (#240, #242).
+- The board's **Board** and **Config** links stand on the title's baseline at
+  every width. They sat a few pixels below it on a wide screen and well above
+  it on a phone (#260).
 - `workbook-bench` no longer waits five seconds past a metadata command's
   timeout when the command leaves a process behind (#239).
 - The documentation says relative due dates such as `+3D` are accepted in
@@ -115,7 +118,7 @@ has to upgrade before another. A script that reads `verified` from
 - The Node and browser tests ignore the machine's proxy and `NODE_` settings
   and pass Node 20 the flag it needs. CI compares the board's desktop layout
   with its recording on ubuntu-24.04, and a browser test reaches every card on
-  a phone held sideways (#250, #251).
+  a phone held sideways (#250, #251, #259).
 - `scripts/full-suite.sh` runs the full suite at caps measured to leave a
   laptop usable, one run at a time, and `scripts/full-suite.sh -short` does the
   same for the short suite; see [Running the full suite locally][full-suite]
