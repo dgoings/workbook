@@ -40,7 +40,11 @@
        it under the cursor. The two groups are separated here so that the links
        occupy the same place on every route — nothing that comes and goes is
        drawn before them any more. */
-    .app-header__lead { display: flex; flex-wrap: wrap; align-items: end; gap: .3rem 1.1rem; min-width: 0; }
+    /* The links stand on the title's baseline, the last line of the block
+       beside them, whatever size the title is drawn at and however tall a
+       link's own box is: on a phone each is a 44px target with its word in the
+       middle. align-items: end is for a browser without last baseline. */
+    .app-header__lead { display: flex; flex-wrap: wrap; align-items: end; align-items: last baseline; gap: .3rem 1.1rem; min-width: 0; }
     /* Both rows wrap rather than pushing the page sideways. The settings do not
        fit a phone on one line, and a flex row that cannot shrink far enough
        widens the document instead of the row: measured at a 390px viewport the
@@ -49,7 +53,7 @@
        own scroll container and is the only thing on this page that is supposed
        to scroll sideways. Wrapping costs a second line on a phone and nothing
        at any width the row already fits. */
-    .header-links { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .8rem; padding-bottom: .12rem; }
+    .header-links { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .8rem; }
     .header-link { color: var(--wb-ink); font-size: .82rem; font-weight: 750; text-underline-offset: .18em; }
     /* The reading of the board's freshness sits above the settings rather than
        beside them, because it is the one thing in this header whose width

@@ -1,11 +1,11 @@
 body display:flex flex-direction:column overflow-x:hidden overflow-y:hidden height:900px min-width:320px box-sizing:border-box font-size:16px font-weight:400 line-height:normal white-space:normal visibility:visible
  a.skip-link display:block position:fixed top:-64px left:16px padding-top:8.8px padding-right:12px padding-bottom:8.8px padding-left:12px box-sizing:border-box z-index:2 draggable
  header.app-header display:flex flex-shrink:0 align-items:end justify-content:space-between row-gap:20px column-gap:20px padding-top:20px padding-right:20px padding-bottom:20px padding-left:20px box-sizing:border-box border-bottom-width:1px
-  div.app-header__lead display:flex flex-wrap:wrap align-items:end row-gap:4.8px column-gap:17.6px min-width:0px box-sizing:border-box
+  div.app-header__lead display:flex flex-wrap:wrap align-items:last baseline row-gap:4.8px column-gap:17.6px min-width:0px box-sizing:border-box
    div display:block box-sizing:border-box
     p.eyebrow display:block margin-bottom:3.2px box-sizing:border-box font-size:11.2px font-weight:800
     h1 display:block box-sizing:border-box font-size:26.4px font-weight:700
-   nav.header-links display:flex flex-wrap:wrap align-items:baseline row-gap:4.8px column-gap:12.8px padding-bottom:1.92px box-sizing:border-box
+   nav.header-links display:flex flex-wrap:wrap align-items:baseline row-gap:4.8px column-gap:12.8px box-sizing:border-box
     a.header-link display:block box-sizing:border-box font-size:13.12px font-weight:750 draggable
     a.header-link display:block box-sizing:border-box font-size:13.12px font-weight:750 draggable
   div.header-settings display:flex flex-direction:column align-items:flow-end row-gap:8px column-gap:8px min-width:0px box-sizing:border-box
