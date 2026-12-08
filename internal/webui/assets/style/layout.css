@@ -91,6 +91,12 @@
       body { height: auto; min-height: 100vh; min-height: 100dvh; overflow: visible; }
       main { flex: 0 0 auto; overflow: visible; container-type: inline-size; padding: 0 .75rem 1rem; }
       .app-header { gap: .5rem; padding: .85rem .75rem .6rem; }
+      /* A header link here is a 44px target with its word in the middle, and
+         the word stands on the title's baseline, so the target reaches below
+         the title. The margin, the target's lower half, lets it reach into the
+         gap under the row rather than making the header taller, whatever the
+         machine's fonts make of the two baselines. */
+      .header-links { margin-bottom: -1.375rem; }
       .filter-row { padding: .5rem .75rem; }
       /* One setting is offered here, and it shares a line with the board's
          freshness: the dot and its words at the left edge, Dark Mode at the
