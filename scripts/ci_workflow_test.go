@@ -41,6 +41,9 @@ type ciWorkflow struct {
 }
 
 type ciJob struct {
+	// Name is what each check run is called. The branch ruleset and
+	// scripts/check-commit-verified.sh both read it.
+	Name   string `yaml:"name"`
 	RunsOn string `yaml:"runs-on"`
 	// If carries the job-level condition, which has to stay empty: a job that
 	// does not run reports no status, and these are required checks.
@@ -48,6 +51,11 @@ type ciJob struct {
 	Strategy struct {
 		Matrix struct {
 			OS []string `yaml:"os"`
+			// Shard is "none" for the three entries above. Include adds the
+			// entries that each run one part of the macOS suite; see
+			// TestCIWorkflowRunsTheMacOSSuiteInPartsAfterTheMerge.
+			Shard   []string `yaml:"shard"`
+			Include string   `yaml:"include"`
 		} `yaml:"matrix"`
 	} `yaml:"strategy"`
 	Steps []ciStep `yaml:"steps"`
@@ -384,7 +392,34 @@ var expensiveCIWorkflowSteps = []string{
 	"Verify test capabilities",
 	"Check formatting",
 	"Vet",
+	"Build every package on macOS",
 	"Test",
+	"Test one part of the suite on macOS",
+}
+
+// The platform clause each gated Go step carries after the decision. The matrix
+// has an entry per runner, whose shard is "none", and on a push three more
+// macos-15 entries that each run one part of the suite. So a step is one of
+// four kinds: it runs wherever Go is verified, or only on the per-runner
+// entries, or wherever tests run, or on exactly one side of the macOS split.
+const (
+	ciOnEveryGoEntry    = "(matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15')"
+	ciOnTheRunnerEntry  = "matrix.shard == 'none' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15')"
+	ciWhereTestsRun     = "(matrix.os == 'ubuntu-24.04' || (matrix.os == 'macos-15' && matrix.shard != 'none'))"
+	ciOnUbuntu          = "matrix.os == 'ubuntu-24.04'"
+	ciOnTheMacOSEntry   = "matrix.os == 'macos-15' && matrix.shard == 'none'"
+	ciOnAMacOSSuitePart = "matrix.os == 'macos-15' && matrix.shard != 'none'"
+)
+
+var ciWorkflowStepPlatforms = map[string]string{
+	"Set up Go":                           ciOnEveryGoEntry,
+	"Set up Node":                         ciWhereTestsRun,
+	"Verify test capabilities":            ciWhereTestsRun,
+	"Check formatting":                    ciOnTheRunnerEntry,
+	"Vet":                                 ciOnTheRunnerEntry,
+	"Build every package on macOS":        ciOnTheMacOSEntry,
+	"Test":                                ciOnUbuntu,
+	"Test one part of the suite on macOS": ciOnAMacOSSuitePart,
 }
 
 // Production mutation: filtering the triggers with paths-ignore, or hanging an
@@ -440,10 +475,15 @@ func TestCIWorkflowGatesTheExpensiveStepsRatherThanTheJob(t *testing.T) {
 	// ubuntu-24.04 and macos-15 positively rather than merely excluding
 	// windows-2025 -- a third published platform added to the matrix later
 	// should not silently inherit Go verification it was never asked to carry.
-	want := "steps." + gate.ID + ".outputs." + decision +
-		" == 'true' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15')"
+	// Which of the two each step names, and on which side of the macOS split,
+	// is in ciWorkflowStepPlatforms.
 	for _, name := range expensiveCIWorkflowSteps {
 		index, step := ciWorkflowStep(t, job, name)
+		platforms, ok := ciWorkflowStepPlatforms[name]
+		if !ok {
+			t.Fatalf("no platform clause is recorded for step %q", name)
+		}
+		want := "steps." + gate.ID + ".outputs." + decision + " == 'true' && " + platforms
 		if step.If != want {
 			t.Errorf("step %q is conditional on %q, want %q", name, step.If, want)
 		}
@@ -881,4 +921,174 @@ func runCIWorkflowGate(t *testing.T, script, repository, event, base string) (ma
 		decisions[name] = value
 	}
 	return decisions, string(log)
+}
+
+// ciMacOSSuiteLabel is the pull request label that asks for the macOS suite
+// before the merge.
+const ciMacOSSuiteLabel = "macos-tests"
+
+// ciMacOSSuiteShards are the parts the macOS suite is split into, in the
+// workflow's order.
+var ciMacOSSuiteShards = []string{"cli", "storage", "other"}
+
+// The macos-15 runner starts a process about five times slower than
+// ubuntu-24.04 and has three cores, so the suite that takes Ubuntu ten minutes
+// took it 25 to 55, and a pull request waited on that. The suite therefore
+// runs on macOS after the merge, on the push, where a release still waits for
+// it and a pull request does not, and in three parts so no one part is the
+// whole wait.
+//
+// Production mutation: giving the parts a job of their own with an `if:` makes
+// a pull request report one skipped check for them, and a name outside the
+// `Verify on ` prefix hides them from scripts/check-commit-verified.sh, which
+// would then cut a darwin release from a commit no macOS test ran on. They are
+// matrix entries of the one job instead, present only when they run.
+func TestCIWorkflowRunsTheMacOSSuiteInPartsAfterTheMerge(t *testing.T) {
+	t.Parallel()
+	job := readCIWorkflow(t).job(t)
+
+	// The per-runner entries keep their names, which are the required checks.
+	// A part's name only adds to one, so the release gate's prefix covers it.
+	wantName := "Verify on ${{ matrix.os }}${{ matrix.shard != 'none' && format(' ({0} tests)', matrix.shard) || '' }}"
+	if job.Name != wantName {
+		t.Errorf("job name = %q, want %q", job.Name, wantName)
+	}
+	if got := job.Strategy.Matrix.Shard; !slices.Equal(got, []string{"none"}) {
+		t.Errorf("matrix shard = %v, want [none]: the per-runner entries are not parts of the suite", got)
+	}
+
+	include := strings.Join(strings.Fields(job.Strategy.Matrix.Include), " ")
+	var entries []string
+	for _, shard := range ciMacOSSuiteShards {
+		entries = append(entries, `{"os":"macos-15","shard":"`+shard+`"}`)
+	}
+	// Every event but a pull request runs the parts, so a push does, and so
+	// does an event this workflow gains later. A pull request runs them only
+	// when it carries the label, and otherwise adds no entry at all.
+	wantInclude := "${{ fromJSON((github.event_name != 'pull_request' || " +
+		"contains(github.event.pull_request.labels.*.name, '" + ciMacOSSuiteLabel + "')) && " +
+		"'[" + strings.Join(entries, ",") + "]' || '[]') }}"
+	if include != wantInclude {
+		t.Errorf("matrix include = %q, want %q", include, wantInclude)
+	}
+
+	_, part := ciWorkflowStep(t, job, "Test one part of the suite on macOS")
+	for _, want := range []string{
+		`scripts/ci-shard-packages.sh "${SHARD}"`,
+		"set -o pipefail",
+		"-json",
+		"./scripts/skipreport",
+	} {
+		if !strings.Contains(part.Run, want) {
+			t.Errorf("the macOS part's test step is missing %q:\n%s", want, part.Run)
+		}
+	}
+	if got := part.Env["SHARD"]; got != "${{ matrix.shard }}" {
+		t.Errorf("the macOS part's test step sets SHARD to %q, want the matrix entry's shard", got)
+	}
+	if part.Env[testenv.RequireCapabilitiesVariable] == "" {
+		t.Errorf("the macOS part's test step does not set %s, so a missing capability would skip instead of failing",
+			testenv.RequireCapabilitiesVariable)
+	}
+	// The whole tree is tested in one piece only on Ubuntu; a part that also
+	// ran `./...` would run the suite three times over.
+	if strings.Contains(part.Run, "./...") {
+		t.Errorf("the macOS part's test step names the whole tree:\n%s", part.Run)
+	}
+
+	// With no tests to wait for, the macos-15 entry still has to prove the
+	// tree compiles for darwin, tests included, before a merge: vet type-checks
+	// every package and its tests, and the build links what vet does not.
+	_, build := ciWorkflowStep(t, job, "Build every package on macOS")
+	if !strings.Contains(build.Run, "go build ./...") {
+		t.Errorf("the macOS build step runs %q, want go build ./...", build.Run)
+	}
+}
+
+// Production mutation: a package the split leaves out is tested on no macOS
+// runner, with every check green, and a package in two parts is paid for
+// twice. A package added later has to land in a part without anyone editing
+// the workflow.
+func TestCIShardPackagesSplitsEveryPackageIntoExactlyOnePart(t *testing.T) {
+	t.Parallel()
+	root := repositoryRootForCI(t)
+	script := filepath.Join(root, "scripts", "ci-shard-packages.sh")
+
+	list := exec.Command("go", "list", "./...")
+	list.Dir = root
+	output, err := list.Output()
+	if err != nil {
+		t.Fatalf("go list ./...: %v", err)
+	}
+	all := strings.Fields(string(output))
+	if len(all) == 0 {
+		t.Fatal("go list ./... named no package")
+	}
+
+	owner := make(map[string]string)
+	for _, shard := range ciMacOSSuiteShards {
+		// Run from elsewhere, as nothing promises the caller's directory.
+		command := exec.Command(script, shard)
+		command.Dir = t.TempDir()
+		output, err := command.Output()
+		if err != nil {
+			t.Fatalf("%s %s: %v", script, shard, err)
+		}
+		packages := strings.Fields(string(output))
+		if len(packages) == 0 {
+			t.Errorf("part %q holds no package", shard)
+		}
+		for _, name := range packages {
+			if previous, ok := owner[name]; ok {
+				t.Errorf("package %s is in part %q and in part %q", name, previous, shard)
+			}
+			owner[name] = shard
+		}
+	}
+	for _, name := range all {
+		if _, ok := owner[name]; !ok {
+			t.Errorf("package %s is in no part, so no macOS runner tests it", name)
+		}
+	}
+	if len(owner) > len(all) {
+		t.Errorf("the parts name %d packages, but the module has %d", len(owner), len(all))
+	}
+
+	// The three heaviest packages are what the split is for. Two of them in
+	// one part would make that part the old wait again.
+	for name, want := range map[string]string{
+		"internal/cli":      "cli",
+		"internal/gitstore": "storage",
+		"internal/webui":    "other",
+	} {
+		var found bool
+		for packageName, shard := range owner {
+			if strings.HasSuffix(packageName, "/"+name) {
+				found = true
+				if shard != want {
+					t.Errorf("%s is in part %q, want %q", name, shard, want)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("no part holds %s", name)
+		}
+	}
+}
+
+// Production mutation: a misspelled part that printed nothing would hand
+// `go test` no package, and it would then test the directory it stood in.
+func TestCIShardPackagesRefusesAPartItDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	script := filepath.Join(repositoryRootForCI(t), "scripts", "ci-shard-packages.sh")
+
+	for _, arguments := range [][]string{nil, {"none"}, {"cli", "storage"}} {
+		output, err := exec.Command(script, arguments...).Output()
+		if err == nil {
+			t.Errorf("%s %v succeeded, want a refusal", script, arguments)
+		}
+		if len(output) != 0 {
+			t.Errorf("%s %v printed %q on standard output, want nothing a caller could test", script, arguments, output)
+		}
+	}
 }

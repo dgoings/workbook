@@ -25,20 +25,63 @@ permissions:
 
 jobs:
   verify:
-    name: Verify on ${{ matrix.os }}
+    # The three per-runner entries keep the names the branch ruleset requires.
+    # A part of the macOS suite adds to one, as in `Verify on macos-15 (cli
+    # tests)`, so scripts/check-commit-verified.sh, which requires every check
+    # run named `Verify on ...` before a release, requires the parts too.
+    name: Verify on ${{ matrix.os }}${{ matrix.shard != 'none' && format(' ({0} tests)', matrix.shard) || '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         # Workbook publishes darwin and linux archives, so ubuntu-24.04 and
-        # macos-15 carry the full Go verification (format, vet, test).
+        # macos-15 carry the Go verification. ubuntu-24.04 carries all of it
+        # (format, vet, test) on every event. macos-15 formats, vets and
+        # builds on every event, and its tests run in the entries `include`
+        # adds below.
         # windows-2025 is in the matrix for the desktop shell's checks: the
         # desktop app ships a Windows installer, and its tests had never run
         # on Windows before a release tried to build one. It also carries a
         # narrow CLI build tripwire (see "Build the CLI" below); it still
         # runs none of the full Go verification the other two runners do.
         os: [ubuntu-24.04, macos-15, windows-2025]
+        # "none" marks the three entries above as a runner's own entry, not a
+        # part of the macOS suite.
+        shard: [none]
+        # The macOS test suite runs after the merge, not before it. Starting
+        # a process costs about five times more on macos-15 than on
+        # ubuntu-24.04, the suite starts some 220,000 of them, and the runner
+        # has three cores with none idle, so the suite Ubuntu finishes in
+        # about ten minutes took macOS 25 to 55 (measured 2026-12-06 to
+        # 2026-12-08), with up to 39 more waiting for a runner. Every pull
+        # request waited on that. In the 60 runs measured it failed 11 times
+        # where Ubuntu passed, each time on a test's timing and never on a
+        # defect in the program.
+        #
+        # So a push to main or to a line branch adds three more macos-15
+        # entries, which test one part of the suite each at the same time
+        # (scripts/ci-shard-packages.sh decides which packages), and a pull
+        # request adds none. A release still waits for all of them, because
+        # they are named `Verify on ...`. What this gives up is that a break
+        # only macOS shows is found after its merge.
+        #
+        # A pull request that changes what may differ on macOS can ask for
+        # the parts before its merge with the `macos-tests` label. The label
+        # is read when the run starts, so add it and then push, or open the
+        # pull request with it.
+        #
+        # The parts are matrix entries and not a job of their own on purpose.
+        # A job with an `if:` reports one skipped check on every pull request,
+        # and a release cut from that commit would be refused for it. An entry
+        # that is not added reports nothing. Each entry names `shard`, which
+        # the three above already set to "none", so it cannot merge into one
+        # of them and becomes an entry of its own.
+        include: >-
+          ${{ fromJSON((github.event_name != 'pull_request'
+          || contains(github.event.pull_request.labels.*.name, 'macos-tests'))
+          && '[{"os":"macos-15","shard":"cli"},{"os":"macos-15","shard":"storage"},{"os":"macos-15","shard":"other"}]'
+          || '[]') }}
     steps:
       # Release tags must be present: scripts/setup_dev_env_test.go builds the
       # newest one, and treats its absence as a missing capability.
@@ -189,19 +232,23 @@ jobs:
       # The embedded web client behavior tests execute the rendered script with
       # node. Without one they skip, and a skipped suite reports "ok".
       - name: Set up Node
-        if: steps.scope.outputs.code_changed == 'true' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15')
+        if: steps.scope.outputs.code_changed == 'true' && (matrix.os == 'ubuntu-24.04' || (matrix.os == 'macos-15' && matrix.shard != 'none'))
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
 
       # Fail before the suite runs when a capability it depends on is absent,
-      # so the reason is a named missing tool rather than a shrunken run.
+      # so the reason is a named missing tool rather than a shrunken run. This
+      # and Node above are for the entries that run tests: ubuntu-24.04, and
+      # the parts of the macOS suite.
       - name: Verify test capabilities
-        if: steps.scope.outputs.code_changed == 'true' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15')
+        if: steps.scope.outputs.code_changed == 'true' && (matrix.os == 'ubuntu-24.04' || (matrix.os == 'macos-15' && matrix.shard != 'none'))
         run: scripts/check-ci-capabilities.sh
 
+      # Formatting and vet run once for a runner, on its own entry. The parts
+      # of the macOS suite run beside the macos-15 entry that has done both.
       - name: Check formatting
-        if: steps.scope.outputs.code_changed == 'true' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15')
+        if: steps.scope.outputs.code_changed == 'true' && matrix.shard == 'none' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15')
         shell: bash
         run: |
           unformatted=$(gofmt -l .)
@@ -212,8 +259,16 @@ jobs:
           fi
 
       - name: Vet
-        if: steps.scope.outputs.code_changed == 'true' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15')
+        if: steps.scope.outputs.code_changed == 'true' && matrix.shard == 'none' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15')
         run: go vet ./...
+
+      # A pull request runs no test on macOS, so this entry is what says the
+      # tree still compiles for darwin before a merge. Vet above type-checks
+      # every package and its tests there, files built only for darwin
+      # included, and this links the programs, which vet does not.
+      - name: Build every package on macOS
+        if: steps.scope.outputs.code_changed == 'true' && matrix.os == 'macos-15' && matrix.shard == 'none'
+        run: go build ./...
 
       # The whole tree does not compile for Windows -- internal/perf uses
       # Unix process control -- but the CLI itself does and must keep doing
@@ -234,8 +289,11 @@ jobs:
       # scheme and leaves out what follows the machine's fonts, so it does not
       # depend on which runner that is; ubuntu-24.04 is the one with the
       # shorter test run and the faster Chrome start.
+      #
+      # This is the whole suite in one piece, which only ubuntu-24.04 runs.
+      # macOS runs the same packages in the step after it.
       - name: Test
-        if: steps.scope.outputs.code_changed == 'true' && (matrix.os == 'ubuntu-24.04' || matrix.os == 'macos-15')
+        if: steps.scope.outputs.code_changed == 'true' && matrix.os == 'ubuntu-24.04'
         shell: bash
         env:
           WORKBOOK_TEST_REQUIRE_CAPABILITIES: "1"
@@ -243,6 +301,25 @@ jobs:
         run: |
           set -o pipefail
           go test ./... -json -timeout 75m | go run ./scripts/skipreport
+
+      # One part of the suite, on an entry `include` added; see the matrix
+      # above for when there is one. The three parts together test every
+      # package once, which scripts/ci_workflow_test.go holds them to, with
+      # the same capability rule and skip report as the step above.
+      - name: Test one part of the suite on macOS
+        if: steps.scope.outputs.code_changed == 'true' && matrix.os == 'macos-15' && matrix.shard != 'none'
+        shell: bash
+        env:
+          WORKBOOK_TEST_REQUIRE_CAPABILITIES: "1"
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -o pipefail
+          packages=$(scripts/ci-shard-packages.sh "${SHARD}")
+          printf 'testing:\n%s\n' "${packages}"
+          # One import path to a line, and no import path holds white space,
+          # so splitting the list into words is what hands go test each one.
+          # shellcheck disable=SC2086
+          go test ${packages} -json -timeout 75m | go run ./scripts/skipreport
 
       # The desktop app under desktop/ is Node, not Go, and nothing in the
       # matrix above can see a bug in it. Its own checks run here, inside this

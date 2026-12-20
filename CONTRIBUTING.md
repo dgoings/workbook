@@ -134,8 +134,11 @@ are.
 against it, and the same for a `maint/vX.Y` line branch, since a patch to an
 older line is released only from a commit this workflow verified. The Go
 verification runs on `ubuntu-24.04` and `macos-15`, because Workbook publishes
-darwin and linux archives: each of those jobs verifies
-formatting with `gofmt -l .`, runs `go vet ./...`, and runs `go test ./...`.
+darwin and linux archives. On every event `ubuntu-24.04` verifies
+formatting with `gofmt -l .`, runs `go vet ./...`, and runs `go test ./...`,
+and `macos-15` verifies formatting, runs `go vet ./...` and runs
+`go build ./...`. The macOS tests run after the merge; see
+[The macOS suite](#the-macos-suite) below.
 `ubuntu-24.04` also cross-compiles the CLI for Windows
 (`GOOS=windows GOARCH=amd64 go build ./cmd/workbook`): the whole tree does not
 compile for Windows -- `internal/perf` uses Unix process control -- but the
@@ -173,6 +176,46 @@ failed on POSIX assumptions the checks had never been asked to prove wrong
 before. A change touching both `desktop/` and the Go program runs both;
 every uncertainty runs both. The stage script that builds the CLI the app
 bundles is covered by the Go suite through `scripts/desktop_stage_test.go`.
+
+### The macOS suite
+
+A pull request does not wait for the tests on macOS. `Verify on macos-15`
+formats, vets and builds, which takes a couple of minutes and proves the tree
+compiles for darwin, tests included. The tests themselves run on the push that
+follows the merge, to `main` or to a line branch, as three more `macos-15`
+matrix entries that each test one part of the suite at the same time:
+
+| Check | Packages |
+| --- | --- |
+| `Verify on macos-15 (cli tests)` | `internal/cli` |
+| `Verify on macos-15 (storage tests)` | `internal/gitstore`, `internal/projection`, `internal/perf`, `scripts` |
+| `Verify on macos-15 (other tests)` | every other package |
+
+`scripts/ci-shard-packages.sh <part>` prints a part's packages, and "other" is
+whatever the first two leave, so a new package needs no edit there. A release
+still waits for all three: `scripts/check-commit-verified.sh` requires every
+check run named `Verify on ` to have succeeded, and these are named that.
+
+The reason is the runner, not the tests. Starting a process costs about five
+times more on `macos-15` than on `ubuntu-24.04`, the suite starts some 220,000
+`git` processes, and the runner has three cores with none idle. Measured from
+2026-12-06 to 2026-12-08, the Test step took 17 to 35 minutes there on
+`maint/v0.7` and 45 to 56 on `main`, against 7 to 18 on Ubuntu, and a macOS job
+waited up to 39 minutes more for a runner, because an account gets five macOS
+jobs at once. Of 60 runs, 11 failed on macOS where Ubuntu passed, each on one
+test's timing and none on a defect in the program.
+
+What this gives up: a break that only macOS shows is found after its merge, on
+the push's run, not before. `main` or the line is then red until it is fixed,
+and no release can be cut from it meanwhile. When a pull request changes
+something that may differ on macOS, such as file system or process handling,
+ask for the tests before the merge by giving it the `macos-tests` label. The
+label is read when a run starts, so open the pull request with it, or add it
+and then push a commit; rerunning an earlier run does not see it.
+
+Splitting the suite does not make the runner faster. It gives each part three
+cores of its own, so a push starts four macOS jobs where an account runs five
+at once, and a burst of merges still queues.
 
 `Verify on windows-2025` reports like the other two, but it is not yet in the
 branch ruleset, so today it blocks a release rather than a merge:
@@ -293,9 +336,10 @@ these combined with bitwise operators. It does not follow a mode held in a
 variable, a constant declared in another file, or a `Chmod` after the
 write; review still has to catch those.
 
-CI still runs the whole tree with `-timeout 75m` as margin, in the `Test`
-step of `.github/workflows/ci.yml`. The limit is for each package, and
-`internal/cli` has taken between 40 and 55 minutes on the macOS runner.
+CI still runs the tree with `-timeout 75m` as margin, in the `Test` step of
+`.github/workflows/ci.yml` and in each macOS part. The limit is for each
+package, and `internal/cli` took between 40 and 55 minutes on the macOS
+runner while every other package ran beside it.
 
 ### Running the full suite locally
 
