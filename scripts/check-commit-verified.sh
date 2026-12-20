@@ -11,7 +11,10 @@ set -eu
 # likeliest way for a release to die after its tag exists.
 #
 # The check is on named check runs rather than on a count, so adding a platform
-# to the CI matrix automatically makes that platform required here too.
+# to the CI matrix automatically makes that platform required here too. The
+# same holds for the parts of the macOS test suite, which run only on a push
+# and are named `Verify on macos-15 (cli tests)` and so on: a pull request does
+# not wait for them, and a release does, here.
 
 usage() {
 	cat <<'USAGE'
@@ -35,7 +38,8 @@ fail() {
 
 commit=
 repository=${GITHUB_REPOSITORY:-}
-# ci.yml names its matrix job "Verify on ${{ matrix.os }}", so this prefix
+# ci.yml names every entry of its matrix job "Verify on ${{ matrix.os }}",
+# with the part's name after it for a part of the macOS suite, so this prefix
 # matches every platform it verifies and nothing else.
 prefix='Verify on '
 
