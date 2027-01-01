@@ -14,6 +14,15 @@ on:
         description: Release tag to publish, such as v0.5.0
         required: true
         type: string
+      # Set only by a caller that has itself required every CI check to pass
+      # on the exact commit the tag names. The Test step is then skipped: it
+      # would run the suite CI already ran on that commit. A pushed tag sets
+      # nothing, so it is tested here.
+      verified:
+        description: The caller required CI to pass on the tagged commit, so the suite is not run again
+        required: false
+        type: boolean
+        default: false
     secrets:
       HOMEBREW_TAP_TOKEN:
         required: true
@@ -124,11 +133,13 @@ jobs:
         with:
           go-version: "1.26.5"
 
-      # The limit is for each package and matches the Test step of ci.yml.
-      # Without it Go allows a package ten minutes, which internal/cli outruns
-      # on this runner while the rest of the tree runs beside it: the release
-      # then dies after its tag exists, on a commit CI has already passed.
+      # Skipped when the caller verified the tagged commit; see the verified
+      # input. The limit is for each package and matches the Test step of
+      # ci.yml. Without it Go allows a package ten minutes, which internal/cli
+      # outruns on this runner while the rest of the tree runs beside it: the
+      # release then dies after its tag exists.
       - name: Test
+        if: ${{ !inputs.verified }}
         run: go test ./... -timeout 75m
 
       - name: Build release archives

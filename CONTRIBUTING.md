@@ -343,7 +343,9 @@ runner while every other package ran beside it. The release workflow's `Test`
 step and `scripts/cut-release.sh` run the tree with the same limit, and a test
 in `scripts/` holds the three together: on a hosted Ubuntu runner
 `internal/cli` takes longer than Go's ten minutes, so a release run with a bare
-`go test ./...` fails after its tag has been pushed.
+`go test ./...` fails after its tag has been pushed. The release workflow runs
+that step only for a commit its caller has not verified, as What the workflow
+publishes below describes.
 
 ### Running the full suite locally
 
@@ -577,6 +579,20 @@ tag's commit has to be reachable from `main` on the remote, or, for a stable
 already contain a higher stable release. A tag on an unmerged branch, a tag on
 another line's branch, an older version tagged on newer code, or a tag on
 `main` for a line that has its own `maint/vX.Y` branch publishes nothing.
+
+The workflow runs the test suite once for each commit it publishes, and does
+not repeat a run CI has already made. Which entrance the tag came through
+decides it:
+
+| Entrance | What was checked before the tag | Suite in the release job |
+| --- | --- | --- |
+| Cut Release workflow | every `Verify on ` check run passed on the tagged commit | skipped |
+| Merged release pull request | every `Verify on ` check run passed on the reviewed head; the tag is on the merge commit | runs |
+| Tag pushed from a checkout | `scripts/cut-release.sh` ran the suite on that machine, unless `--skip-tests` | runs |
+
+The Cut Release workflow passes the release workflow `verified: true`, and the
+`Test` step is skipped for it. Nothing else may pass it: the input says the
+caller required CI to pass on the exact commit the tag names.
 
 ### Only the newest release moves
 

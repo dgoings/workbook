@@ -61,6 +61,9 @@ type releaseJob struct {
 	} `yaml:"strategy"`
 	With struct {
 		Tag string `yaml:"tag"`
+		// Verified is `any` so a job that does not pass it stays
+		// distinguishable from one that passes false.
+		Verified any `yaml:"verified"`
 	} `yaml:"with"`
 	// Secrets is what a calling job passes to the workflow it calls.
 	Secrets map[string]string `yaml:"secrets"`
@@ -1107,5 +1110,72 @@ func TestReleasePathsRunTheSuiteWithTheTimeoutCIUses(t *testing.T) {
 				t.Errorf("%s runs %q, want it to carry -timeout %s as ci.yml does", name, command, want)
 			}
 		}
+	}
+}
+
+// The release job runs the suite unless its caller says CI verified the tagged
+// commit, and only the dispatched cut can say so: it tags the commit its gate
+// checked. A merged release pull request tags the merge commit after checking
+// the reviewed head, and a pushed tag has no caller at all. Production
+// mutations: dropping the condition runs the suite twice for every dispatched
+// cut, and passing verified from release-pr.yml publishes a merge commit
+// nothing tested.
+func TestReleaseSkipsTheSuiteOnlyForACommitItsCallerVerified(t *testing.T) {
+	t.Parallel()
+
+	var release struct {
+		On struct {
+			WorkflowCall struct {
+				Inputs map[string]struct {
+					Type     string `yaml:"type"`
+					Required bool   `yaml:"required"`
+					Default  any    `yaml:"default"`
+				} `yaml:"inputs"`
+			} `yaml:"workflow_call"`
+		} `yaml:"on"`
+	}
+	if err := yaml.Unmarshal([]byte(readReleaseWorkflowFile(t, "release.yml")), &release); err != nil {
+		t.Fatalf("parse release.yml: %v", err)
+	}
+	input, ok := release.On.WorkflowCall.Inputs["verified"]
+	if !ok {
+		t.Fatalf("release.yml takes no verified input")
+	}
+	if input.Type != "boolean" || input.Required || input.Default != false {
+		t.Errorf("verified input = %+v, want an optional boolean that defaults to false", input)
+	}
+
+	var test *releaseStep
+	steps := readReleaseWorkflow(t, "release.yml").Jobs["release"].Steps
+	for index := range steps {
+		if strings.Contains(steps[index].Run, "go test ./...") {
+			if test != nil {
+				t.Fatalf("release.yml runs the suite in more than one step")
+			}
+			test = &steps[index]
+		}
+	}
+	if test == nil {
+		t.Fatalf("release.yml no longer runs go test ./... for a tag nobody verified")
+	}
+	if got, want := test.If, "${{ !inputs.verified }}"; got != want {
+		t.Errorf("the %s step runs if %q, want %q", test.Name, got, want)
+	}
+
+	cut := readReleaseWorkflow(t, "cut-release.yml")
+	if got := cut.Jobs["publish"].With.Verified; got != true {
+		t.Errorf("cut-release.yml passes verified = %v, want true: its tag job checked the commit it tagged", got)
+	}
+	// The claim rests on the gate and the tag naming one commit: the gate
+	// reads GITHUB_SHA, and the checkout the tag is made in names no other ref.
+	for _, step := range cut.Jobs["tag"].Steps {
+		if strings.HasPrefix(step.Uses, "actions/checkout@") && step.With.Ref != "" {
+			t.Errorf("cut-release.yml tags a checkout of %q, so the commit its gate verified is not the one tagged", step.With.Ref)
+		}
+	}
+
+	pullRequest := readReleaseWorkflow(t, "release-pr.yml")
+	if got := pullRequest.Jobs["publish"].With.Verified; got != nil {
+		t.Errorf("release-pr.yml passes verified = %v, want it unset: its gate checked the reviewed head, not the merge commit it tagged", got)
 	}
 }

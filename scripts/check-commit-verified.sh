@@ -3,8 +3,9 @@ set -eu
 
 # Reports whether CI verified a commit, before a release tag is created for it.
 #
-# The cut workflows push a tag and only then does the release workflow test and
-# build. A commit that fails its tests therefore burns a version number: the tag
+# The cut workflows push a tag and only then does the release workflow build,
+# and test where its caller has not passed this check for the tagged commit
+# itself. A commit that fails its tests therefore burns a version number: the tag
 # exists, nothing is published, and the version can never be reused because
 # releases only order forward. Checking that CI already passed for the exact
 # commit closes most of that window, because a failing test suite is much the

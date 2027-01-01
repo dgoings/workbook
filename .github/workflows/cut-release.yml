@@ -63,7 +63,9 @@ jobs:
       # A tag outlives the run that created it, and versions only order forward,
       # so a commit that fails its tests burns its version number. CI has
       # already run this exact suite against this exact commit; requiring it to
-      # have passed closes most of that window without running it twice.
+      # have passed closes most of that window without running it twice: the
+      # publish job below tells the release workflow the commit is verified,
+      # and it then skips its own run of the suite.
       - name: Verify CI passed for this commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -97,6 +99,8 @@ jobs:
     uses: ./.github/workflows/release.yml
     with:
       tag: ${{ needs.tag.outputs.tag }}
+      # The tag job tagged GITHUB_SHA, the commit its gate checked.
+      verified: true
     # Passed explicitly rather than inherited, so a secret added to the
     # repository later is not silently exposed to the release job.
     # The Apple ones reach only the desktop release it cascades into.
