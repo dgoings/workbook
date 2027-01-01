@@ -1,8 +1,9 @@
 'use strict'
 
-// Which of the updater's two install paths this copy of Workbench takes, kept
-// out of updater.js so it can be tested: updater.js needs Electron, and
-// scripts/check-shell.js loads every other module here without it.
+// Which of the updater's two install paths this copy of Workbench takes, and
+// whether a check found anything to offer, kept out of updater.js so they can
+// be tested: updater.js needs Electron, and scripts/check-shell.js loads every
+// other module here without it.
 //
 // No `require` of anything: the caller reads the marker and hands in the
 // answer.
@@ -32,4 +33,23 @@ function updateFlow ({ platform, signed }) {
   return platform === 'darwin' && !signed ? 'manual' : 'squirrel'
 }
 
-module.exports = { SIGNED_MARKER, updateFlow }
+/**
+ * The version an update check found to offer, or null when there is none.
+ *
+ * The feed at desktop-latest holds the newest stable release, and a release
+ * candidate is never published there. So a candidate that checks finds a
+ * version that differs from its own and is older: 1.0.0-rc1 reads 0.7.2 until
+ * 1.0.0 ships. A different version is therefore not an update. electron-updater
+ * has already compared the two and says which case it is, and only a newer
+ * version is one.
+ *
+ * @param {{ isUpdateAvailable?: boolean, updateInfo?: { version?: string } } | null | undefined} result
+ *   what autoUpdater.checkForUpdates() resolved with.
+ * @returns {string | null}
+ */
+function offeredVersion (result) {
+  if (!result?.isUpdateAvailable) return null
+  return result.updateInfo?.version ?? null
+}
+
+module.exports = { SIGNED_MARKER, updateFlow, offeredVersion }

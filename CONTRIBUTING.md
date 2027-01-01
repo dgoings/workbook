@@ -533,7 +533,9 @@ exists.
 It publishes the same four archives and checksums, on a GitHub release flagged
 as a pre-release, with the `## Unreleased` section of the changelog as its notes
 when there is one. It does not touch the Homebrew tap, so `brew upgrade` never
-serves a pre-release. A pre-release needs no changelog entry of its own and the
+serves a pre-release. The desktop pre-release it cascades into leaves
+`desktop-latest` alone in the same way, as Desktop releases below describes, so
+the site's download links and an installed Workbench never serve one either. A pre-release needs no changelog entry of its own and the
 entry check is not run, so leave `## Unreleased` where it is: it is what the
 pre-release publishes as its notes.
 
@@ -601,7 +603,7 @@ says in a notice. An older desktop tag, cut by hand or rerun, is published the
 same way: with `--latest=false`, leaving `desktop-latest` where it is. The tap is also never moved below the version its formula
 already serves, whatever the tags say. The newest release publishes exactly as
 it always did, and GitHub marks it Latest by default. A pre-release keeps its
-own rules either way: never Latest, never the tap.
+own rules either way: never Latest, never the tap, never `desktop-latest`.
 
 What is guaranteed, and what is not: the comparison reads the tags in the run's
 own checkout, taken at full depth when the job starts. Against every tag pushed
@@ -662,8 +664,8 @@ It publishes two releases from that one build. The versioned one, such as
 verifies the existing assets byte-for-byte and refuses to replace them. The
 rolling `desktop-latest` is the fixed address the download links and the app's
 updater point at, so it is moved to the new commit and its assets replaced on
-every release whose tag is the newest desktop tag, including a rerun that
-created nothing. An older desktop tag — a dispatched rerun of a superseded
+every stable release whose tag is the newest stable desktop tag, including a
+rerun that created nothing. An older desktop tag — a dispatched rerun of a superseded
 release, say — publishes its versioned release with `--latest=false`, so it
 does not take Latest from the newest release either, and leaves `desktop-latest`
 on the newest one. Both carry the macOS
@@ -694,13 +696,19 @@ newer.
 
 A desktop pre-release is a `desktop-vX.Y.Z-rcN` tag. A CLI pre-release cascades
 into one, and one can be cut by hand the same way a stable desktop release is.
-Its versioned release is flagged as a pre-release, and when it is the newest
-desktop tag it still refreshes `desktop-latest`, which is flagged alongside it:
-the rolling release is an
-address, and an address that skips a release stops being one. The next stable
-release clears the flag again. This is where the desktop app differs from the
-CLI, whose pre-release deliberately leaves the Homebrew tap alone so
-`brew upgrade` never serves one.
+Its versioned release, flagged as a pre-release, is all it publishes. It never
+moves `desktop-latest`, however new it is, for the reason a CLI pre-release
+leaves the Homebrew tap alone: the site's download links and every installed
+copy's update check read that address, and a candidate is for the people who
+went looking for one. They download it from the versioned release's own page,
+such as `desktop-v1.0.0-rc1`, and the site links there while a candidate is
+out.
+
+An installed candidate reads `desktop-latest` like any other copy. It is
+offered the stable release once that ships, because that orders after every
+candidate of its version, and it is never offered the older stable release
+`desktop-latest` holds until then. It is not told about a later candidate:
+`rc2` is another download from its own release page.
 
 ### Patch releases to an older line
 

@@ -72,66 +72,98 @@ func TestPublishDesktopReleaseCreatesTheVersionedReleaseThenTheRollingOne(t *tes
 	}
 }
 
-// A candidate has to be flagged as one in all four places it can be stated, or
-// the updater and the releases page hand an rc to everyone as a finished build.
-func TestPublishDesktopReleaseFlagsACandidateEverywhere(t *testing.T) {
+// desktop-latest is what the site's download links and every installed app's
+// updater read, so a candidate publishes its own versioned release, flagged as
+// a pre-release, and nothing else: moving the rolling release would hand an rc
+// to everyone as a finished build.
+func TestPublishDesktopReleaseLeavesTheRollingReleaseAloneForACandidate(t *testing.T) {
 	t.Parallel()
-	clone, _ := newDesktopReleaseRepository(t, "desktop-v0.6.0-rc1")
-	distribution := writeDesktopFixture(t, "", desktopAssetNames()...)
+	clone, remote := newReleaseRepository(t)
+	runCommand(t, clone, nil, "git", "tag", "--annotate", "desktop-v0.7.2", "--message", "Workbench desktop-v0.7.2")
+	commitFile(t, clone, "newer.txt", "newer work\n")
+	runCommand(t, clone, nil, "git", "push", "--quiet", "origin", "main")
+	runCommand(t, clone, nil, "git", "tag", "--annotate", "desktop-v1.0.0-rc1", "--message", "Workbench desktop-v1.0.0-rc1")
+	runCommand(t, clone, nil, "git", "push", "--quiet", "origin", "refs/tags/desktop-v0.7.2", "refs/tags/desktop-v1.0.0-rc1")
+	stableCommit := gitOutput(t, clone, "rev-parse", "desktop-v0.7.2^{commit}")
 	fakeBin, fakeGitHub := newFakeGitHubCLI(t)
 
-	output, err := runPublishDesktopRelease(
+	if output, err := runPublishDesktopRelease(
 		t, clone, fakeBin, fakeGitHub, nil,
-		"desktop-v0.6.0-rc1", distribution, "dgoings/workbook",
-	)
+		"desktop-v0.7.2", writeDesktopFixture(t, "", desktopAssetNames()...), "dgoings/workbook",
+	); err != nil {
+		t.Fatalf("publish stable desktop release: %v\n%s", err, output)
+	}
+	rollingAssetBefore, err := os.ReadFile(filepath.Join(fakeReleaseAssetsPath(fakeGitHub, "desktop-latest"), "latest-mac.yml"))
 	if err != nil {
-		t.Fatalf("publish desktop pre-release: %v\n%s", err, output)
+		t.Fatalf("read rolling asset: %v", err)
+	}
+	logBefore := readFakeGitHubLog(t, fakeGitHub)
+
+	// The candidate's build differs byte for byte, so an upload would show.
+	candidate := t.TempDir()
+	for _, name := range desktopAssetNames() {
+		writeDesktopFile(t, candidate, name, name+" from desktop-v1.0.0-rc1\n")
+	}
+	// Twice: the first run creates the versioned release, and the second is
+	// the dispatched rerun that found it already published.
+	for run := 1; run <= 2; run++ {
+		output, err := runPublishDesktopRelease(
+			t, clone, fakeBin, fakeGitHub, nil,
+			"desktop-v1.0.0-rc1", candidate, "dgoings/workbook",
+		)
+		if err != nil {
+			t.Fatalf("publish desktop pre-release run %d: %v\n%s", run, err, output)
+		}
+		if !strings.Contains(output, "desktop-v1.0.0-rc1 is a pre-release; leaving desktop-latest on the newest stable release") {
+			t.Errorf("run %d output = %q, want it to say why desktop-latest was left alone", run, output)
+		}
 	}
 
-	log := readFakeGitHubLog(t, fakeGitHub)
+	log := strings.TrimPrefix(readFakeGitHubLog(t, fakeGitHub), logBefore)
+	// Production mutation: refreshing the rolling release for a candidate, as
+	// this script once did, serves the rc from every download link and to
+	// every installed copy's update check.
+	if strings.Contains(log, "desktop-latest") {
+		t.Errorf("a candidate touched desktop-latest:\n%s", log)
+	}
+	if count := strings.Count(log, "release create desktop-v1.0.0-rc1 "); count != 1 {
+		t.Errorf("versioned release create count = %d, want one; log:\n%s", count, log)
+	}
+	// The flag is stated when the draft is created and again when it is
+	// published, because gh patches only the flags it is given.
 	for _, prefix := range []string{
-		"release create desktop-v0.6.0-rc1",
-		"release edit desktop-v0.6.0-rc1",
-		"release create desktop-latest",
+		"release create desktop-v1.0.0-rc1",
+		"release edit desktop-v1.0.0-rc1",
 	} {
 		if line := fakeGitHubLine(t, log, prefix); !strings.Contains(line, "--prerelease") {
 			t.Errorf("%q line = %q, want the pre-release flag", prefix, line)
 		}
 	}
 	// No --bundles, so the notes say only what the release is.
-	createLine := fakeGitHubLine(t, log, "release create desktop-v0.6.0-rc1")
-	if strings.Contains(createLine, "bundling") {
+	if createLine := fakeGitHubLine(t, log, "release create desktop-v1.0.0-rc1"); strings.Contains(createLine, "bundling") {
 		t.Errorf("create line = %q, want no bundled CLI named without --bundles", createLine)
 	}
-
-	// The second run finds desktop-latest already there and has to patch it
-	// rather than create it, restating the flag: gh only touches the flags it
-	// is given.
-	if output, err := runPublishDesktopRelease(
-		t, clone, fakeBin, fakeGitHub, nil,
-		"desktop-v0.6.0-rc1", distribution, "dgoings/workbook",
-	); err != nil {
-		t.Fatalf("republish desktop pre-release: %v\n%s", err, output)
+	if state, readErr := os.ReadFile(fakeReleaseStatePath(fakeGitHub, "desktop-v1.0.0-rc1")); readErr != nil || strings.TrimSpace(string(state)) != "published" {
+		t.Errorf("candidate release state = %q (%v), want published", state, readErr)
 	}
-	log = readFakeGitHubLog(t, fakeGitHub)
-	uploadLine := fakeGitHubLine(t, log, "release upload desktop-latest")
-	if !strings.Contains(uploadLine, "--clobber") {
-		t.Errorf("upload line = %q, want --clobber so the previous build's assets are replaced", uploadLine)
+	if got := gitOutput(t, remote, "rev-parse", "desktop-latest^{commit}"); got != stableCommit {
+		t.Errorf("remote desktop-latest points at %s, want the stable release's commit %s", got, stableCommit)
 	}
-	rollingEditLine := fakeGitHubLine(t, log, "release edit desktop-latest")
-	if !strings.Contains(rollingEditLine, "--prerelease") {
-		t.Errorf("rolling edit line = %q, want the pre-release flag restated", rollingEditLine)
+	rollingAssetAfter, err := os.ReadFile(filepath.Join(fakeReleaseAssetsPath(fakeGitHub, "desktop-latest"), "latest-mac.yml"))
+	if err != nil {
+		t.Fatalf("read rolling asset: %v", err)
 	}
-	if !strings.Contains(rollingEditLine, "Rolling release; currently desktop-v0.6.0-rc1.") {
-		t.Errorf("rolling edit line = %q, want the notes to name the current release", rollingEditLine)
+	if string(rollingAssetAfter) != string(rollingAssetBefore) {
+		t.Errorf("desktop-latest asset changed from %q to %q", rollingAssetBefore, rollingAssetAfter)
 	}
 }
 
-// A stable release published after a candidate has to clear the flag, or the
-// finished build stays hidden behind "pre-release" forever.
-func TestPublishDesktopReleaseClearsTheCandidateFlagOnTheRollingRelease(t *testing.T) {
+// A candidate that is the first desktop release of all still does not create
+// the rolling release: an address nobody has been given yet must not start out
+// serving an rc.
+func TestPublishDesktopReleaseDoesNotCreateTheRollingReleaseForACandidate(t *testing.T) {
 	t.Parallel()
-	clone, _ := newDesktopReleaseRepository(t, "desktop-v0.6.0-rc1")
+	clone, remote := newDesktopReleaseRepository(t, "desktop-v0.6.0-rc1")
 	distribution := writeDesktopFixture(t, "", desktopAssetNames()...)
 	fakeBin, fakeGitHub := newFakeGitHubCLI(t)
 
@@ -142,23 +174,62 @@ func TestPublishDesktopReleaseClearsTheCandidateFlagOnTheRollingRelease(t *testi
 		t.Fatalf("publish desktop pre-release: %v\n%s", err, output)
 	}
 
-	runCommand(t, clone, nil, "git", "tag", "--annotate", "desktop-v0.6.0", "--message", "Workbench desktop-v0.6.0")
-	runCommand(t, clone, nil, "git", "push", "--quiet", "origin", "refs/tags/desktop-v0.6.0")
-	stable := writeDesktopFixture(t, "", desktopAssetNames()...)
-	if output, err := runPublishDesktopRelease(
-		t, clone, fakeBin, fakeGitHub, nil,
-		"desktop-v0.6.0", stable, "dgoings/workbook",
-	); err != nil {
-		t.Fatalf("publish desktop release: %v\n%s", err, output)
+	if log := readFakeGitHubLog(t, fakeGitHub); strings.Contains(log, "desktop-latest") {
+		t.Errorf("a candidate touched desktop-latest:\n%s", log)
 	}
+	if tags := gitOutput(t, remote, "tag", "--list", "desktop-latest"); tags != "" {
+		t.Errorf("remote has a desktop-latest tag after a candidate: %q", tags)
+	}
+}
+
+// The stable release that follows a candidate moves the rolling release as any
+// newest stable release does, and clears the pre-release flag: a rolling
+// release flagged by a candidate published before candidates stopped moving it
+// would otherwise stay hidden behind "pre-release" for good.
+func TestPublishDesktopReleaseMovesTheRollingReleaseForTheStableReleaseAfterACandidate(t *testing.T) {
+	t.Parallel()
+	clone, remote := newReleaseRepository(t)
+	fakeBin, fakeGitHub := newFakeGitHubCLI(t)
+
+	// Each release is tagged and published before the next exists, as they are
+	// in life: the tags a run can see decide what it treats as the newest.
+	for _, tag := range []string{"desktop-v0.7.2", "desktop-v1.0.0-rc1", "desktop-v1.0.0"} {
+		commitFile(t, clone, tag+".txt", "work for "+tag+"\n")
+		runCommand(t, clone, nil, "git", "tag", "--annotate", tag, "--message", "Workbench "+tag)
+		runCommand(t, clone, nil, "git", "push", "--quiet", "origin", "main", "refs/tags/"+tag)
+		distribution := t.TempDir()
+		for _, name := range desktopAssetNames() {
+			writeDesktopFile(t, distribution, name, name+" from "+tag+"\n")
+		}
+		if output, err := runPublishDesktopRelease(
+			t, clone, fakeBin, fakeGitHub, nil,
+			tag, distribution, "dgoings/workbook",
+		); err != nil {
+			t.Fatalf("publish %s: %v\n%s", tag, err, output)
+		}
+	}
+	stableCommit := gitOutput(t, clone, "rev-parse", "desktop-v1.0.0^{commit}")
 
 	log := readFakeGitHubLog(t, fakeGitHub)
 	rollingEditLine := fakeGitHubLine(t, log, "release edit desktop-latest")
 	if !strings.Contains(rollingEditLine, "--prerelease=false") {
 		t.Errorf("rolling edit line = %q, want the pre-release flag cleared for a stable release", rollingEditLine)
 	}
-	if line := fakeGitHubLine(t, log, "release create desktop-v0.6.0 "); strings.Contains(line, "--prerelease") {
+	if !strings.Contains(rollingEditLine, "Rolling release; currently desktop-v1.0.0.") {
+		t.Errorf("rolling edit line = %q, want the notes to name the current release", rollingEditLine)
+	}
+	if line := fakeGitHubLine(t, log, "release create desktop-v1.0.0 "); strings.Contains(line, "--prerelease") {
 		t.Errorf("create line = %q, want no pre-release flag on a stable release", line)
+	}
+	if got := gitOutput(t, remote, "rev-parse", "desktop-latest^{commit}"); got != stableCommit {
+		t.Errorf("remote desktop-latest points at %s, want the stable release's commit %s", got, stableCommit)
+	}
+	rollingAsset, err := os.ReadFile(filepath.Join(fakeReleaseAssetsPath(fakeGitHub, "desktop-latest"), "latest-mac.yml"))
+	if err != nil {
+		t.Fatalf("read rolling asset: %v", err)
+	}
+	if want := "latest-mac.yml from desktop-v1.0.0\n"; string(rollingAsset) != want {
+		t.Errorf("desktop-latest asset = %q, want %q", rollingAsset, want)
 	}
 }
 

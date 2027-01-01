@@ -312,8 +312,10 @@ start and find an update.
 
 Desktop releases are cut from this repository under `desktop-vX.Y.Z` tags,
 separately from the CLI's `vX.Y.Z` releases, and a rolling `desktop-latest`
-release carries the current installers at a fixed address, which is the address
-the download links and the update checks below are pinned to.
+release carries the newest stable release's installers at a fixed address,
+which is the address the download links and the update checks below are pinned
+to. A pre-release such as `desktop-v1.0.0-rc1` is published on its own release
+page and leaves that address alone.
 
 `.github/workflows/desktop-release.yml` does this. A pushed `desktop-v*` tag
 builds on a macOS, a Linux and a Windows runner, because each installer can
@@ -360,10 +362,17 @@ and Gatekeeper would refuse it on every other Mac.
 Every release publishes on the `latest` channel, pre-release or not. JSON has
 no comments, so the reason for `detectUpdateChannel: false` in `package.json`
 lives here: electron-builder otherwise reads the channel out of the version, so
-a `0.6.0-rc1` build would write `rc1-mac.yml` and no `latest-mac.yml` at all.
-The site link and the update check both follow the newest desktop release,
-which is whatever `desktop-latest` currently holds, so they would find nothing
-there.
+a `0.6.0-rc1` build would write `rc1-mac.yml` and no `latest-mac.yml` at all,
+and would look for `rc1-mac.yml` when it checks for an update. The update check
+reads whatever `desktop-latest` currently holds, which is the newest stable
+release and its `latest-mac.yml`, so a candidate would find nothing there and
+would never be offered the stable release that follows it.
+
+A candidate is never what `desktop-latest` holds, so the site link and the
+update check of every installed copy stay on the newest stable release. A
+candidate that checks finds an older version there until its stable release
+ships, and is offered nothing: the check only ever offers a version newer than
+the one running.
 
 **Windows and macOS releases** use electron-updater's native flow: download in
 the background, install on restart. On macOS that is Squirrel.Mac installing
