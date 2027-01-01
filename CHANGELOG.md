@@ -195,7 +195,9 @@ versions below.
   stands, and every other local change to the relic applies, the rest of that
   command included. A later local save of the same part is set aside with it,
   and a change to a part a compaction dropped is set aside the same way. An
-  edit to a relic the remote has deleted stops the replay. Either way the local
+  edit to a relic the remote has deleted stops the replay; a relic this clone
+  deleted and restored before it synchronized is not one the remote deleted,
+  and stays live. Either way the local
   tip is parked under
   `refs/workbook/reconciled-relics/`, and the command reports a relic conflict
   for each part, exit 8, in text and in a new `relicConflict` envelope member
@@ -442,7 +444,9 @@ versions below.
   change, or when a relic is carried only by counting a change parked in this
   checkout, which the new `relicsAside` counts. A relic conflict the run meets
   is listed as `sync` lists one, in `relicConflict` or as a `Relic conflict:`
-  line, so the output names each relic and where its change is parked.
+  line, so the output names each relic and where its change is parked. It is
+  parked and listed once: a later run in the checkout leaves the relic as it
+  is and exits 0, still counting it in `relicsAside`.
 
 ### Compatibility across versions
 - **A task with a merged description needs a build with this change to be

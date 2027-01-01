@@ -647,6 +647,12 @@ func (r *Repository) forgetAddedRemote(ctx context.Context, setup *TasksRemoteSe
 // already holds. The next synchronization with the new place publishes what
 // moved. It returns the relic conflicts the stage parked, and adds its
 // warnings to result's.
+//
+// One relic is not folded: one whose changes at the old place this checkout
+// lacks only because it parked them (relicChangesParkedHere). Folding it
+// would put a change the new place already refused back into this
+// checkout's history, for the next synchronization to refuse, park and
+// report again, twice in every run.
 func (r *Repository) moveReadSource(
 	ctx context.Context, config core.ProjectConfig, from string, result *MoveTasksResult,
 ) ([]core.RelicConflict, error) {
@@ -661,7 +667,11 @@ func (r *Repository) moveReadSource(
 	}
 	// The old place's relics now have tracking refs here, usually new ones.
 	r.noteRelicRefsMoved(from)
-	_, stage := r.syncFetchedRelics(ctx, config)
+	parked, err := r.parkedRelicTips(ctx)
+	if err != nil {
+		return nil, wrapKeepingCategory("cannot read the relics from "+from, err)
+	}
+	_, stage := r.foldFetchedRelics(ctx, config, r.relicChangesParkedHere(ctx, config, parked))
 	result.readWarnings = append(result.readWarnings, stage.warnedAt...)
 	for _, failure := range []error{stage.corruptError(), stage.newerWriterError(), stage.otherError()} {
 		if failure != nil {
@@ -669,6 +679,35 @@ func (r *Repository) moveReadSource(
 		}
 	}
 	return stage.Conflicts, nil
+}
+
+// relicChangesParkedHere answers, for a relic whose local tip and the tip
+// fetched from the old place differ, whether a move leaves the relic as it
+// is: true when the fetched history holds changes the local one lacks, and
+// every one of them is held by a relic tip parked in this checkout. An
+// earlier synchronization with the new place met a conflict on those
+// changes, parked them and reported them, and the changes the local history
+// lacks are exactly the ones it could not take. A fetched change that no
+// parked tip holds is new, so the relic is folded again and whatever the new
+// place makes of it is reported. parked is parkedRelicTips' answer.
+//
+// A history that cannot be compared is not left: the fold reads the same
+// commits and reports what is wrong with them.
+func (r *Repository) relicChangesParkedHere(
+	ctx context.Context, config core.ProjectConfig, parked map[string][]string,
+) func(relicID, local, fetched string) bool {
+	return func(relicID, local, fetched string) bool {
+		tips := parked[relicID]
+		if len(tips) == 0 {
+			return false
+		}
+		lacking, err := r.relicChangesNotHeld(ctx, config, relicID, fetched, append([]string{local}, tips...))
+		if err != nil || lacking > 0 {
+			return false
+		}
+		alone, err := r.relicChangesNotHeld(ctx, config, relicID, fetched, []string{local})
+		return err == nil && alone > 0
+	}
 }
 
 // moveCopy synchronizes with the new place, carries what the old place holds

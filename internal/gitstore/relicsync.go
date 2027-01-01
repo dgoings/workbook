@@ -146,6 +146,17 @@ type relicRefUpdate struct {
 // of this file. It never fails the fetch: what it reports is folded into the
 // fetch's result and error by the caller.
 func (r *Repository) syncFetchedRelics(ctx context.Context, config core.ProjectConfig) (relicFetchState, relicStage) {
+	return r.foldFetchedRelics(ctx, config, nil)
+}
+
+// foldFetchedRelics is syncFetchedRelics with one choice more. leave, when
+// given, is asked about each relic whose local and fetched tips differ, and a
+// relic it answers true for is left where it is: nothing of it is read,
+// moved or reported. A move reading the place it left passes one
+// (relicChangesParkedHere); a fetch from the tasks remote passes none.
+func (r *Repository) foldFetchedRelics(
+	ctx context.Context, config core.ProjectConfig, leave func(relicID, local, fetched string) bool,
+) (relicFetchState, relicStage) {
 	state := relicFetchState{Local: map[string]string{}, Tracking: map[string]string{}, Withheld: map[string]struct{}{}}
 	var stage relicStage
 	// A stage that failed leaves the push phase nothing to publish: what it
@@ -189,9 +200,14 @@ func (r *Repository) syncFetchedRelics(ctx context.Context, config core.ProjectC
 
 	var changed []string
 	for relicID, remote := range state.Tracking {
-		if local, found := state.Local[relicID]; !found || local != remote {
-			changed = append(changed, relicID)
+		local, found := state.Local[relicID]
+		if found && local == remote {
+			continue
 		}
+		if found && leave != nil && leave(relicID, local, remote) {
+			continue
+		}
+		changed = append(changed, relicID)
 	}
 	if len(changed) == 0 {
 		return state, stage

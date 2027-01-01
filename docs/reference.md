@@ -3281,7 +3281,11 @@ edits a relic and bob deletes it, bob's sync reports the relic `reconciled`
 and nothing more, and the relic is deleted in both clones. This is what
 happens to a task too. Alice's edit is not lost: it is in the relic's history,
 and `relic restore` brings the relic back with it. Only the opposite order, a
-deletion that reached the remote first, is a conflict. Here bob deleted the
+deletion that reached the remote first, is a conflict. A deletion bob took
+back with `relic restore` before he synchronized deletes nothing: his sync
+replays the delete and then the restore onto alice's edit, reports the relic
+`reconciled`, and the relic is live in both clones with her edit and any he
+made after the restore. Here bob deleted the
 third relic with `--no-sync`, alice changed it, and bob synchronized:
 
 ```sh
@@ -6439,7 +6443,13 @@ task's edit aside exits 8 with that refusal, which names each relic conflict
 after the set-aside tasks, one detail apiece. `--clean-up` then
 deletes nothing, and its `Cleaned up:` line names
 `workbook move-tasks --clean-up` as the command to run once the conflict is
-dealt with.
+dealt with. The conflict is parked and reported once, by the run that meets
+it. A later run in this clone finds the old place's change in the tip parked
+here, so it leaves the relic as it is, parks nothing more, lists no conflict
+for it and exits 0, still counting the relic in `relicsAside` with `verified`
+false, whether or not the relic was restored and the change made again in
+between. A change that reaches the old place afterwards is not in the parked
+tip, so the run that finds it tries the relic again.
 
 A move concerns this project's refs only. A ref under `refs/workbook/tasks/`
 or `refs/workbook/relics/` at the old place whose name is not one of this
