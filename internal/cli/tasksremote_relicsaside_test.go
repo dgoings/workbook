@@ -200,3 +200,92 @@ func TestMoveTasksReportsRelicChangesItSetsAside(t *testing.T) {
 		requireParkedRelicsRecoverable(t, project, parked)
 	})
 }
+
+// A relic change a move set aside is parked and reported once: by the run that
+// meets it, under one parked ref. A later run in the checkout reads the old
+// place again and finds the change parked here already, so it parks nothing
+// more, reports no conflict and exits 0, still counting the relic in
+// relicsAside. The documented recovery, restoring the relic and making the
+// change again, then leaves nothing for a run to stop on.
+func TestMoveTasksReportsAParkedRelicConflictOnce(t *testing.T) {
+	t.Parallel()
+	project, parked := stragglingRelics(t)
+
+	parkedRefs := func(relicID string) []string {
+		t.Helper()
+		return strings.Fields(cliGitOutput(t, project.seed, "for-each-ref", "--format=%(refname)",
+			"refs/workbook/reconciled-relics/"+relicID+"/"))
+	}
+	type report struct {
+		Verified    *bool `json:"verified"`
+		RelicsAside int   `json:"relicsAside"`
+	}
+	moveTasks := func(wantCode int) (report, []core.RelicConflict) {
+		t.Helper()
+		code, stdout, stderr := run(t, project.seed, "move-tasks", "--json")
+		if code != wantCode {
+			t.Fatalf("move-tasks = (%d, %q, %q), want exit %d", code, stdout, stderr, wantCode)
+		}
+		envelope := assertJSONResult(t, stdout, "move-tasks")
+		var moved report
+		if err := json.Unmarshal(envelope.Data, &moved); err != nil {
+			t.Fatal(err)
+		}
+		if moved.Verified == nil || *moved.Verified || moved.RelicsAside != len(parked) {
+			t.Fatalf("move-tasks data = %s, want verified false and %d relics aside", envelope.Data, len(parked))
+		}
+		var carried ResultEnvelope
+		if err := json.Unmarshal([]byte(stdout), &carried); err != nil {
+			t.Fatal(err)
+		}
+		if wantCode == 0 && stderr != "" {
+			t.Fatalf("move-tasks wrote %q to standard error on a run that exits 0", stderr)
+		}
+		return moved, carried.RelicConflict
+	}
+
+	_, conflicts := moveTasks(8)
+	if len(conflicts) != len(parked) {
+		t.Fatalf("the first run reports %d relic conflicts, want one for each of the %d relics: %+v",
+			len(conflicts), len(parked), conflicts)
+	}
+	tips := map[string]string{}
+	for index, relic := range parked {
+		if refs := parkedRefs(relic.id); len(refs) != 1 || conflicts[index].ParkedRef != refs[0] {
+			t.Fatalf("%s: parked refs = %v and the conflict names %q, want one ref and the conflict naming it",
+				relic.id, refs, conflicts[index].ParkedRef)
+		}
+		tips[relic.id] = relicHeadOf(t, project.seed, relic.id)
+	}
+
+	for later := 2; later <= 3; later++ {
+		if _, conflicts := moveTasks(0); len(conflicts) != 0 {
+			t.Fatalf("run %d reports the parked conflicts again: %+v", later, conflicts)
+		}
+		for _, relic := range parked {
+			if refs := parkedRefs(relic.id); len(refs) != 1 {
+				t.Fatalf("%s: run %d left parked refs %v, want the one the first run made", relic.id, later, refs)
+			}
+			if tip := relicHeadOf(t, project.seed, relic.id); tip != tips[relic.id] {
+				t.Fatalf("%s: run %d moved the relic from %s to %s", relic.id, later, tips[relic.id], tip)
+			}
+		}
+	}
+
+	requireParkedRelicsRecoverable(t, project, parked)
+	if _, conflicts := moveTasks(0); len(conflicts) != 0 {
+		t.Fatalf("the run after the recovery reports relic conflicts: %+v", conflicts)
+	}
+	for _, relic := range parked {
+		if refs := parkedRefs(relic.id); len(refs) != 1 {
+			t.Fatalf("%s: the run after the recovery left parked refs %v, want the one the first run made", relic.id, refs)
+		}
+		if got := string(shownRelic(t, project.seed, relic.id).Properties["owner"]); got != `"`+relic.value+`"` {
+			t.Fatalf("%s: owner after the run that follows the recovery = %s, want %s", relic.id, got, relic.value)
+		}
+		if there, here := strings.TrimSpace(cliGitOutput(t, project.tasks, "rev-parse", relicRef(relic.id))),
+			relicHeadOf(t, project.seed, relic.id); there != here {
+			t.Fatalf("%s: the new place is at %s and this checkout at %s, want them equal", relic.id, there, here)
+		}
+	}
+}

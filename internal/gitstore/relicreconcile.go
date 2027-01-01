@@ -416,6 +416,10 @@ func (r *Repository) replayRelic(
 			SameBase: sameRelicBodies(parent, sourceParent, pack),
 			SetAside: setAside,
 			Source:   &source.Record, SourceParent: &sourceParent.Record,
+			// The fetched tip is origin's last word on the relic. A
+			// deletion standing on a parent past a live tip is one this
+			// replay wrote from a local pack.
+			DeletedHere: parent.Record.State.Relic.Deleted && !tip.Record.State.Relic.Deleted,
 		})
 		if err != nil {
 			return fail(err)

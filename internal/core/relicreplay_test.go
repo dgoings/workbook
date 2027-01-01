@@ -266,6 +266,46 @@ func TestPlanRelicReplayOnADeletedRelic(t *testing.T) {
 	}
 }
 
+// A deletion an earlier pack of the same replay wrote is this clone's own.
+// Rule 1 stops a pack on origin's deletion only, so what follows the clone's
+// own delete replays as the local fold took it: the restore brings the relic
+// back, and an edit in or after that pack applies.
+func TestPlanRelicReplayAfterTheReplaysOwnDelete(t *testing.T) {
+	live := goldenRelicRecord(t)
+	deleted := mustApplyRelic(t, live, relicFoldPack(2,
+		RelicOperation{ID: relicTestID(334), Type: RelicOperationTombstone}))
+	title := RelicOperation{ID: relicTestID(335), Type: RelicOperationTitleSet, Title: "Edited"}
+	restore := RelicOperation{ID: relicTestID(336), Type: RelicOperationRestore}
+	tombstone := RelicOperation{ID: relicTestID(337), Type: RelicOperationTombstone}
+	own := RelicReplayInput{DeletedHere: true}
+
+	restored := replayStepFor(t, deleted, relicFoldPack(3, restore), own)
+	requireReplayApplied(t, "a restore", deleted, restored)
+	if restored.Record.State.Relic.Deleted {
+		t.Errorf("a restore after the replay's own delete: relic = %#v, want it live", restored.Record.State.Relic)
+	}
+
+	edited := replayStepFor(t, deleted, relicFoldPack(3, restore, title), own)
+	requireReplayApplied(t, "a restore, then an edit", deleted, edited)
+	if relic := edited.Record.State.Relic; relic.Deleted || relic.Title != "Edited" {
+		t.Errorf("a restore, then an edit: relic = %#v, want it live and holding the edit", relic)
+	}
+
+	// The pack after the restore meets a live relic, as any pack does.
+	later := replayStepFor(t, restored.Record, relicFoldPack(4, title), RelicReplayInput{})
+	requireReplayApplied(t, "an edit after the restore", restored.Record, later)
+
+	// A second delete still changes nothing, whoever made the first.
+	if step := replayStepFor(t, deleted, relicFoldPack(3, tombstone), own); !step.Skip || step.Conflict != nil {
+		t.Errorf("a delete of a relic the replay deleted: step = %#v, want only a skip", step)
+	}
+
+	// No local fold takes an edit of a deleted relic with no restore before
+	// it, so one here is refused as the fold refuses it and is no conflict.
+	step, err := PlanRelicReplay(deleted, relicFoldPack(3, title), own)
+	requireReplayRefused(t, "an edit with no restore", step, err)
+}
+
 func TestPlanRelicReplaySkipsWhatIsAlreadyHeld(t *testing.T) {
 	parent := goldenRelicRecord(t)
 	title := RelicOperation{ID: relicTestID(340), Type: RelicOperationTitleSet, Title: "Edited"}

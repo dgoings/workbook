@@ -24,12 +24,19 @@ import (
 // earlier pack's save of the part met a body conflict. A later save of such a
 // part that the fold onto parent ignores is set aside with it, and is neither
 // merged nor a second conflict (rule 4).
+//
+// DeletedHere is true when the deletion standing on the parent is this
+// replay's own: origin's tip is live, and an earlier local pack the replay
+// wrote deleted the relic. Rule 1 stops a pack only on a deletion origin
+// made, so the packs that follow this clone's own delete, its restore first
+// among them, replay as the local fold took them.
 type RelicReplayInput struct {
 	Held                 map[string]RelicOperation
 	SameBody             map[string]bool
 	SameBase             map[string]bool
 	SetAside             map[string]bool
 	Source, SourceParent *RelicRecord
+	DeletedHere          bool
 }
 
 // RelicBodyMergeNeed is one part whose body a replay has to merge: the body
@@ -88,9 +95,13 @@ type RelicReplayStep struct {
 // PlanRelicReplay decides what replaying one local pack onto parent does. It
 // applies, in order, the rules of a relic replay:
 //
-//  1. Onto a deleted relic, a pack of anything but relic.tombstone stops on a
-//     tombstone conflict; a pack of only relic.tombstone is skipped, as is a
-//     pack of only relic.restore onto a live relic.
+//  1. Onto a relic origin deleted, a pack of anything but relic.tombstone
+//     stops on a tombstone conflict; a pack of only relic.tombstone is
+//     skipped, as is a pack of only relic.restore onto a live relic. A relic
+//     deleted by an earlier pack of this replay (input.DeletedHere) is not
+//     one origin deleted: the rule leaves the pack to the fold, which takes
+//     the restore that follows a delete as the local fold did. Stopping
+//     there would publish the delete without the restore that took it back.
 //  2. A pack whose every operation origin already holds, with the same
 //     content, is skipped, as is one whose only operations origin lacks are
 //     body merges of a save it holds (RelicPackHeldBy). One held in part
@@ -139,7 +150,7 @@ func PlanRelicReplay(parent RelicRecord, pack RelicOperationPack, input RelicRep
 		return RelicReplayStep{}, relicReplayError(relicID, corrupt("the relic operation pack holds no operation"))
 	}
 
-	if step, decided := planRelicReplayOnDeletion(parent, pack); decided {
+	if step, decided := planRelicReplayOnDeletion(parent, pack, input.DeletedHere); decided {
 		return step, nil
 	}
 	if skip, err := relicPackHeld(pack, input.Held); err != nil || skip {
@@ -428,8 +439,9 @@ func relicReplayError(relicID string, err error) error {
 }
 
 // planRelicReplayOnDeletion is rule 1. decided is false when the rule leaves
-// the pack to the rules after it.
-func planRelicReplayOnDeletion(parent RelicRecord, pack RelicOperationPack) (RelicReplayStep, bool) {
+// the pack to the rules after it. deletedHere says the parent's deletion is
+// the replay's own, which is no conflict.
+func planRelicReplayOnDeletion(parent RelicRecord, pack RelicOperationPack, deletedHere bool) (RelicReplayStep, bool) {
 	if !parent.State.Relic.Deleted {
 		if relicPackOnly(pack, RelicOperationRestore) {
 			return RelicReplayStep{Skip: true}, true
@@ -438,6 +450,9 @@ func planRelicReplayOnDeletion(parent RelicRecord, pack RelicOperationPack) (Rel
 	}
 	if relicPackOnly(pack, RelicOperationTombstone) {
 		return RelicReplayStep{Skip: true}, true
+	}
+	if deletedHere {
+		return RelicReplayStep{}, false
 	}
 	// The operation named is the first edit; a pack that only restores, and
 	// perhaps deletes again, names its restore.

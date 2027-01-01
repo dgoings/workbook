@@ -767,7 +767,10 @@ removal that names a part the fetched history shows as a stub is a `dropped`
 conflict, set aside the same way: the fold ignores a change to a stub. Two
 changes still stop the replay, and nothing from them on is written: a change
 to a relic the fetched history has deleted, and a link added from a stub,
-which the fold would add. Counts and totals never stop it: two changes that
+which the fold would add. Only the fetched history's deletion stops it. A
+deletion the replay itself wrote, from an earlier local commit, is the clone's
+own, and the restore that follows it replays as it was made: stopping there
+would publish the deletion without the restore that took it back. Counts and totals never stop it: two changes that
 each fit may pass one together, and the replay keeps both and warns. When a
 replay meets a conflict, the relic's ref moves to the fetched tip plus every
 commit replayed, and the old local tip is parked under
@@ -2270,6 +2273,7 @@ holds. What each pair of concurrent changes gives:
 | Two changes that each fit a total and together pass it | both kept, `relic-over-limit` warning | no |
 | An edit to a part removed elsewhere | the part stays removed and holds the edit, `relic-edit-on-removed-part` warning | no |
 | A deletion that syncs second, over an edit | deleted, holding the edit, no report | no |
+| A deletion and its restore that sync second together, over an edit | live, holding the edit; the deletion and the restore both in history, no report | no |
 | Two body saves over the same version, on different lines | both edits, as a recorded [merge](#merged-bodies), `relic-body-merged` warning | no |
 | Two body saves over the same version, on overlapping or adjacent lines, or that cannot be merged otherwise | the first syncer's body; the second's save and its later saves of the part recorded and not applied, its other changes applied, its tip parked; a `body` conflict with a `reason` | no |
 | An edit that syncs second, over a deletion | deleted; the edit's tip parked; a `tombstone` conflict | yes |
