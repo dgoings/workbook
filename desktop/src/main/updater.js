@@ -26,11 +26,11 @@ const { app, dialog, shell, net } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const { autoUpdater } = require('electron-updater')
-const { SIGNED_MARKER, updateFlow } = require('./updateflow')
+const { SIGNED_MARKER, updateFlow, offeredVersion } = require('./updateflow')
 
 // Desktop releases live in this repository beside the CLI's, under their own
-// desktop-v* tags, and a rolling desktop-latest release carries the current
-// installers and feed files at a fixed address. That address is what
+// desktop-v* tags, and a rolling desktop-latest release carries the newest
+// stable release's installers and feed files at a fixed address. That address is what
 // package.json's publish block names, and what the manual macOS download reads.
 const DOWNLOAD_BASE = 'https://github.com/dgoings/workbook/releases/download/desktop-latest'
 const RELEASES_PAGE = 'https://github.com/dgoings/workbook/releases/tag/desktop-latest'
@@ -215,8 +215,7 @@ function setupUpdater (hooks = {}) {
     backgroundCheck = silent
     try {
       const result = await autoUpdater.checkForUpdates()
-      const available = Boolean(result?.updateInfo &&
-        result.updateInfo.version !== app.getVersion())
+      const available = offeredVersion(result) !== null
       if (!available && !silent) {
         await dialog.showMessageBox({
           type: 'info',
@@ -253,8 +252,8 @@ function setupUpdater (hooks = {}) {
   async function install () {
     backgroundCheck = false
     const result = await autoUpdater.checkForUpdates()
-    const version = result?.updateInfo?.version
-    if (!version || version === app.getVersion()) return { upToDate: true }
+    const version = offeredVersion(result)
+    if (!version) return { upToDate: true }
 
     if (installsByDmg) {
       try {

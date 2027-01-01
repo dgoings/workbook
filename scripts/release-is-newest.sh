@@ -5,7 +5,9 @@ set -eu
 # consults it before moving anything that points at "the current release":
 # GitHub's Latest badge, the Homebrew tap, the desktop cascade and the rolling
 # desktop-latest release. An older tag still publishes its own release; it just
-# never moves any of those backward.
+# never moves any of those backward. Being the newest is necessary to move
+# them, not sufficient: a pre-release never moves Latest, the tap or
+# desktop-latest, which the publishing scripts decide for themselves.
 #
 # A stable tag is the newest when no stable tag of its sequence orders after
 # it. Pre-release tags do not count against it: a candidate is not a release,

@@ -447,6 +447,12 @@ versions below.
   line, so the output names each relic and where its change is parked. It is
   parked and listed once: a later run in the checkout leaves the relic as it
   is and exits 0, still counting it in `relicsAside`.
+- **A Workbench release candidate is an opt-in download.** A candidate such as
+  `desktop-v1.0.0-rc1` is published on its own release page and no longer
+  replaces the installers at `desktop-latest`, so the site's download links and
+  an installed Workbench's update check stay on the newest stable release. An
+  installed candidate is offered the stable release when it ships, and is never
+  offered the older stable release it finds until then.
 
 ### Compatibility across versions
 - **A task with a merged description needs a build with this change to be

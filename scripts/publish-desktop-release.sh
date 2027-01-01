@@ -2,16 +2,22 @@
 set -eu
 
 # Publishes the desktop app's release for a desktop-vX.Y.Z tag, then, when it
-# is the newest desktop tag, points the rolling desktop-latest tag and release
-# at it.
+# is the newest stable desktop tag, points the rolling desktop-latest tag and
+# release at it.
 #
 # Two releases carry one build because they answer two questions. The versioned
 # release is the record of what shipped and is written once: someone who has
 # downloaded desktop-v0.6.0 must always get the same bytes back. The rolling one
 # is the address the download links and the app's updater are pinned to, so it
-# is rewritten on every release that is the newest, and has to be refreshed
-# even on a rerun that creates nothing. An older tag never touches it, so it
-# never moves backward.
+# is rewritten on every stable release that is the newest, and has to be
+# refreshed even on a rerun that creates nothing. An older tag never touches
+# it, so it never moves backward.
+#
+# A pre-release never touches it either. Everyone who downloads from the site
+# or runs an installed copy reads that address, and a candidate is for the
+# people who went looking for one: it is published as its own versioned
+# release, flagged as a pre-release, and the rolling release stays on the
+# newest stable build.
 #
 # The rolling release is touched only after the versioned one is published, and
 # never before: desktop-latest naming a release that failed to publish sends
@@ -23,8 +29,9 @@ usage: scripts/publish-desktop-release.sh <tag> <dist-dir> <repository> [--bundl
 
 Publishes the desktop release for <tag> from the artifacts in <dist-dir>, then
 refreshes the rolling desktop-latest tag and release to match it when <tag> is
-the newest desktop tag. An older tag is published with --latest=false and leaves
-desktop-latest alone. Git commands run against the current directory's
+the newest stable desktop tag. An older tag is published with --latest=false and
+leaves desktop-latest alone, and so does a pre-release such as
+desktop-v1.0.0-rc1. Git commands run against the current directory's
 repository, which the workflow has checked out at <tag>.
 
 Options:
@@ -305,6 +312,15 @@ if [ "${newest_status}" -eq 1 ]; then
 	exit 0
 fi
 
+# A pre-release stops here as well, however new it is. The rolling release is
+# what the download links and every installed copy's update check read, so
+# moving it would hand a candidate to people who never asked for one.
+if [ "${prerelease}" = yes ]; then
+	echo "workbench release: ${tag} is a pre-release; leaving desktop-latest on the newest stable release" >&2
+	completed=1
+	exit 0
+fi
+
 # Past this point the versioned release exists and is published, so the rolling
 # release can be pointed at it. The tag moves first: the release is created
 # against a tag, and a release whose tag names the previous build would serve
@@ -324,20 +340,14 @@ if gh release view desktop-latest --repo "${repository}" >/dev/null 2>&1; then
 	# upload fails on every name that already exists and the rolling release
 	# keeps serving the release before this one.
 	gh release upload desktop-latest "$@" --repo "${repository}" --clobber
-	set -- --notes "Rolling release; currently ${tag}."
-	# The flag is restated in both directions. Setting it matters for a
-	# candidate; clearing it matters more, because a stable release published
-	# after one would otherwise stay hidden behind "pre-release" for good.
-	if [ "${prerelease}" = yes ]; then
-		set -- "$@" --prerelease
-	else
-		set -- "$@" --prerelease=false
-	fi
-	gh release edit desktop-latest --repo "${repository}" "$@"
+	# Only a stable release reaches this point, and the flag is cleared rather
+	# than left alone: a rolling release flagged by an earlier candidate, from
+	# when a candidate still moved it, would otherwise stay hidden behind
+	# "pre-release" for good.
+	gh release edit desktop-latest --repo "${repository}" \
+		--notes "Rolling release; currently ${tag}." \
+		--prerelease=false
 else
-	if [ "${prerelease}" = yes ]; then
-		set -- "$@" --prerelease
-	fi
 	# --verify-tag here for the same reason as above: the rolling tag was just
 	# pushed, so a create that cannot find it means the push did not land, and
 	# a release against a tag GitHub invents would serve these binaries from
