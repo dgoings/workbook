@@ -21,7 +21,7 @@ release workflow.
 
 Options:
   --dry-run        report every check and stop before tagging or pushing
-  --skip-tests     do not run "go test ./..." before tagging
+  --skip-tests     do not run the test suite before tagging
   --remote NAME    remote to publish to (default origin)
   --branch NAME    branch releases must be cut from (default main); a
                    maint/vMAJOR.MINOR line cuts stable patches to that line only
@@ -229,9 +229,12 @@ fi
 if [ "${skip_tests}" = no ]; then
 	echo "Running tests..."
 	if [ "${dry_run}" = yes ]; then
-		echo "  dry run: would run go test ./..."
+		echo "  dry run: would run go test ./... -timeout 75m"
 	else
-		(cd -- "${repository_root}" && go test ./...)
+		# The per-package limit CI and the release workflow use. Go's own ten
+		# minutes is less than internal/cli takes beside the rest of the tree
+		# on a machine with few cores.
+		(cd -- "${repository_root}" && go test ./... -timeout 75m)
 	fi
 fi
 
