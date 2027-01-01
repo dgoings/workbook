@@ -1062,3 +1062,50 @@ func keysOf(jobs map[string]releaseJob) []string {
 	}
 	return names
 }
+
+// The release job and a cut from a checkout run the same tree CI does, so they
+// need the per-package limit CI gives it. Production mutation: a bare
+// `go test ./...` falls back to Go's ten minutes, which internal/cli outruns on
+// a hosted runner while the rest of the tree runs beside it. v1.0.0-rc1 was
+// tagged and then died there, on a commit CI had passed.
+func TestReleasePathsRunTheSuiteWithTheTimeoutCIUses(t *testing.T) {
+	t.Parallel()
+	timeoutFlag := regexp.MustCompile(`-timeout ([0-9a-z]+)`)
+	wholeTree := regexp.MustCompile(`go test \./\.\.\.[^\n]*`)
+
+	ciCommands := wholeTree.FindAllString(readCIWorkflowFile(t), -1)
+	want := ""
+	for _, command := range ciCommands {
+		match := timeoutFlag.FindStringSubmatch(command)
+		if match == nil {
+			continue
+		}
+		if want != "" && match[1] != want {
+			t.Fatalf("ci.yml runs the tree with two timeouts, %s and %s", want, match[1])
+		}
+		want = match[1]
+	}
+	if want == "" {
+		t.Fatalf("ci.yml runs the tree with no -timeout; commands: %q", ciCommands)
+	}
+
+	cutRelease, err := os.ReadFile(filepath.Join(repositoryRootForCI(t), "scripts", "cut-release.sh"))
+	if err != nil {
+		t.Fatalf("read cut-release.sh: %v", err)
+	}
+	for name, text := range map[string]string{
+		"release.yml":    readReleaseWorkflowFile(t, "release.yml"),
+		"cut-release.sh": string(cutRelease),
+	} {
+		commands := wholeTree.FindAllString(text, -1)
+		if len(commands) == 0 {
+			t.Errorf("%s no longer runs go test ./..., so this test guards nothing", name)
+		}
+		for _, command := range commands {
+			match := timeoutFlag.FindStringSubmatch(command)
+			if match == nil || match[1] != want {
+				t.Errorf("%s runs %q, want it to carry -timeout %s as ci.yml does", name, command, want)
+			}
+		}
+	}
+}

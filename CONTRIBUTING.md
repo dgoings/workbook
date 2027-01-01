@@ -339,7 +339,11 @@ write; review still has to catch those.
 CI still runs the tree with `-timeout 75m` as margin, in the `Test` step of
 `.github/workflows/ci.yml` and in each macOS part. The limit is for each
 package, and `internal/cli` took between 40 and 55 minutes on the macOS
-runner while every other package ran beside it.
+runner while every other package ran beside it. The release workflow's `Test`
+step and `scripts/cut-release.sh` run the tree with the same limit, and a test
+in `scripts/` holds the three together: on a hosted Ubuntu runner
+`internal/cli` takes longer than Go's ten minutes, so a release run with a bare
+`go test ./...` fails after its tag has been pushed.
 
 ### Running the full suite locally
 

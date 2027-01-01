@@ -124,8 +124,12 @@ jobs:
         with:
           go-version: "1.26.5"
 
+      # The limit is for each package and matches the Test step of ci.yml.
+      # Without it Go allows a package ten minutes, which internal/cli outruns
+      # on this runner while the rest of the tree runs beside it: the release
+      # then dies after its tag exists, on a commit CI has already passed.
       - name: Test
-        run: go test ./...
+        run: go test ./... -timeout 75m
 
       - name: Build release archives
         run: scripts/release.sh "${VERSION}" dist
