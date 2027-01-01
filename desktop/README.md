@@ -282,6 +282,32 @@ install step, and no dependency on what happens to be on the machine.
 The script also takes an output directory as its one argument, which is how
 the repository's test suite keeps its builds out of the tree.
 
+### Overridden dependencies
+
+`package.json` carries npm `overrides` for three packages. `electron-builder`
+26 and `electron-updater` 6 ask for each in a range that holds no release with
+the fixes for its open security advisories, so npm cannot reach a fixed one
+without being told to.
+
+| Override | Asked for by | Why |
+| --- | --- | --- |
+| `tar` to `^8.2.1` | `app-builder-lib` (`^7.5.7`) and `node-gyp` (`^7.5.4`) | All but one of the fixes were released in 8.x only. |
+| `minimatch@9` and `minimatch@10` to `^11.0.8` | `@electron/universal` and `app-builder-lib` | The fixes were released in 11.x only. |
+| `semver@7` to `^7.8.6` | `electron-updater` and `app-builder-lib`, which both pin `~7.7.3` | The fix is in 7.8.6. `electron-updater` ships inside the app. |
+
+A key with a version, such as `minimatch@9`, overrides only a request for that
+major version. The `minimatch` 3 and 5 and the `semver` 5 and 6 that other
+packages need are left alone.
+
+`tar` 8 needs Node 22 or later, which is what CI and the release workflow run.
+
+Remove an override once the package that asks for the old range asks for a
+fixed one. `electron-builder` 27 and `electron-updater` 7 do for all three, and
+both were still alpha releases in January 2027. The `tar` override has to stay
+after that until `@electron/rebuild` takes `node-gyp` 13. After changing an
+override, `npm audit` should report nothing, and a packaged build should still
+start and find an update.
+
 ## Releasing
 
 Desktop releases are cut from this repository under `desktop-vX.Y.Z` tags,
