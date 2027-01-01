@@ -43,6 +43,20 @@ Once the canonical domain exists, add it back to `index.html` as a
 `<link rel="canonical">` and an `og:url` meta tag; both were left out rather
 than guessed.
 
+## Release candidates
+
+A release candidate is never what the page's main install methods serve: the
+desktop links point at `desktop-latest` and Homebrew at the tap, and neither
+moves for a pre-release. While a candidate is out, the `candidate` block at the
+end of the Install section offers it separately, with links to the candidate's
+own releases, `vX.Y.Z-rcN` and `desktop-vX.Y.Z-rcN`.
+
+- After a candidate is published, add the block or update its version. The
+  version appears in the heading, the two method titles, every download link,
+  both release-page links and the archive name. Merge it only once the release
+  pages exist, so no link points at a missing file.
+- When the stable release ships, remove the block.
+
 ## Editing
 
 Keep claims in step with the CLI. Every command shown on the page is one
