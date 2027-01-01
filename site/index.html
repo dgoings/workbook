@@ -200,8 +200,8 @@ p:last-child { margin-bottom: 0; }
 /* The desktop app has no command to copy, only a file to fetch per platform.
    The links sit where the other rows keep their terminal, one pill each, so a
    reader picks by platform and architecture without reading a filename. The
-   URLs point at the rolling desktop-latest release, which every newest desktop
-   release refreshes, so nothing here changes per release. */
+   URLs point at the rolling desktop-latest release, which every newest stable
+   desktop release refreshes, so nothing here changes per release. */
 .downloads { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .5rem; min-width: 0; }
 .downloads a {
   display: inline-flex; align-items: baseline; gap: .35rem; border: 1px solid var(--hairline); border-radius: 8px;
@@ -211,6 +211,17 @@ p:last-child { margin-bottom: 0; }
 .downloads a:hover { border-color: var(--blue); color: var(--blue); }
 .downloads a:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 @media (max-width: 46rem) { .method { grid-template-columns: 1fr; gap: .9rem; align-items: start; } }
+
+/* A release candidate sits apart from the install methods, under its own
+   label, so nobody takes it for the current release. A candidate never reaches
+   desktop-latest or the Homebrew tap, so its links name its own versioned
+   releases: they are edited for each candidate and the block is removed when
+   the stable release ships. site/README.md has the steps. */
+.candidate { margin-top: 3rem; padding-top: 2.25rem; border-top: 1px solid var(--hairline); }
+.candidate .eyebrow { margin-bottom: .6rem; }
+.candidate > h3 { font-size: 1.25rem; margin-bottom: .6rem; }
+.candidate > p { max-width: var(--measure); }
+.candidate .install-methods { margin-top: 1.5rem; }
 
 /* ---------- footer ---------- */
 
@@ -464,6 +475,44 @@ p:last-child { margin-bottom: 0; }
       </div>
 
       <p class="muted" style="margin-top:1.5rem">Then <code>workbook --help</code>, <code>workbook help &lt;command&gt;</code>, or the <a href="https://github.com/dgoings/workbook/blob/main/docs/reference.md">command reference</a> for everything else. The <a href="https://github.com/dgoings/workbook/blob/main/docs/architecture.md">architecture notes</a> cover the ref layout, operation packs, and synchronization semantics.</p>
+
+      <div class="candidate" id="release-candidate">
+        <p class="eyebrow">Release candidate</p>
+        <h3>Try Workbook 1.0.0-rc1</h3>
+        <p class="muted">The candidate for 1.0 adds relics: a second kind of record, for specs, plans and decisions, shared through the tasks remote as tasks are. It is a preview to try, not the current release, and everything above still installs the stable 0.7. Read the <a href="https://github.com/dgoings/workbook/releases/tag/v1.0.0-rc1">release notes</a> first, and upgrade every Workbook on a machine before creating a relic.</p>
+
+        <div class="install-methods">
+
+          <div class="method">
+            <div>
+              <h3>Desktop app <span class="muted">1.0.0-rc1</span></h3>
+              <p>Workbench with the candidate CLI bundled. Signed and notarized on macOS like a stable build. When 1.0.0 ships, install it from the links above.</p>
+            </div>
+            <ul class="downloads" aria-label="Desktop app release candidate downloads">
+              <li><a href="https://github.com/dgoings/workbook/releases/download/desktop-v1.0.0-rc1/Workbench-arm64.dmg">macOS <span>Apple Silicon</span></a></li>
+              <li><a href="https://github.com/dgoings/workbook/releases/download/desktop-v1.0.0-rc1/Workbench-x64.dmg">macOS <span>Intel</span></a></li>
+              <li><a href="https://github.com/dgoings/workbook/releases/download/desktop-v1.0.0-rc1/Workbench-x86_64.AppImage">Linux <span>x64 AppImage</span></a></li>
+              <li><a href="https://github.com/dgoings/workbook/releases/download/desktop-v1.0.0-rc1/Workbench-amd64.deb">Linux <span>x64 deb</span></a></li>
+              <li><a href="https://github.com/dgoings/workbook/releases/download/desktop-v1.0.0-rc1/Workbench-arm64.AppImage">Linux <span>arm64 AppImage</span></a></li>
+              <li><a href="https://github.com/dgoings/workbook/releases/download/desktop-v1.0.0-rc1/Workbench-arm64.deb">Linux <span>arm64 deb</span></a></li>
+              <li><a href="https://github.com/dgoings/workbook/releases/download/desktop-v1.0.0-rc1/Workbench-Setup-x64.exe">Windows <span>x64</span></a></li>
+              <li><a href="https://github.com/dgoings/workbook/releases/download/desktop-v1.0.0-rc1/Workbench-Setup-arm64.exe">Windows <span>arm64</span></a></li>
+            </ul>
+          </div>
+
+          <div class="method">
+            <div>
+              <h3>Prebuilt archive <span class="muted">1.0.0-rc1</span></h3>
+              <p>Homebrew serves stable releases only. The candidate's <a href="https://github.com/dgoings/workbook/releases/tag/v1.0.0-rc1">release page</a> has its macOS and Linux archives with checksums.</p>
+            </div>
+            <div class="terminal">
+              <pre><code><span class="p">$</span> tar -xzf workbook_1.0.0-rc1_darwin_arm64.tar.gz
+<span class="p">$</span> mv workbook ~/.local/bin/</code></pre>
+            </div>
+          </div>
+
+        </div>
+      </div>
     </div>
   </section>
 
